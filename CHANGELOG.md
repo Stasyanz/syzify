@@ -6,6 +6,28 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Fixed
+- Turning encryption off no longer leaves the vault half-decrypted when a file
+  cannot be opened (#211). Syzify first opens every encrypted file under `raw/`
+  and `photos/`; if one does not open, or a folder there cannot be looked into,
+  nothing changes and the dialog names it (ten at most). The database is now
+  decrypted last. If a later step fails, Syzify tries to encrypt again what it
+  had decrypted, and the next unlock can finish what is left. The dialog no
+  longer puts "Wrong password or error" before every error.
+- A file that could not be encrypted no longer keeps the files after it in
+  plaintext when encryption is turned on or the vault is unlocked (#211).
+- If turning encryption off failed at the database, the vault could refuse the
+  right password from then on (#211). Syzify now looks at the database file
+  itself before it notes it as encrypted. A vault this has already happened to
+  is not repaired. A missing database is now an error when you unlock a vault whose
+  database is encrypted, instead of an empty one made in its place.
+- A disk that fills up while a file is encrypted or decrypted no longer leaves
+  a cut-short copy, which the next unlock could encrypt over the good one. The
+  same goes for `vault.lock`, without which the password opens nothing (#211).
+- In a vault kept in iCloud Drive, the `.icloud` placeholders that older macOS
+  versions leave for files not downloaded are no longer encrypted and deleted
+  (#211).
+
 ## [0.14.0] - 2026-11-25
 
 ### Added

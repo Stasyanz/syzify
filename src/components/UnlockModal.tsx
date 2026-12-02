@@ -21,7 +21,8 @@ export function UnlockModal({ onUnlocked }: Props) {
   const [busy, setBusy] = useState(false);
 
   async function handleUnlock() {
-    if (!password) return;
+    // One unlock at a time: a second Enter would be told the vault is busy.
+    if (!password || busy) return;
     setError(null);
     setBusy(true);
     try {

@@ -34,6 +34,21 @@ describe("UnlockModal", () => {
     });
   }
 
+  it("sends one unlock however often Enter is pressed while it runs", async () => {
+    vi.mocked(api.unlockVault).mockClear();
+    let done: () => void = () => {};
+    vi.mocked(api.unlockVault).mockReturnValue(new Promise<void>((r) => (done = r)) as never);
+    const onUnlocked = vi.fn();
+    render(<UnlockModal onUnlocked={onUnlocked} />);
+    const input = screen.getByPlaceholderText("Password");
+    fireEvent.change(input, { target: { value: "pw" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.unlockVault).toHaveBeenCalledTimes(1);
+    await act(async () => done());
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+  });
+
   it("asks in the interface language, switching as it changes (#233)", async () => {
     let done: () => void = () => {};
     vi.mocked(api.unlockVault).mockReturnValue(new Promise<void>((r) => (done = r)) as never);

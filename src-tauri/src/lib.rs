@@ -34,8 +34,6 @@ use state::AppState;
 use maps::tile_cache;
 
 fn ensure_vault_dirs(vault_path: &Path) -> Result<(), CommandError> {
-    // NOTE: no subdirectories under raw/ — encrypt_all_raw_files walks it
-    // non-recursively, so a nested file would silently stay plaintext.
     for sub in ["raw", "tiles", "photos", "plugins"] {
         fs::create_dir_all(vault_path.join(sub)).map_err(|e| {
             CommandError::coded("vault.createFolderFailed", format!("Failed to create vault/{}: {}", sub, e))

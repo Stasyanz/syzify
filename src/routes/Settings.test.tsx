@@ -905,15 +905,22 @@ describe("SettingsPage tabs", () => {
     fireEvent.click(screen.getByLabelText("Disable encryption"));
     fireEvent.change(screen.getByPlaceholderText("Current password"), { target: { value: "nope" } });
     fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
-    await waitFor(() => expect(screen.getByText(/Wrong password or error/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Disabling encryption failed: bad key")).toBeTruthy());
     // The Vault tab is still open: the dialog shows it, no toast.
     expect(useToastStore.getState().addToast).not.toHaveBeenCalled();
     // The backend's own "wrong password" says so alone (#236).
     vi.mocked(api.disableEncryption).mockRejectedValue(commandError("vault.wrongPassword", "Wrong password"));
     fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
     await waitFor(() => expect(screen.getByText("Wrong password")).toBeTruthy());
-    expect(screen.queryByText(/Wrong password or error/)).toBeNull();
+    expect(screen.queryByText(/Disabling encryption failed/)).toBeNull();
     expect(screen.queryByText("Open the unfinished rides")).toBeNull();
+    // Files that do not open are named, and the password is not blamed (#211).
+    vi.mocked(api.disableEncryption).mockRejectedValue(
+      commandError("encryption.unreadableFiles", "fallback", { files: "raw/b.fit.enc" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
+    expect(await screen.findByText(/^Disabling encryption failed: .*could not be opened: raw\/b\.fit\.enc\./)).toBeTruthy();
+    expect(screen.queryByText(/Wrong password/)).toBeNull();
     // Unfinished indoor rides hold it up: the way to them is offered (#273).
     vi.mocked(api.disableEncryption).mockRejectedValue(
       commandError("training.pendingRides", "Finish or discard the unfinished indoor rides first"),

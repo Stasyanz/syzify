@@ -239,7 +239,10 @@ pub async fn relocate_vault<R: tauri::Runtime>(
 /// vault, so it is read at `root`. A refusal stays coded (a vault too new
 /// for this app reads as such in the toast).
 fn reopen_vault(root: &Path, key: Option<[u8; 32]>) -> Result<rusqlite::Connection, CommandError> {
-    let db_encrypted = crypto::read_vault_lock(root).ok().flatten().is_some_and(|l| l.scopes.database);
+    // The file as well as the lock: a Disable that failed with the disk full
+    // can leave the scope off over an encrypted database.
+    let db_encrypted = crypto::read_vault_lock(root).ok().flatten().is_some_and(|l| l.scopes.database)
+        || db::dbcrypt::is_encrypted(&root.join("vault.db")) == Ok(true);
     if db_encrypted {
         // Uncoded: relocate runs on an open vault, which holds its key.
         let key = key.ok_or("Vault is locked")?;
@@ -528,6 +531,10 @@ fn unlock_vault_blocking(password: &str, app: &AppHandle) -> Result<(), CommandE
 
 /// The AppHandle-free part of unlock, testable against a bare [`AppState`].
 fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandError> {
+    // A failed Disable is locked before it has encrypted its files again:
+    // unlocking then would run a second sweep over the same files.
+    let _flight = state.vault_flight.try_begin().ok_or_else(|| vault_busy_in(&state.vault_flight))?;
+
     let mut lock = crypto::read_vault_lock(&state.vault_path)?.ok_or_else(|| {
         CommandError::coded("vault.noLock", "No vault.lock found — encryption is not enabled")
     })?;
@@ -541,7 +548,18 @@ fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandErro
     {
         let mut db_locked = state.db_locked.lock().map_err(|e| e.to_string())?;
         if *db_locked {
-            let real = crate::init_vault_encrypted(&state.vault_path, &key)?;
+            // A Disable that decrypted the database but could not reopen it
+            // leaves it plain, and the lock says so too. Both have to: a lock
+            // that says "encrypted" never opens a plain file put in its place.
+            // A file that cannot be read is an error: opening a missing one
+            // would make an empty database in its place.
+            let encrypted = db::dbcrypt::is_encrypted(&state.vault_path.join("vault.db"))?;
+            let plain = !encrypted && !lock.scopes.database;
+            let real = if plain {
+                crate::init_vault(&state.vault_path)?
+            } else {
+                crate::init_vault_encrypted(&state.vault_path, &key)?
+            };
             {
                 let mut conn = state.db.lock().map_err(|e| e.to_string())?;
                 *conn = real;
@@ -550,11 +568,18 @@ fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandErro
 
             // Self-heal: the DB opened with the key, so it really is encrypted
             // — make the lock say so if it didn't.
-            if !lock.scopes.database {
+            if !plain && !lock.scopes.database {
                 lock.scopes.database = true;
                 crypto::write_vault_lock(&state.vault_path, &lock)?;
             }
         }
+    }
+
+    // Before the key is there for a writer to use, and with no import running
+    // (a second unlock in one session): see `remove_parts`.
+    {
+        let _conn = state.db.lock().map_err(|e| e.to_string())?;
+        crypto::remove_parts(&state.vault_path);
     }
 
     // Store the key before resuming, so the resume and any read use it.
@@ -568,10 +593,9 @@ fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandErro
     // enabled file scopes are fully encrypted after every unlock.
     //
     // BEST-EFFORT: the password is already verified and the database is open —
-    // the unlock has SUCCEEDED. encrypt_all_* is fail-fast, so one unreadable
-    // file (chmod 000, cloud placeholder, antivirus lock, a corrupt .enc) must
-    // NOT turn every unlock into a permanent lockout. Log and carry on; the
-    // straggler is retried on the next unlock.
+    // the unlock has SUCCEEDED. One unreadable file or folder (chmod 000, an
+    // antivirus lock) must NOT turn every unlock into a permanent lockout. Log
+    // and carry on; the straggler is retried on the next unlock.
     if let Err(e) = resume_file_encryption(state, &key, &lock) {
         eprintln!("unlock: file-encryption resume incomplete (will retry): {e}");
     }
@@ -604,21 +628,26 @@ fn resume_file_encryption(
         return Ok(());
     }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    // Each on its own: what fails under raw/ must not leave photos in plaintext.
+    let mut raw = Ok(0);
     if lock.scopes.activities {
-        reconcile_raw_paths(&conn, &state.vault_path)?;
-        crypto::encrypt_all_raw_files(key, &state.vault_path, &mut |old, new| {
-            db::raw_files::update_path(&conn, old, new)
-                .map_err(|e| format!("Failed to update raw_file path: {}", e))
-        })?;
+        raw = reconcile_raw_paths(&conn, &state.vault_path).and_then(|_| {
+            crypto::encrypt_all_raw_files(key, &state.vault_path, &mut |old, new| {
+                db::raw_files::update_path(&conn, old, new)
+                    .map_err(|e| format!("Failed to update raw_file path: {}", e))
+            })
+        });
     }
+    let mut photos = Ok(0);
     if lock.scopes.photos {
-        reconcile_photo_paths(&conn, &state.vault_path)?;
-        crypto::encrypt_all_photos(key, &state.vault_path, &mut |old, new| {
-            db::photos::update_path(&conn, old, new)
-                .map_err(|e| format!("Failed to update photo path: {}", e))
-        })?;
+        photos = reconcile_photo_paths(&conn, &state.vault_path).and_then(|_| {
+            crypto::encrypt_all_photos(key, &state.vault_path, &mut |old, new| {
+                db::photos::update_path(&conn, old, new)
+                    .map_err(|e| format!("Failed to update photo path: {}", e))
+            })
+        });
     }
-    Ok(())
+    raw.and(photos).map(|_| ())
 }
 
 /// Derive the vault key from a password and confirm it matches the lock's
@@ -672,10 +701,12 @@ fn reconcile_raw_paths(conn: &rusqlite::Connection, vault_path: &Path) -> Result
 //     live connection is a real plaintext DB. Reached only by a fully-successful
 //     disable, or the full-undo of a fresh enable that encrypted nothing.
 //   LOCKED (enabled, needs unlock): vault.lock present, db_locked = true,
-//     key = None, vault.db is SQLCipher-encrypted (the connection may be a
-//     placeholder). A restart boots locked; the UnlockModal re-derives the key
-//     and heals. Every "the DB is encrypted but we can't hold a keyed
-//     connection" error path settles here via settle_locked_encrypted().
+//     key = None, the connection may be a placeholder. vault.db is
+//     SQLCipher-encrypted, or plain with the database scope off (a disable
+//     that decrypted it but could not reopen it); unlock opens either. A
+//     restart boots locked; the UnlockModal re-derives the key and heals.
+//     Every "we can't hold a working connection" error path settles here via
+//     settle_locked_encrypted().
 //   UNLOCKED (enabled, in use): vault.lock present, key = Some, db_locked =
 //     false, the connection is keyed. The normal running state.
 //
@@ -684,11 +715,14 @@ fn reconcile_raw_paths(conn: &rusqlite::Connection, vault_path: &Path) -> Result
 //          on disk is ciphertext — a plaintext-readable DB and no encrypted
 //          files. While any ciphertext remains, the lock stays.
 //   INV-2  no error path is left serving an in-memory placeholder while
-//          reporting unlocked: if the DB is encrypted it settles to LOCKED
-//          (key cleared), otherwise it reopens a real plaintext connection.
+//          reporting unlocked: it settles to LOCKED (key cleared), or, in a
+//          fresh enable that encrypted nothing, reopens the plaintext DB.
 
-/// Force the LOCKED terminal state: the DB is encrypted on disk but no keyed
-/// connection could be held. Writes `scopes` (which MUST reflect what is
+/// Force the LOCKED terminal state: no working connection to the DB could be
+/// held. The database scope goes by the file itself: "on" only when it is
+/// encrypted for certain. Unlock heals "off" over an encrypted database, but
+/// "on" over a plain one would never open (#211). Returns whether the lock
+/// was written. Writes `scopes` (which MUST reflect what is
 /// actually ciphertext on disk — the database plus any still-encrypted file
 /// scopes, so the next unlock's resume pass finishes them instead of skipping
 /// them), boots locked, and clears the in-memory key so status reports
@@ -698,15 +732,17 @@ fn settle_locked_encrypted(
     state: &AppState,
     lock: &mut crypto::VaultLock,
     scopes: crypto::EncryptionScopes,
-) {
-    lock.scopes = crypto::EncryptionScopes { database: true, ..scopes };
-    let _ = crypto::write_vault_lock(&state.vault_path, lock);
+) -> bool {
+    let database = db::dbcrypt::is_encrypted(&state.vault_path.join("vault.db")) == Ok(true);
+    lock.scopes = crypto::EncryptionScopes { database, ..scopes };
+    let written = crypto::write_vault_lock(&state.vault_path, lock).is_ok();
     if let Ok(mut dl) = state.db_locked.lock() {
         *dl = true;
     }
     if let Ok(mut k) = state.encryption_key.lock() {
         *k = None;
     }
+    written
 }
 
 #[tauri::command]
@@ -960,8 +996,24 @@ fn disable_encryption_core(password: &str, state: &AppState) -> Result<(), Comma
 
     let key = derive_and_verify(password, &lock)?;
     let orig_scopes = lock.scopes;
+    if *state.db_locked.lock().map_err(|e| e.to_string())? {
+        return Err(CommandError::coded("vault.locked", "The vault is locked — unlock it first"));
+    }
 
-    // Plugin secrets first, while everything else is still as it was: a
+    // Before anything changes: is the database encrypted? The file says, not
+    // the lock: a failed Disable that could not write the scopes back leaves
+    // them off over an encrypted vault.db, and removing the lock then would
+    // lose the salt (INV-1). A file that cannot be read now stops it here.
+    let db_encrypted = db::dbcrypt::is_encrypted(&state.vault_path.join("vault.db"))?;
+
+    // A file that does not open would stop the sweep half-way. Refuse, naming
+    // every such file (#211).
+    let unreadable = crypto::unreadable_files(&key, &state.vault_path);
+    if !unreadable.is_empty() {
+        return Err(unreadable_refusal(&unreadable));
+    }
+
+    // Plugin secrets next, while everything else is still as it was: a
     // row that does not open under this key leaves the vault exactly as
     // enabled as before, with the plugin named so the user can sign out
     // of it or uninstall it and try again. (The slot is held: no plugin
@@ -978,43 +1030,35 @@ fn disable_encryption_core(password: &str, state: &AppState) -> Result<(), Comma
     // this a writer waking after the decrypt sweep but before the lock is
     // removed would see scopes still on + the key still loaded, encrypt a NEW
     // .enc, and that file becomes unrecoverable the moment the key is discarded.
+    // The database scope too, though vault.db is decrypted last: after a crash,
+    // "off" over an encrypted database heals at unlock, while "on" over a
+    // plaintext one would never open.
     lock.scopes = crypto::EncryptionScopes { activities: false, database: false, photos: false };
-    crypto::write_vault_lock(&state.vault_path, &lock)?;
-
-    // Database: turn the connection back to plaintext (uses the still-held key).
-    if orig_scopes.database {
-        if let Err(e) = decrypt_database_in_place(&state, &key) {
-            // The DB is still encrypted and the connection a dead placeholder,
-            // and the files are still .enc (the sweep hasn't run) → settle to
-            // LOCKED with the ORIGINAL scopes, so a restart+unlock decrypts the
-            // DB and the resume pass keeps the file scopes consistent. Marking
-            // only database would leave the lock claiming the files are plaintext
-            // while their .enc still sit on disk.
-            settle_locked_encrypted(&state, &mut lock, orig_scopes);
-            return Err(e.into());
-        }
-        let mut db_locked = state.db_locked.lock().map_err(|e| e.to_string())?;
-        *db_locked = false;
+    if let Err(e) = crypto::write_vault_lock(&state.vault_path, &lock) {
+        reseal_after_failed_disable(state, &key, &mut lock, orig_scopes);
+        return Err(e.into());
     }
 
-    // File sweep (scope-agnostic: decrypts every .enc regardless of scope).
+    // Files before the database: a sweep that fails (a full disk, a file that
+    // went bad since the check above) must not leave vault.db in plaintext.
+    // Scope-agnostic: decrypts every .enc regardless of scope.
     let sweep = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         decrypt_all_vault_files(&conn, &state.vault_path, &key)
     };
     if let Err(e) = sweep {
-        // Some .enc remain. Restore the FILE scopes in the lock so it reflects
-        // the ciphertext still on disk (database stays false — it's plaintext
-        // now); the lock+key are kept, so retrying Disable re-runs the
-        // scope-agnostic sweep and completes. Never remove the lock while
-        // ciphertext remains (INV-1).
-        lock.scopes = crypto::EncryptionScopes {
-            activities: orig_scopes.activities,
-            photos: orig_scopes.photos,
-            database: false,
-        };
-        let _ = crypto::write_vault_lock(&state.vault_path, &lock);
+        // Some .enc remain, so the lock and the key stay (INV-1). Nothing but
+        // files has changed: put them back, and Disable can be tried again.
+        reseal_after_failed_disable(state, &key, &mut lock, orig_scopes);
         return Err(e.into());
+    }
+
+    // Database: turn the connection back to plaintext (uses the still-held key).
+    if db_encrypted {
+        if let Err(e) = decrypt_database_in_place(&state, &key) {
+            settle_after_failed_decrypt(state, &key, &mut lock, orig_scopes);
+            return Err(e.into());
+        }
     }
 
     // Remove vault.lock only after everything is back to plaintext — while it
@@ -1029,6 +1073,70 @@ fn disable_encryption_core(password: &str, state: &AppState) -> Result<(), Comma
     *key_guard = None;
 
     Ok(())
+}
+
+/// A step of a failed Disable's way back: the next unlock tries again what
+/// fails here.
+fn best_effort<T>(what: &str, result: Result<T, String>) {
+    if let Err(e) = result {
+        eprintln!("disable: {what} not put back: {e}");
+    }
+}
+
+/// A Disable that stopped with the database untouched: the lock's scopes as
+/// they were, then the files and plugin secrets already decrypted sealed again.
+fn reseal_after_failed_disable(
+    state: &AppState,
+    key: &[u8; 32],
+    lock: &mut crypto::VaultLock,
+    scopes: crypto::EncryptionScopes,
+) {
+    lock.scopes = scopes;
+    best_effort("the lock's scopes", crypto::write_vault_lock(&state.vault_path, lock));
+    best_effort("files", resume_file_encryption(state, key, lock));
+    best_effort("plugin secrets", seal_plain_secrets(state, key));
+}
+
+/// A Disable whose database step failed. The connection is a dead placeholder,
+/// over a database still encrypted or (only the reopen failed) already plain:
+/// settle to LOCKED with the ORIGINAL file scopes, and unlock opens either.
+/// The files are plaintext by now, so encrypt them again at once. There is no
+/// database to repoint their rows in; the unlock's reconcile does that, going
+/// by the scopes in the lock — so not when the lock could not be written.
+fn settle_after_failed_decrypt(
+    state: &AppState,
+    key: &[u8; 32],
+    lock: &mut crypto::VaultLock,
+    scopes: crypto::EncryptionScopes,
+) {
+    if !settle_locked_encrypted(state, lock, scopes) {
+        return;
+    }
+    let mut no_rows = |_: &str, _: &str| Ok(());
+    if scopes.activities {
+        best_effort("raw files", crypto::encrypt_all_raw_files(key, &state.vault_path, &mut no_rows));
+    }
+    if scopes.photos {
+        best_effort("photos", crypto::encrypt_all_photos(key, &state.vault_path, &mut no_rows));
+    }
+}
+
+/// How many unreadable files the refusal names; the rest are a "+N".
+const UNREADABLE_NAMED: usize = 10;
+
+/// Why Disable refused to start: the files that do not open, by name.
+fn unreadable_refusal(unreadable: &[String]) -> CommandError {
+    let mut files = unreadable[..unreadable.len().min(UNREADABLE_NAMED)].join(", ");
+    if unreadable.len() > UNREADABLE_NAMED {
+        files.push_str(&format!(", … (+{})", unreadable.len() - UNREADABLE_NAMED));
+    }
+    CommandError::coded(
+        "encryption.unreadableFiles",
+        format!(
+            "Nothing was changed. These files in the vault could not be opened: {files}. Make sure they are downloaded and readable, or put good copies of just these files in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off"
+        ),
+    )
+    .param("files", files)
 }
 
 #[tauri::command]
@@ -1792,6 +1900,19 @@ mod tests {
         assert!(!vault.join("raw/b.fit.enc").exists());
     }
 
+    /// With only the photos scope on, resume encrypts photos and leaves raw.
+    #[test]
+    fn resume_goes_by_each_file_scope() {
+        let vault = ScratchDir::new("resume_photos_only");
+        std::fs::create_dir_all(vault.join("raw")).unwrap();
+        std::fs::create_dir_all(vault.join("photos/act")).unwrap();
+        std::fs::write(vault.join("raw/b.fit"), b"data").unwrap();
+        std::fs::write(vault.join("photos/act/p.jpg"), b"pixels").unwrap();
+        resume_file_encryption(&test_state(&vault), &[2; 32], &lock_with(false, true)).unwrap();
+        assert!(vault.join("photos/act/p.jpg.enc").exists());
+        assert!(vault.join("raw/b.fit").exists() && !vault.join("raw/b.fit.enc").exists());
+    }
+
     /// Full enable → disable orchestration against a real on-disk vault with
     /// all three scopes: lock lifecycle, file ciphertext, SQLCipher swap of
     /// the live connection, key storage, and the guard clauses around them.
@@ -2217,8 +2338,10 @@ mod tests {
         let conn = crate::init_vault(&vault).unwrap();
         let state = test_state_with(&vault, conn);
 
-        // Encrypt BOTH a file scope and the database, so the DB-decrypt-fail
-        // recovery must preserve the file scope too.
+        // Encrypt the file scopes and the database, so the DB-decrypt-fail
+        // recovery must preserve the file scopes too.
+        std::fs::create_dir_all(vault.join("photos/act")).unwrap();
+        std::fs::write(vault.join("photos/act/p.jpg"), b"pixels").unwrap();
         std::fs::create_dir_all(vault.join("raw")).unwrap();
         std::fs::write(vault.join("raw/a.fit"), b"workout").unwrap();
         {
@@ -2241,11 +2364,12 @@ mod tests {
         }
         enable_encryption_core(
             "pw",
-            crypto::EncryptionScopes { activities: true, database: true, photos: false },
+            crypto::EncryptionScopes { activities: true, database: true, photos: true },
             &state,
         )
         .unwrap();
         assert!(!crate::plaintext_db_readable(&vault));
+        assert!(vault.join("photos/act/p.jpg.enc").exists());
 
         // Block the decrypt export path so decrypt_database fails while vault.db
         // stays SQLCipher-encrypted.
@@ -2261,28 +2385,48 @@ mod tests {
         assert!(*state.db_locked.lock().unwrap());
         assert!(state.encryption_key.lock().unwrap().is_none());
         assert!(!crate::plaintext_db_readable(&vault), "DB stays encrypted");
+        // The files, decrypted before the database, are encrypted again at once.
+        assert!(vault.join("raw/a.fit.enc").exists() && !vault.join("raw/a.fit").exists());
+        assert!(vault.join("photos/act/p.jpg.enc").exists() && !vault.join("photos/act/p.jpg").exists());
+
+        // Locked, Disable refuses by itself, before it touches anything.
+        assert_eq!(disable_encryption_core("pw", &state).unwrap_err().code, Some("vault.locked"));
+
+        // Unlock opens it all, with the row on the file; Disable then completes.
+        std::fs::remove_dir(vault.join("vault.db.migrating")).unwrap();
+        unlock_vault_core("pw", &state).unwrap();
+        assert_eq!(raw_paths(&state), ["raw/a.fit.enc"]);
+        disable_encryption_core("pw", &state).unwrap();
+        assert_eq!(raw_paths(&state), ["raw/a.fit"]);
+        assert_eq!(std::fs::read(vault.join("raw/a.fit")).unwrap(), b"workout");
     }
 
-    /// A file sweep that cannot decrypt a file keeps the lock with the file
-    /// scopes, so a retry resumes — and says why in the library's words.
+    fn raw_paths(state: &AppState) -> Vec<String> {
+        let mut paths = db::raw_files::all_paths(&state.db.lock().unwrap()).unwrap();
+        paths.sort();
+        paths
+    }
+
+    /// A sweep that fails half-way (here b.fit cannot be written) puts the
+    /// vault back as it was, the database never in plaintext, names the file
+    /// in the library's words — and a retry completes.
     #[test]
-    fn disable_keeps_the_file_scopes_when_the_sweep_fails() {
+    fn disable_puts_everything_back_when_the_sweep_fails() {
         let vault = ScratchDir::new("disable_sweep_fail");
         let conn = crate::init_vault(&vault).unwrap();
         let state = test_state_with(&vault, conn);
         std::fs::create_dir_all(vault.join("raw")).unwrap();
-        std::fs::write(vault.join("raw/a.fit"), b"workout").unwrap();
-        {
-            let c = state.db.lock().unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(vault.join(format!("raw/{name}.fit")), b"workout").unwrap();
             crate::db::raw_files::insert_raw_file(
-                &c,
+                &state.db.lock().unwrap(),
                 &RawFile {
-                    id: "rf-1".into(),
+                    id: name.into(),
                     activity_id: None,
-                    path_in_vault: "raw/a.fit".into(),
+                    path_in_vault: format!("raw/{name}.fit"),
                     original_path: None,
                     format: "fit".into(),
-                    hash_sha256: "h".into(),
+                    hash_sha256: name.into(),
                     imported_at: String::new(),
                     parse_status: "ok".into(),
                     failure_reason: None,
@@ -2290,18 +2434,312 @@ mod tests {
             )
             .unwrap();
         }
-        enable_encryption_core(
-            "pw",
-            crypto::EncryptionScopes { activities: true, database: false, photos: false },
-            &state,
-        )
-        .unwrap();
-        std::fs::write(vault.join("raw/a.fit.enc"), b"not ciphertext").unwrap();
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: true };
+        enable_encryption_core("pw", scopes, &state).unwrap();
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::plugins::upsert_plugin(&conn, &test_plugin("com.test.sync")).unwrap();
+            crate::plugins::secrets::set(&conn, Some(&key), "com.test.sync", "token", "t").unwrap();
+        }
+        std::fs::create_dir(vault.join("raw/b.fit")).unwrap();
 
         let err = disable_encryption_core("pw", &state).unwrap_err();
+
         assert_eq!(err.code, None, "{err}");
+        assert!(err.to_string().starts_with("raw/b.fit.enc: "), "{err}");
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().expect("lock kept").scopes, scopes);
+        assert_eq!(*state.encryption_key.lock().unwrap(), Some(key), "key kept");
+        assert!(!crate::plaintext_db_readable(&vault), "the database stays encrypted");
+        assert!(!vault.join("raw/a.fit").exists(), "a.fit is encrypted again");
+        assert_eq!(raw_paths(&state), ["raw/a.fit.enc", "raw/b.fit.enc"]);
+        let plain = db::plugins::secrets_where(&state.db.lock().unwrap(), false).unwrap();
+        assert!(plain.is_empty(), "the plugin secret is sealed again");
+
+        // Fixed, and with the scopes never written back: the encrypted file,
+        // not the lock, says the database still has to be decrypted.
+        std::fs::remove_dir(vault.join("raw/b.fit")).unwrap();
+        let mut lock = crypto::read_vault_lock(&vault).unwrap().unwrap();
+        lock.scopes = crypto::EncryptionScopes { activities: false, database: false, photos: false };
+        crypto::write_vault_lock(&vault, &lock).unwrap();
+        assert!(reopen_vault(&vault, Some(key)).is_ok(), "a move reopens it keyed too");
+        disable_encryption_core("pw", &state).unwrap();
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+        assert!(crate::plaintext_db_readable(&vault));
+        assert_eq!(raw_paths(&state), ["raw/a.fit", "raw/b.fit"]);
+    }
+
+    /// A vault with a plugin secret and one raw file, encrypted in `scopes`.
+    fn encrypted_vault(vault: &Path, scopes: crypto::EncryptionScopes) -> AppState {
+        let state = test_state_with(vault, crate::init_vault(vault).unwrap());
+        std::fs::write(vault.join("raw/a.fit"), b"workout").unwrap();
+        enable_encryption_core("pw", scopes, &state).unwrap();
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::plugins::upsert_plugin(&conn, &test_plugin("com.test.sync")).unwrap();
+            crate::plugins::secrets::set(&conn, Some(&key), "com.test.sync", "token", "t").unwrap();
+        }
+        state
+    }
+
+    fn plain_secrets(state: &AppState) -> usize {
+        db::plugins::secrets_where(&state.db.lock().unwrap(), false).unwrap().len()
+    }
+
+    /// A plain database that cannot be read for a moment (an antivirus, no
+    /// file handles left) is not an encrypted one: taken for it, the lock
+    /// would claim a database that then never opens.
+    #[cfg(unix)]
+    #[test]
+    fn disable_with_a_database_it_cannot_read_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = ScratchDir::new("disable_db_busy");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        let db = vault.join("vault.db");
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = disable_encryption_core("pw", &state).unwrap_err();
+
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(err.to_string().contains("vault.db"), "{err}");
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().scopes, scopes);
+        assert!(!*state.db_locked.lock().unwrap() && db_usable(&state), "still open");
+        assert!(vault.join("raw/a.fit.enc").exists());
+        assert_eq!(plain_secrets(&state), 0);
+        disable_encryption_core("pw", &state).unwrap();
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+    }
+
+    /// The database was decrypted and only its reopening failed (here a file
+    /// in place of tiles/): the lock must not claim it encrypted, or no
+    /// password opens the vault again. Unlock opens it, Disable completes.
+    #[test]
+    fn disable_whose_reopen_fails_still_unlocks() {
+        let vault = ScratchDir::new("disable_reopen");
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        std::fs::remove_dir_all(vault.join("tiles")).unwrap();
+        std::fs::write(vault.join("tiles"), b"").unwrap();
+
+        disable_encryption_core("pw", &state).unwrap_err();
+
+        assert!(crate::plaintext_db_readable(&vault), "decrypted before it failed");
         let lock = crypto::read_vault_lock(&vault).unwrap().expect("lock kept");
         assert!(lock.scopes.activities && !lock.scopes.database);
+        assert!(*state.db_locked.lock().unwrap() && state.encryption_key.lock().unwrap().is_none());
+        assert!(vault.join("raw/a.fit.enc").exists(), "encrypted again");
+
+        std::fs::remove_file(vault.join("tiles")).unwrap();
+        unlock_vault_core("pw", &state).unwrap();
+        assert!(db_usable(&state));
+        assert!(!crypto::read_vault_lock(&vault).unwrap().unwrap().scopes.database, "not claimed");
+        assert_eq!(plain_secrets(&state), 0, "the secret is sealed again");
+        disable_encryption_core("pw", &state).unwrap();
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+    }
+
+    /// A lock that says "encrypted" does not open a plain database put in its
+    /// place: only both together make it plain.
+    #[test]
+    fn unlock_refuses_a_plain_database_under_an_encrypted_scope() {
+        let vault = ScratchDir::new("unlock_swapped");
+        let scopes = crypto::EncryptionScopes { activities: false, database: true, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        *state.db.lock().unwrap() = rusqlite::Connection::open_in_memory().unwrap();
+        db::dbcrypt::decrypt_database(&vault.join("vault.db"), &key).unwrap();
+        *state.db_locked.lock().unwrap() = true;
+        unlock_vault_core("pw", &state).unwrap_err();
+        assert!(*state.db_locked.lock().unwrap());
+    }
+
+    /// The lock cannot be written (a folder in its part's place): nothing has
+    /// changed, and the plugin secret, decrypted by then, is sealed again.
+    #[test]
+    fn disable_that_cannot_write_the_lock_seals_the_secrets_again() {
+        let vault = ScratchDir::new("disable_lock_write");
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        let part = vault.join("vault.lock.syzify-part");
+        std::fs::create_dir(&part).unwrap();
+
+        disable_encryption_core("pw", &state).unwrap_err();
+
+        assert_eq!(plain_secrets(&state), 0);
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().scopes, scopes);
+        assert!(vault.join("raw/a.fit.enc").exists());
+        assert!(!crate::plaintext_db_readable(&vault));
+        std::fs::remove_dir(&part).unwrap();
+        disable_encryption_core("pw", &state).unwrap();
+    }
+
+    /// A folder in raw/ that cannot be looked into keeps nothing else in
+    /// plaintext, at Enable or at unlock (a photo too), and Disable refuses
+    /// before it changes anything, naming it.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_folder_does_not_keep_the_vault_plain() {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = ScratchDir::new("closed_folder");
+        std::fs::create_dir_all(vault.join("raw/closed")).unwrap();
+        let chmod = |mode| {
+            std::fs::set_permissions(vault.join("raw/closed"), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        chmod(0o000);
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: true };
+        let state = encrypted_vault(&vault, scopes);
+        let raw_encrypted = vault.join("raw/a.fit.enc").exists();
+        std::fs::create_dir_all(vault.join("photos/act")).unwrap();
+        std::fs::write(vault.join("photos/act/p.jpg"), b"pixels").unwrap();
+        let unlocked = unlock_vault_core("pw", &state);
+        let refused = disable_encryption_core("pw", &state);
+        chmod(0o755);
+
+        assert!(raw_encrypted, "at Enable");
+        unlocked.unwrap();
+        assert!(vault.join("photos/act/p.jpg.enc").exists(), "at unlock");
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, Some("encryption.unreadableFiles"), "{refused}");
+        assert_eq!(refused.params["files"], "raw/closed");
+        assert!(vault.join("raw/a.fit.enc").exists() && !crate::plaintext_db_readable(&vault));
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().scopes, scopes);
+        disable_encryption_core("pw", &state).unwrap();
+    }
+
+    /// Unlock waits its turn: a failed Disable is locked while it still
+    /// encrypts its files again.
+    #[test]
+    fn unlock_is_refused_while_the_vault_is_busy() {
+        let vault = ScratchDir::new("unlock_busy");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        let flight = state.vault_flight.try_begin().unwrap();
+        assert_eq!(unlock_vault_core("pw", &state).unwrap_err().code, Some("vault.busy"));
+        drop(flight);
+        unlock_vault_core("pw", &state).unwrap();
+        assert!(state.vault_flight.try_begin().is_some(), "given back");
+    }
+
+    /// A vault.db that is not there is an error at unlock, whatever the lock
+    /// says: no empty database takes its place.
+    #[test]
+    fn unlock_makes_no_database_in_place_of_a_missing_one() {
+        for database in [true, false] {
+            let vault = ScratchDir::new("unlock_missing_db");
+            let scopes = crypto::EncryptionScopes { activities: true, database, photos: false };
+            let state = encrypted_vault(&vault, scopes);
+            *state.db.lock().unwrap() = rusqlite::Connection::open_in_memory().unwrap();
+            *state.db_locked.lock().unwrap() = true;
+            let db = vault.join("vault.db");
+            std::fs::remove_file(&db).unwrap();
+            let err = unlock_vault_core("pw", &state).unwrap_err();
+            assert!(err.to_string().contains("vault.db"), "{err}");
+            assert!(!db.exists() && *state.db_locked.lock().unwrap(), "database: {database}");
+        }
+    }
+
+    /// With the scopes not written back, unlock would not repoint the rows:
+    /// files encrypted then would be lost to the app, so they stay as they are.
+    #[test]
+    fn files_stay_plain_when_the_settled_lock_is_not_written() {
+        let vault = ScratchDir::new("settle_no_lock");
+        std::fs::create_dir_all(vault.join("raw")).unwrap();
+        std::fs::write(vault.join("raw/a.fit"), b"workout").unwrap();
+        let state = test_state(&vault);
+        let part = vault.join("vault.lock.syzify-part");
+        std::fs::create_dir(&part).unwrap();
+        let mut lock = lock_with(false, false);
+        let scopes = lock_with(true, true).scopes;
+        settle_after_failed_decrypt(&state, &[1; 32], &mut lock, scopes);
+        assert!(vault.join("raw/a.fit").exists() && !vault.join("raw/a.fit.enc").exists());
+        assert!(*state.db_locked.lock().unwrap());
+
+        std::fs::remove_dir(&part).unwrap();
+        settle_after_failed_decrypt(&state, &[1; 32], &mut lock, scopes);
+        assert!(vault.join("raw/a.fit.enc").exists(), "written, they are encrypted");
+    }
+
+    /// The check and the sweep see the same files, a nested one too: none
+    /// stays encrypted once the key is gone.
+    #[test]
+    fn disable_decrypts_a_nested_raw_file() {
+        let vault = ScratchDir::new("disable_nested");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        let state = encrypted_vault(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        std::fs::create_dir(vault.join("raw/sub")).unwrap();
+        std::fs::write(vault.join("raw/sub/n.fit"), b"nested").unwrap();
+        crypto::encrypt_file(&key, &vault.join("raw/sub/n.fit")).unwrap();
+        disable_encryption_core("pw", &state).unwrap();
+        assert_eq!(std::fs::read(vault.join("raw/sub/n.fit")).unwrap(), b"nested");
+        assert!(!vault.join("raw/sub/n.fit.enc").exists());
+    }
+
+    /// The refusal names ten files at most and counts the rest.
+    #[test]
+    fn the_unreadable_refusal_names_ten_files() {
+        let files: Vec<String> = (1..=12).map(|i| format!("f{i}")).collect();
+        let named = |n: usize| unreadable_refusal(&files[..n]).params["files"].clone();
+        assert_eq!(named(2), "f1, f2");
+        assert_eq!(named(10), "f1, f2, f3, f4, f5, f6, f7, f8, f9, f10");
+        assert_eq!(named(12), "f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, … (+2)");
+    }
+
+    /// What a crash left half-written goes at the next unlock.
+    #[test]
+    fn unlock_removes_half_written_files() {
+        let vault = ScratchDir::new("unlock_parts");
+        let conn = crate::init_vault(&vault).unwrap();
+        let state = test_state_with(&vault, conn);
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        enable_encryption_core("pw", scopes, &state).unwrap();
+        std::fs::create_dir_all(vault.join("photos/act")).unwrap();
+        let parts = ["raw/a.fit.syzify-part", "photos/act/p.jpg.syzify-part"];
+        for part in parts {
+            std::fs::write(vault.join(part), b"half").unwrap();
+        }
+        unlock_vault_core("pw", &state).unwrap();
+        for part in parts {
+            assert!(!vault.join(part).exists(), "{part}");
+            assert!(!vault.join(format!("{part}.enc")).exists(), "{part} is not a vault file");
+        }
+    }
+
+    /// #211: one file that does not open must not leave the database readable
+    /// on disk: Disable refuses before it changes anything, and names the file.
+    #[test]
+    fn disable_with_an_unreadable_file_changes_nothing() {
+        let vault = ScratchDir::new("disable_unreadable");
+        let conn = crate::init_vault(&vault).unwrap();
+        let state = test_state_with(&vault, conn);
+        std::fs::create_dir_all(vault.join("raw")).unwrap();
+        for name in ["a.fit", "b.fit", "c.fit"] {
+            std::fs::write(vault.join("raw").join(name), b"workout").unwrap();
+        }
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: true };
+        enable_encryption_core("pw", scopes, &state).unwrap();
+        std::fs::write(vault.join("raw/b.fit.enc"), b"not ciphertext").unwrap();
+        std::fs::create_dir_all(vault.join("photos/act")).unwrap();
+        std::fs::write(vault.join("photos/act/p.jpg.enc"), b"short").unwrap();
+
+        let err = disable_encryption_core("pw", &state).unwrap_err();
+
+        assert!(!crate::plaintext_db_readable(&vault), "the database stays encrypted");
+        assert!(vault.join("raw/a.fit.enc").exists(), "the file before the bad one stays encrypted");
+        assert_eq!(err.code, Some("encryption.unreadableFiles"), "{err}");
+        assert_eq!(err.params["files"], "raw/b.fit.enc, photos/act/p.jpg.enc", "every bad file is named");
+        let lock = crypto::read_vault_lock(&vault).unwrap().expect("lock kept");
+        assert_eq!(lock.scopes, scopes, "scopes untouched");
+
+        // The bad files moved out of the vault, Disable completes.
+        std::fs::remove_file(vault.join("raw/b.fit.enc")).unwrap();
+        std::fs::remove_file(vault.join("photos/act/p.jpg.enc")).unwrap();
+        disable_encryption_core("pw", &state).unwrap();
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+        assert!(crate::plaintext_db_readable(&vault));
+        assert!(vault.join("raw/a.fit").exists() && vault.join("raw/c.fit").exists());
     }
 
     /// The critical data-loss guard: if the DB was encrypted but the reopen
@@ -2328,10 +2766,11 @@ mod tests {
         )
         .unwrap_err();
 
-        // The lock (salt) is PRESERVED with database=true and the vault boots
-        // locked — never discarded, so the data stays recoverable.
+        // The lock (salt) is PRESERVED — never discarded, so the data stays
+        // recoverable — and the vault is locked. What vault.db is cannot be
+        // told, so the scope is not claimed: unlock heals it.
         let lock = crypto::read_vault_lock(&vault).unwrap().expect("lock preserved");
-        assert!(lock.scopes.database);
+        assert!(!lock.scopes.database);
         assert!(*state.db_locked.lock().unwrap());
         // The in-memory key is cleared so status reports locked=true (UnlockModal
         // appears) rather than unlocked-over-a-dead-placeholder.

@@ -772,7 +772,6 @@ export const ru: Messages = {
   "settings.vault.currentPassword": "Текущий пароль",
   "settings.vault.decrypting": "Расшифровка…",
   "settings.vault.disableEncryption": "Выключить шифрование",
-  "settings.vault.decryptFailedInline": "Неверный пароль или ошибка: {error}",
   "settings.vault.decryptFailed": "Не удалось выключить шифрование: {error}",
   "settings.vault.backupRestore": "Резервное копирование",
   "settings.vault.backupRestoreHint": "Сохраните или восстановите всё хранилище целиком",
@@ -1007,6 +1006,8 @@ export const ru: Messages = {
     "В хранилище остались данные, сохранённые при восстановлении ({folders}), и шифрование их не затронет. Сначала удалите их или перенесите за пределы хранилища",
   "error.encryption.pluginSecrets":
     "Не удалось расшифровать секрет «{name}» плагина {plugin}. Выйдите из учётной записи в этом плагине или удалите его и повторите",
+  "error.encryption.unreadableFiles":
+    "Ничего не изменилось. Не удалось открыть файлы хранилища: {files}. Убедитесь, что они скачаны и доступны для чтения, или замените исправными копиями только эти файлы и повторите. Их можно и перенести за пределы хранилища. Сохраните вместе с ними копию vault.lock и не забудьте пароль: без них файлы не расшифровать. Не возвращайте этот vault.lock в хранилище после выключения шифрования",
   "error.export.createDirFailed": "Не удалось создать папку: {detail}",
   "error.export.writeGpxFailed": "Не удалось записать файл GPX: {detail}",
   // After «длиннее» the noun is genitive: 1 → «символа», 2 and 5 → «символов».

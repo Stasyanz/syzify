@@ -395,11 +395,11 @@ export function SettingsPage() {
       setDecPassword("");
     } catch (e) {
       setRidesLeft(errorCode(e) === "training.pendingRides");
-      // A wrong password says so alone — not "Wrong password or error: Wrong password".
+      // A wrong password says so alone; anything else is not about the password (#211).
       setDecError(
         errorCode(e) === "vault.wrongPassword"
           ? errorText(e)
-          : t("settings.vault.decryptFailedInline", { error: errorText(e) }),
+          : t("settings.vault.decryptFailed", { error: errorText(e) }),
       );
       if (encryptionDialogGone()) addToast("error", t("settings.vault.decryptFailed", { error: errorText(e) }));
     } finally {

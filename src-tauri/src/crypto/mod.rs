@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
@@ -114,6 +115,47 @@ pub fn open(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>, String> 
         .map_err(|_| "sealed value does not open: wrong key or tampered".to_string())
 }
 
+/// What a file is called while it is being written (see [`replace_file`]).
+const PART: &str = ".syzify-part";
+
+/// Write `path` whole or not at all: the bytes go to a file beside it, which
+/// then takes its name. A plain `fs::write` that runs out of space leaves a
+/// cut file under the real name — a cut `x` next to a good `x.enc` would be
+/// encrypted over it by the next sweep, and a cut vault.lock loses the salt.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(PART);
+    let part = PathBuf::from(part);
+    let sync = |f: fs::File| f.sync_all().or_else(|e| if cannot_sync(&e) { Ok(()) } else { Err(e) });
+    let written = fs::File::create(&part)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| sync(f)))
+        .and_then(|_| fs::rename(&part, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
+}
+
+/// Whether a sync failed because the drive cannot sync at all, as some network
+/// drives cannot (the write itself went through), rather than lost the data.
+/// macOS's ENOTSUP (45) has no `ErrorKind` of its own.
+fn cannot_sync(e: &std::io::Error) -> bool {
+    e.kind() == ErrorKind::Unsupported || (cfg!(target_os = "macos") && e.raw_os_error() == Some(45))
+}
+
+/// Delete what a crash left half-written under `raw/` and `photos/`: a part
+/// may be plain text, and what it was made from is still there. Best-effort
+/// (every unlock tries again). The caller holds the vault slot (no sweep runs)
+/// and the database lock, and has not published the key, so no writer's part
+/// is in use.
+pub fn remove_parts(vault_path: &Path) {
+    for subdir in ["raw", "photos"] {
+        for (abs, _) in walk(vault_path, subdir).files.iter().filter(|(_, rel)| rel.ends_with(PART)) {
+            let _ = fs::remove_file(abs);
+        }
+    }
+}
+
 /// Encrypt a file in-place: reads file, writes [12-byte nonce][ciphertext+tag],
 /// renames to .enc extension. Returns new path relative to vault.
 pub fn encrypt_file(key: &[u8; 32], path: &Path) -> Result<PathBuf, String> {
@@ -137,7 +179,7 @@ pub fn encrypt_file(key: &[u8; 32], path: &Path) -> Result<PathBuf, String> {
     output.extend_from_slice(&ciphertext);
 
     let enc_path = PathBuf::from(format!("{}.enc", path.display()));
-    fs::write(&enc_path, &output)
+    replace_file(&enc_path, &output)
         .map_err(|e| format!("Failed to write encrypted file: {}", e))?;
 
     // Remove original
@@ -153,19 +195,7 @@ pub fn decrypt_file(key: &[u8; 32], path: &Path) -> Result<PathBuf, String> {
     let data = fs::read(path)
         .map_err(|e| format!("Failed to read encrypted file: {}", e))?;
 
-    if data.len() < 12 {
-        return Err("Encrypted file too short".to_string());
-    }
-
-    let (nonce_bytes, ciphertext) = data.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
-
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| format!("Failed to create cipher: {}", e))?;
-
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| "Decryption failed — wrong password or corrupted file".to_string())?;
+    let plaintext = decrypt_bytes(key, &data)?;
 
     // Remove .enc extension
     let path_str = path.to_string_lossy();
@@ -174,7 +204,7 @@ pub fn decrypt_file(key: &[u8; 32], path: &Path) -> Result<PathBuf, String> {
         None => PathBuf::from(format!("{}.dec", path_str)),
     };
 
-    fs::write(&dec_path, &plaintext)
+    replace_file(&dec_path, &plaintext)
         .map_err(|e| format!("Failed to write decrypted file: {}", e))?;
 
     fs::remove_file(path)
@@ -188,6 +218,11 @@ pub fn decrypt_file_to_memory(key: &[u8; 32], path: &Path) -> Result<Vec<u8>, St
     let data = fs::read(path)
         .map_err(|e| format!("Failed to read encrypted file: {}", e))?;
 
+    decrypt_bytes(key, &data)
+}
+
+/// The plaintext of an encrypted file's bytes: [12-byte nonce][ciphertext+tag].
+fn decrypt_bytes(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < 12 {
         return Err("Encrypted file too short".to_string());
     }
@@ -203,148 +238,202 @@ pub fn decrypt_file_to_memory(key: &[u8; 32], path: &Path) -> Result<Vec<u8>, St
         .map_err(|_| "Decryption failed — wrong password or corrupted file".to_string())
 }
 
-/// Raw files under vault/raw, sorted by name for a deterministic bulk order.
-fn sorted_raw_files(vault_path: &Path) -> Result<Vec<PathBuf>, String> {
-    let raw_dir = vault_path.join("raw");
-    if !raw_dir.is_dir() {
-        return Ok(Vec::new());
+/// [`encrypt_file`] for a sweep. An `x.enc` already there that opens is
+/// whole, while the `x` beside it may be what an interrupted decrypt of an
+/// older version left cut short: keep the `.enc` and drop `x`. One that cannot
+/// be read now may be whole too, so it is an error; only one that was read
+/// and does not open is made again from `x`.
+fn encrypt_or_keep(key: &[u8; 32], path: &Path) -> Result<(), String> {
+    match fs::read(format!("{}.enc", path.display())) {
+        Ok(data) if decrypt_bytes(key, &data).is_ok() => {
+            fs::remove_file(path).map_err(|e| format!("Failed to remove original file: {}", e))
+        }
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("Failed to read encrypted file: {}", e)),
+        _ => encrypt_file(key, path).map(|_| ()),
     }
-    let entries = fs::read_dir(&raw_dir)
-        .map_err(|e| format!("Failed to read raw dir: {}", e))?;
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    files.sort();
-    Ok(files)
 }
 
-fn vault_rel(name_of: &Path) -> String {
-    format!(
-        "raw/{}",
-        name_of
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default()
-    )
+/// What stands in the way of decrypting the whole vault (vault-relative): the
+/// `.enc` files under `raw/` and `photos/` that do not open under `key` —
+/// damaged, no permission, or not downloaded (older macOS leaves
+/// `.x.enc.icloud` in place of `x.enc`) — and whatever the walk could not look
+/// into. Reads every file, changes nothing, and walks as the sweeps do.
+pub fn unreadable_files(key: &[u8; 32], vault_path: &Path) -> Vec<String> {
+    let mut unreadable = Vec::new();
+    for subdir in ["raw", "photos"] {
+        let Walk { files, unseen } = vault_files(vault_path, subdir);
+        let mut found: Vec<String> = unseen.into_iter().map(|(rel, _)| rel).collect();
+        for (abs, rel) in files {
+            let damaged = || rel.ends_with(".enc") && decrypt_file_to_memory(key, &abs).is_err();
+            if rel.ends_with(".enc.icloud") || damaged() {
+                found.push(rel);
+            }
+        }
+        found.sort();
+        unreadable.extend(found);
+    }
+    unreadable
 }
 
-/// Encrypt every plaintext raw file. `on_file(old, new)` runs right after each
-/// file is rewritten — the caller pairs the fs change with its DB row update,
-/// so a mid-run failure leaves at most zero drift (everything done so far is
-/// already consistent). Fail-fast; already-encrypted files are skipped, which
-/// also makes reruns resume where a failed run stopped.
+/// Encrypt every plaintext file under `raw/`. `on_file(old, new)` runs right
+/// after each file is rewritten — the caller pairs the fs change with its DB
+/// row update, so a mid-run failure leaves at most zero drift (everything done
+/// so far is already consistent). A file that fails, or a folder that cannot
+/// be looked into, does not keep the others in plaintext: everything else is
+/// encrypted, then the first failure is the error. Only a failed row update
+/// stops the sweep. Already-encrypted files are skipped, which also makes
+/// reruns resume where a failed run stopped.
 pub fn encrypt_all_raw_files(
     key: &[u8; 32],
     vault_path: &Path,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let mut count = 0;
-    for path in sorted_raw_files(vault_path)? {
-        if path.to_string_lossy().ends_with(".enc") {
-            continue;
-        }
-        let old_vault_path = vault_rel(&path);
-        let new_path = encrypt_file(key, &path)?;
-        on_file(&old_vault_path, &vault_rel(&new_path))?;
-        count += 1;
-    }
-    Ok(count)
+    encrypt_tree(key, vault_path, "raw", on_file)
 }
 
-/// Decrypt every .enc raw file; same per-file pairing contract as
+/// Decrypt every `.enc` file under `raw/`; same per-file pairing contract as
 /// [`encrypt_all_raw_files`].
 pub fn decrypt_all_raw_files(
     key: &[u8; 32],
     vault_path: &Path,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let mut count = 0;
-    for path in sorted_raw_files(vault_path)? {
-        if !path.to_string_lossy().ends_with(".enc") {
-            continue;
-        }
-        let old_vault_path = vault_rel(&path);
-        let new_path = decrypt_file(key, &path)?;
-        on_file(&old_vault_path, &vault_rel(&new_path))?;
-        count += 1;
-    }
-    Ok(count)
+    decrypt_tree(key, vault_path, "raw", on_file)
 }
 
-/// Files under a vault subtree, sorted, returned as (absolute, vault-relative)
-/// pairs. Recurses (photos are nested one dir per activity).
-fn sorted_tree_files(vault_path: &Path, subdir: &str) -> Result<Vec<(PathBuf, String)>, String> {
-    let root = vault_path.join(subdir);
-    if !root.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    collect_files(&root, vault_path, &mut out)?;
-    out.sort_by(|a, b| a.1.cmp(&b.1));
-    Ok(out)
-}
-
-fn collect_files(
-    dir: &Path,
-    vault_path: &Path,
-    out: &mut Vec<(PathBuf, String)>,
-) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read {}: {}", dir.display(), e))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(&path, vault_path, out)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(vault_path)
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            out.push((path, rel));
-        }
-    }
-    Ok(())
-}
-
-/// Encrypt every plaintext photo file (recursively). Same per-file pairing
-/// contract as [`encrypt_all_raw_files`]: `on_file(old_rel, new_rel)` runs
-/// right after each rename so the caller can update the matching DB column.
+/// [`encrypt_all_raw_files`] for `photos/`.
 pub fn encrypt_all_photos(
     key: &[u8; 32],
     vault_path: &Path,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let mut count = 0;
-    for (abs, rel) in sorted_tree_files(vault_path, "photos")? {
-        if rel.ends_with(".enc") {
-            continue;
-        }
-        let new_abs = encrypt_file(key, &abs)?;
-        on_file(&rel, &format!("{}.enc", rel))?;
-        debug_assert!(new_abs.to_string_lossy().ends_with(".enc"));
-        count += 1;
-    }
-    Ok(count)
+    encrypt_tree(key, vault_path, "photos", on_file)
 }
 
-/// Decrypt every `.enc` photo file (recursively).
+/// [`decrypt_all_raw_files`] for `photos/`.
 pub fn decrypt_all_photos(
     key: &[u8; 32],
     vault_path: &Path,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
+    decrypt_tree(key, vault_path, "photos", on_file)
+}
+
+fn encrypt_tree(
+    key: &[u8; 32],
+    vault_path: &Path,
+    subdir: &str,
+    on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+) -> Result<usize, String> {
+    let Walk { files, unseen } = vault_files(vault_path, subdir);
+    let mut failed = unseen.first().map(|(rel, e)| format!("{rel}: {e}"));
     let mut count = 0;
-    for (abs, rel) in sorted_tree_files(vault_path, "photos")? {
-        if !rel.ends_with(".enc") {
+    for (abs, rel) in files {
+        // `.x.icloud` stands for a file that is not downloaded: encrypting it
+        // would save the placeholder and delete it.
+        if rel.ends_with(".enc") || rel.ends_with(".icloud") {
             continue;
         }
-        decrypt_file(key, &abs)?;
-        let new_rel = rel.strip_suffix(".enc").unwrap_or(&rel).to_string();
-        on_file(&rel, &new_rel)?;
+        if let Err(e) = encrypt_or_keep(key, &abs) {
+            failed.get_or_insert(format!("{rel}: {e}"));
+            continue;
+        }
+        on_file(&rel, &format!("{rel}.enc"))?;
         count += 1;
     }
+    failed.map_or(Ok(count), Err)
+}
+
+fn decrypt_tree(
+    key: &[u8; 32],
+    vault_path: &Path,
+    subdir: &str,
+    on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+) -> Result<usize, String> {
+    // The key goes after this: decrypt nothing unless all of it was seen.
+    let Walk { files, unseen } = vault_files(vault_path, subdir);
+    if let Some((rel, e)) = unseen.first() {
+        return Err(format!("{rel}: {e}"));
+    }
+    let mut count = 0;
+    for (abs, rel) in files {
+        if let Some(plain) = rel.strip_suffix(".enc") {
+            decrypt_file(key, &abs).map_err(|e| format!("{rel}: {e}"))?;
+            on_file(&rel, plain)?;
+            count += 1;
+        }
+    }
     Ok(count)
+}
+
+/// What a walk of a vault subtree found.
+#[derive(Default)]
+struct Walk {
+    /// Every file, as (absolute, vault-relative).
+    files: Vec<(PathBuf, String)>,
+    /// What could not be looked into (vault-relative), and why. There may be
+    /// ciphertext behind it, so Disable refuses; encrypting goes on without it.
+    unseen: Vec<(String, String)>,
+}
+
+/// The vault's files under `subdir` — a [`walk`] without the parts — in a
+/// deterministic order. The one list every sweep and the check before Disable
+/// go by: a file only some of them saw would outlive its key.
+fn vault_files(vault_path: &Path, subdir: &str) -> Walk {
+    let mut walk = walk(vault_path, subdir);
+    walk.files.retain(|(_, rel)| !rel.ends_with(PART));
+    walk.files.sort_by(|a, b| a.1.cmp(&b.1));
+    walk
+}
+
+/// Walk a vault subtree, recursively; empty when there is no such folder.
+///
+/// Under `raw/` a link to a folder is not followed: what it leads to is not
+/// the vault's, and encrypting it would replace the user's own files. Under
+/// `photos/` links always were followed, so there may be ciphertext behind
+/// one; they still are, and one that leads nowhere (a drive that is not
+/// connected) is `unseen`.
+fn walk(vault_path: &Path, subdir: &str) -> Walk {
+    let mut walk = Walk::default();
+    collect_files(&vault_path.join(subdir), vault_path, subdir != "raw", &mut walk);
+    walk
+}
+
+fn collect_files(dir: &Path, vault_path: &Path, follow: bool, walk: &mut Walk) {
+    let rel_of = |p: &Path| {
+        p.strip_prefix(vault_path).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+    };
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            // No such folder is nothing to see; a link to a missing one is not.
+            if e.kind() != ErrorKind::NotFound || is_link(dir) {
+                walk.unseen.push((rel_of(dir), e.to_string()));
+            }
+            return;
+        }
+    };
+    for entry in entries {
+        let path = entry.map(|e| e.path()).map_err(|e| walk.unseen.push((rel_of(dir), e.to_string())));
+        let Ok(path) = path else { continue };
+        let rel = rel_of(&path);
+        match fs::metadata(&path) {
+            Ok(m) if m.is_dir() => {
+                if follow || !is_link(&path) {
+                    collect_files(&path, vault_path, follow, walk);
+                }
+            }
+            // A `.enc` that cannot be looked at is listed: it will not open.
+            found if found.as_ref().map_or(rel.ends_with(".enc"), |m| m.is_file()) => walk.files.push((path, rel)),
+            // Deleted since it was listed, or (raw/) a dangling link, which
+            // would not be followed anyway: nothing to see.
+            Err(e) if e.kind() != ErrorKind::NotFound || (follow && is_link(&path)) => {
+                walk.unseen.push((rel, e.to_string()));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Self-healing for crash drift: for every DB path whose file is missing but
@@ -383,7 +472,7 @@ pub fn write_vault_lock(vault_path: &Path, lock: &VaultLock) -> Result<(), Strin
     let lock_path = vault_path.join("vault.lock");
     let data = serde_json::to_string_pretty(lock)
         .map_err(|e| format!("Failed to serialize vault.lock: {}", e))?;
-    fs::write(&lock_path, data)
+    replace_file(&lock_path, data.as_bytes())
         .map_err(|e| format!("Failed to write vault.lock: {}", e))?;
     Ok(())
 }
@@ -697,6 +786,219 @@ mod tests {
         assert_eq!(changes, vec![("raw/a.gpx.enc".into(), "raw/a.gpx".into())]);
         assert_eq!(fs::read(raw_dir.join("a.gpx")).unwrap(), b"first");
         assert!(raw_dir.join("b.gpx.enc").exists());
+    }
+
+    /// A write that fails leaves the file it would have replaced, and nothing
+    /// half-written beside it.
+    #[test]
+    fn a_failed_write_leaves_no_part() {
+        let tmp = ScratchDir::new("crypto_replace");
+        let target = tmp.join("x");
+        fs::create_dir(&target).unwrap(); // a file cannot take a directory's name
+        assert!(replace_file(&target, b"new").is_err());
+        assert!(target.is_dir());
+        assert!(!tmp.join("x.syzify-part").exists());
+    }
+
+    /// The bytes never go to the real name first: with the part's name taken,
+    /// the write fails and the old file is whole.
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let tmp = ScratchDir::new("crypto_replace_old");
+        fs::write(tmp.join("x"), b"old").unwrap();
+        fs::create_dir(tmp.join("x.syzify-part")).unwrap();
+        assert!(replace_file(&tmp.join("x"), b"new").is_err());
+        assert_eq!(fs::read(tmp.join("x")).unwrap(), b"old");
+    }
+
+    /// A whole `.enc` that cannot be read for a moment is not a damaged one:
+    /// the cut-short plaintext beside it must not replace it.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_leaves_a_pair_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = ScratchDir::new("crypto_pair_unreadable");
+        let key = [7u8; 32];
+        fs::create_dir_all(tmp.join("photos/act")).unwrap();
+        let plain = tmp.join("photos/act/p.jpg");
+        let enc = tmp.join("photos/act/p.jpg.enc");
+        fs::write(&plain, b"whole photo").unwrap();
+        encrypt_file(&key, &plain).unwrap();
+        fs::write(&plain, b"whole").unwrap();
+        fs::set_permissions(&enc, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = encrypt_all_photos(&key, &tmp, &mut |_, _| Ok(())).unwrap_err();
+        fs::set_permissions(&enc, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(err.starts_with("photos/act/p.jpg: "), "{err}");
+        assert_eq!(fs::read(&plain).unwrap(), b"whole");
+        assert_eq!(decrypt_file_to_memory(&key, &enc).unwrap(), b"whole photo");
+
+        // Readable again, the whole one stays and the cut one goes.
+        encrypt_all_photos(&key, &tmp, &mut |_, _| Ok(())).unwrap();
+        assert!(!plain.exists());
+        assert_eq!(decrypt_file_to_memory(&key, &enc).unwrap(), b"whole photo");
+    }
+
+    /// Parts and iCloud placeholders are not the vault's files: no sweep
+    /// touches them. The placeholder of an encrypted file does stop Disable.
+    #[test]
+    fn sweeps_leave_parts_and_placeholders() {
+        let tmp = ScratchDir::new("crypto_not_files");
+        let key = [7u8; 32];
+        let names = ["x.enc.syzify-part", "x.syzify-part", ".a.fit.icloud", ".b.fit.enc.icloud"];
+        for dir in ["raw", "photos"] {
+            fs::create_dir_all(tmp.join(dir)).unwrap();
+            for name in names {
+                fs::write(tmp.join(dir).join(name), b"stub").unwrap();
+            }
+        }
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_raw_files(&key, &tmp, &mut none).unwrap(), 0);
+        assert_eq!(encrypt_all_photos(&key, &tmp, &mut none).unwrap(), 0);
+        for dir in ["raw", "photos"] {
+            for name in names {
+                assert_eq!(fs::read(tmp.join(dir).join(name)).unwrap(), b"stub", "{dir}/{name}");
+            }
+        }
+        assert_eq!(
+            unreadable_files(&key, &tmp),
+            ["raw/.b.fit.enc.icloud", "photos/.b.fit.enc.icloud"]
+        );
+    }
+
+    /// The decrypt sweeps name the file that stopped them.
+    #[test]
+    fn a_decrypt_sweep_names_the_bad_file() {
+        let tmp = ScratchDir::new("crypto_named");
+        fs::create_dir_all(tmp.join("photos/act")).unwrap();
+        fs::write(tmp.join("photos/act/p.jpg.enc"), b"short").unwrap();
+        let err = decrypt_all_photos(&[7u8; 32], &tmp, &mut |_, _| Ok(())).unwrap_err();
+        assert!(err.starts_with("photos/act/p.jpg.enc: "), "{err}");
+    }
+
+    /// What the walk cannot look into is named, a dangling `.enc` is a file
+    /// that does not open, and under raw/ another dangling link is nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_walk_does_not_skip_what_it_cannot_see() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = ScratchDir::new("crypto_walk");
+        let key = [7u8; 32];
+        let raw_dir = tmp.join("raw");
+        assert!(unreadable_files(&key, &tmp).is_empty(), "no folders yet");
+        fs::create_dir_all(&raw_dir).unwrap();
+        symlink(tmp.join("gone"), raw_dir.join("a.fit.enc")).unwrap();
+        symlink(tmp.join("gone"), raw_dir.join("b.fit")).unwrap();
+        assert_eq!(unreadable_files(&key, &tmp), ["raw/a.fit.enc"]);
+        assert_eq!(encrypt_all_raw_files(&key, &tmp, &mut |_, _| Ok(())).unwrap(), 0);
+
+        fs::create_dir(raw_dir.join("sub")).unwrap();
+        let seen_with = |mode: u32| {
+            fs::set_permissions(&raw_dir, fs::Permissions::from_mode(mode)).unwrap();
+            let seen = unreadable_files(&key, &tmp);
+            fs::set_permissions(&raw_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            seen
+        };
+        assert_eq!(seen_with(0o000), ["raw"], "not listed at all");
+        assert_eq!(seen_with(0o400), ["raw/a.fit.enc", "raw/b.fit", "raw/sub"], "listed, not looked at");
+    }
+
+    /// A link from raw/ to a folder leads out of the vault: the user's own
+    /// files there are left alone, and so is a link back into raw/.
+    #[cfg(unix)]
+    #[test]
+    fn sweeps_do_not_follow_folder_links_out_of_raw() {
+        use std::os::unix::fs::symlink;
+        let tmp = ScratchDir::new("crypto_link_raw");
+        let key = [7u8; 32];
+        let (vault, outside) = (tmp.join("vault"), tmp.join("outside"));
+        fs::create_dir_all(vault.join("raw")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("thesis.doc"), b"mine").unwrap();
+        fs::write(outside.join("other.enc"), b"not ours").unwrap();
+        fs::write(vault.join("raw/a.fit"), b"workout").unwrap();
+        symlink(&outside, vault.join("raw/old")).unwrap();
+        symlink(vault.join("raw"), vault.join("raw/loop")).unwrap();
+
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_raw_files(&key, &vault, &mut none).unwrap(), 1);
+        assert!(vault.join("raw/a.fit.enc").exists());
+        assert!(unreadable_files(&key, &vault).is_empty());
+        assert_eq!(decrypt_all_raw_files(&key, &vault, &mut none).unwrap(), 1);
+        assert_eq!(fs::read(outside.join("thesis.doc")).unwrap(), b"mine");
+        assert_eq!(fs::read(outside.join("other.enc")).unwrap(), b"not ours");
+    }
+
+    /// Links in photos/ always were followed: what is behind one is encrypted
+    /// and decrypted, and while it leads nowhere Disable is told of it — the
+    /// ciphertext on that drive would outlive its key.
+    #[cfg(unix)]
+    #[test]
+    fn a_photos_link_is_followed_and_missed_when_it_dangles() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        for link in ["photos/act", "photos"] {
+            let tmp = ScratchDir::new("crypto_link_photos");
+            let (vault, drive, away) = (tmp.join("vault"), tmp.join("drive"), tmp.join("away"));
+            fs::create_dir_all(vault.join(link).parent().unwrap()).unwrap();
+            fs::create_dir_all(&drive).unwrap();
+            fs::write(drive.join("p.jpg"), b"pixels").unwrap();
+            symlink(&drive, vault.join(link)).unwrap();
+            let mut none = |_: &str, _: &str| Ok(());
+            assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 1, "{link}");
+            assert!(drive.join("p.jpg.enc").exists(), "{link}");
+
+            fs::rename(&drive, &away).unwrap();
+            assert_eq!(unreadable_files(&key, &vault), [link]);
+            let err = decrypt_all_photos(&key, &vault, &mut none).unwrap_err();
+            assert!(err.starts_with(&format!("{link}: ")), "{err}");
+
+            fs::rename(&away, &drive).unwrap();
+            assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 1, "{link}");
+            assert_eq!(fs::read(drive.join("p.jpg")).unwrap(), b"pixels", "{link}");
+        }
+    }
+
+    /// A closed folder or file does not keep the rest in plaintext: it is
+    /// encrypted, then the failure is told. Decrypting is all or nothing.
+    #[cfg(unix)]
+    #[test]
+    fn encrypting_goes_on_past_what_fails_and_decrypting_does_not_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = ScratchDir::new("crypto_goes_on");
+        let key = [7u8; 32];
+        let raw_dir = tmp.join("raw");
+        fs::create_dir_all(raw_dir.join("closed")).unwrap();
+        for name in ["a.fit", "b.fit"] {
+            fs::write(raw_dir.join(name), b"workout").unwrap();
+        }
+        let chmod = |name: &str, mode| fs::set_permissions(raw_dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        let mut none = |_: &str, _: &str| Ok(());
+
+        chmod("a.fit", 0o000);
+        let file = encrypt_all_raw_files(&key, &tmp, &mut none);
+        chmod("a.fit", 0o644);
+        assert!(file.unwrap_err().starts_with("raw/a.fit: "));
+        assert!(raw_dir.join("b.fit.enc").exists(), "past the closed file");
+
+        chmod("closed", 0o000);
+        let encrypted = encrypt_all_raw_files(&key, &tmp, &mut none);
+        let a_encrypted = raw_dir.join("a.fit.enc").exists();
+        let decrypted = decrypt_all_raw_files(&key, &tmp, &mut none);
+        chmod("closed", 0o755);
+        assert!(encrypted.unwrap_err().starts_with("raw/closed: "));
+        assert!(a_encrypted, "past the closed folder");
+        assert!(decrypted.unwrap_err().starts_with("raw/closed: "));
+        assert!(raw_dir.join("a.fit.enc").exists(), "nothing was decrypted");
+    }
+
+    /// A drive that cannot sync is told from a sync that lost the data.
+    #[test]
+    fn cannot_sync_is_not_a_failed_sync() {
+        use std::io::Error;
+        assert!(cannot_sync(&Error::from(ErrorKind::Unsupported)));
+        assert_eq!(cannot_sync(&Error::from_raw_os_error(45)), cfg!(target_os = "macos"));
+        assert!(!cannot_sync(&Error::from_raw_os_error(28)), "no space left");
     }
 
     /// Crash-drift repair: DB paths pointing at the "other" extension of a

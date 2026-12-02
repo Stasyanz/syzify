@@ -7,6 +7,7 @@
 //! copy the schema+data across, then swap files.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -22,6 +23,18 @@ pub fn apply_key(conn: &Connection, key: &[u8; 32]) -> Result<(), String> {
 pub fn is_readable(conn: &Connection) -> bool {
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
         .is_ok()
+}
+
+/// Whether the database file is SQLCipher-encrypted, told by its first bytes:
+/// a plain one starts with SQLite's magic, an encrypted one with a random
+/// salt. A file that cannot be read is an error, never an answer (#211):
+/// taking a busy plain database for an encrypted one locks the vault for good.
+pub fn is_encrypted(db_path: &Path) -> Result<bool, String> {
+    let mut head = [0u8; 16];
+    fs::File::open(db_path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|e| format!("Failed to read {}: {}", db_path.display(), e))?;
+    Ok(&head != b"SQLite format 3\0")
 }
 
 fn tmp_path(db_path: &Path) -> PathBuf {
@@ -120,6 +133,21 @@ mod tests {
 
     fn scratch(name: &str) -> crate::test_support::ScratchDir {
         crate::test_support::ScratchDir::new(&format!("dbcrypt_{name}"))
+    }
+
+    /// The first bytes tell; a file that cannot be read tells nothing.
+    #[test]
+    fn is_encrypted_goes_by_the_header() {
+        let dir = scratch("header");
+        let db = dir.join("vault.db");
+        assert!(is_encrypted(&db).unwrap_err().contains("vault.db"), "missing");
+        fs::write(&db, b"SQLite").unwrap();
+        assert!(is_encrypted(&db).is_err(), "cut short");
+        fs::remove_file(&db).unwrap();
+        make_plain_db(&db);
+        assert_eq!(is_encrypted(&db), Ok(false));
+        encrypt_database(&db, &[3; 32]).unwrap();
+        assert_eq!(is_encrypted(&db), Ok(true));
     }
 
     fn make_plain_db(path: &Path) {

@@ -713,7 +713,6 @@ export const it: Messages = {
   "settings.vault.currentPassword": "Password attuale",
   "settings.vault.decrypting": "Decifratura…",
   "settings.vault.disableEncryption": "Disattiva la crittografia",
-  "settings.vault.decryptFailedInline": "Password errata o errore: {error}",
   "settings.vault.decryptFailed": "Impossibile disattivare la crittografia: {error}",
   "settings.vault.backupRestore": "Backup e ripristino",
   "settings.vault.backupRestoreHint": "Fai il backup dell'intero archivio o ripristinalo",
@@ -940,6 +939,8 @@ export const it: Messages = {
     "L'archivio contiene ancora dati conservati da un ripristino ({folders}) che la crittografia non coprirebbe. Eliminali o spostali fuori dall'archivio prima",
   "error.encryption.pluginSecrets":
     "Impossibile decifrare il segreto «{name}» del plugin {plugin}. Esci dall'account di quel plugin o disinstallalo, poi riprova",
+  "error.encryption.unreadableFiles":
+    "Non è cambiato nulla. Non è stato possibile aprire questi file dell'archivio: {files}. Verifica che siano scaricati e leggibili, o sostituisci solo questi file con copie integre, poi riprova. Puoi anche spostarli fuori dall'archivio. Conserva insieme a loro una copia di vault.lock e ricorda la password: servono entrambe per decifrarli. Non rimettere quel vault.lock in questo archivio dopo aver disattivato la crittografia",
   "error.export.createDirFailed": "Impossibile creare la cartella: {detail}",
   "error.export.writeGpxFailed": "Impossibile scrivere il file GPX: {detail}",
   "error.gear.brandTooLong": { one: "La marca supera {count} carattere", other: "La marca supera i {count} caratteri" },
