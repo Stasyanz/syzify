@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-02
+
 ### Fixed
 - Turning encryption off no longer leaves the vault half-decrypted when a file
   cannot be opened (#211). Syzify first opens every encrypted file under `raw/`
@@ -19,8 +21,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 - If turning encryption off failed at the database, the vault could refuse the
   right password from then on (#211). Syzify now looks at the database file
   itself before it notes it as encrypted. A vault this has already happened to
-  is not repaired. A missing database is now an error when you unlock a vault whose
-  database is encrypted, instead of an empty one made in its place.
+  is not repaired. A missing database is now an error when you unlock a vault
+  whose database is encrypted, instead of an empty one made in its place.
 - A disk that fills up while a file is encrypted or decrypted no longer leaves
   a cut-short copy, which the next unlock could encrypt over the good one. The
   same goes for `vault.lock`, without which the password opens nothing (#211).
