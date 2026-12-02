@@ -16,10 +16,13 @@
 //! cookie jar for the length of one invocation, so a login flow of several
 //! requests just works inside one action.
 //!
-//! A refused host, a bad request or a failed transport does not come back
-//! as an error value: the host call fails and the whole invocation aborts
-//! (the host shows an error card). The `Result` a host function returns
-//! covers only the decoding of its answer.
+//! A refused host or a bad request does not come back as an error value:
+//! the host call fails and the whole invocation aborts (the host shows an
+//! error card). The `Result` a host function returns covers only the
+//! decoding of its answer. A failed transport (a timeout, no connection)
+//! aborts too, unless the request says `"errors": "value"` (app 0.15.0):
+//! then the body is empty and `host_http_meta()` is `{error: {kind,
+//! message}, hops}` — the plugin can stop the round cleanly or retry.
 //!
 //! The `probe` export returns the raw answer as JSON; the app's tests drive
 //! it (it is not a contribution point).
@@ -47,8 +50,13 @@ fn fetch(
     method: &str,
     headers: &[(String, String)],
     body: Vec<u8>,
+    errors: Option<&str>,
 ) -> Result<(Value, Vec<u8>), String> {
-    let request = json!({ "url": url, "method": method, "headers": headers }).to_string();
+    let mut request = json!({ "url": url, "method": method, "headers": headers });
+    if let Some(errors) = errors {
+        request["errors"] = json!(errors);
+    }
+    let request = request.to_string();
     let body = unsafe { host_http(request, body) }.map_err(|e| e.to_string())?;
     let meta = unsafe { host_http_meta() }.map_err(|e| e.to_string())?;
     let meta: Value = serde_json::from_str(&meta).map_err(|e| e.to_string())?;
@@ -67,8 +75,9 @@ fn header_pairs(v: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Raw probe for tests: `{url, method?, headers?: [[k, v]…], body?}` →
-/// `{status, url, headers, body}`.
+/// Raw probe for tests: `{url, method?, headers?: [[k, v]…], body?,
+/// errors?}` → `{status, url, headers, body}`, or `{error, hops, body}` for
+/// a failure handed back as a value.
 #[plugin_fn]
 pub fn probe(input: String) -> FnResult<String> {
     let v: Value = serde_json::from_str(&input)?;
@@ -77,8 +86,12 @@ pub fn probe(input: String) -> FnResult<String> {
         v["method"].as_str().unwrap_or("GET"),
         &header_pairs(&v["headers"]),
         v["body"].as_str().unwrap_or("").as_bytes().to_vec(),
+        v["errors"].as_str(),
     )
     .map_err(|e| Error::msg(e))?;
+    if !meta["error"].is_null() {
+        return Ok(json!({ "error": meta["error"], "hops": meta["hops"], "body": String::from_utf8_lossy(&body) }).to_string());
+    }
     Ok(json!({
         "status": meta["status"],
         "url": meta["url"],
@@ -119,7 +132,7 @@ pub fn route_planner(input: String) -> FnResult<String> {
     ];
     // Network only behind the button: the host re-renders pages on its own.
     if ctx["action"].as_str() == Some("fetch") {
-        match fetch(url, "GET", &[], Vec::new()) {
+        match fetch(url, "GET", &[], Vec::new(), None) {
             Ok((meta, body)) => {
                 let headers = header_pairs(&meta["headers"])
                     .iter()

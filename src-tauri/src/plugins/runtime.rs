@@ -35,6 +35,18 @@ const PLUGIN_MAX_PAGES: u32 = 1024; // 1024 × 64 KiB = 64 MiB
 /// every other plugin's render.
 const INTERACTIVE_EXPORTS: [&str; 2] = ["route_planner", "sync_source"];
 
+/// What the network leaves of an invocation's budget: a request that runs
+/// out of time ends this much before the invocation does, so a plugin that
+/// took the failure as a value (#335) has the time to note it and end its
+/// round, rather than be stopped by the sandbox's timer right after.
+const NET_RESERVE: Duration = Duration::from_secs(2);
+
+/// When the network stops: [`NET_RESERVE`] before the invocation's budget
+/// ends.
+fn net_deadline(start: Instant, budget: Duration) -> Instant {
+    start + budget.saturating_sub(NET_RESERVE)
+}
+
 /// How long one invocation may run before the sandbox traps it.
 fn invocation_budget(talks_to_the_network: bool, export: &str) -> Duration {
     if talks_to_the_network && INTERACTIVE_EXPORTS.contains(&export) { PLUGIN_NET_TIMEOUT } else { PLUGIN_TIMEOUT }
@@ -138,7 +150,7 @@ pub fn run_contribution<R: Runtime>(
         monitoring: MonitoringBatch::default(),
         // Set before the sandbox is built, so it ends no later than the
         // epoch deadline: no request outlives its invocation.
-        net: NetState::with_deadline(Instant::now() + budget),
+        net: NetState::with_deadline(net_deadline(Instant::now(), budget)),
     };
     let ud = host::user_data(ctx);
 
@@ -467,7 +479,19 @@ mod tests {
         assert_eq!((out["status"].as_u64(), out["url"].as_str()), (Some(200), Some(server.url("/home").as_str())));
         // A POST with a body, then a request from a fresh instance.
         probe(&mut plugin, serde_json::json!({ "url": server.url("/home"), "method": "POST", "body": "a=1" })).unwrap();
-        probe(&mut load(local), serde_json::json!({ "url": server.url("/home") })).unwrap();
+        probe(&mut load(local.clone()), serde_json::json!({ "url": server.url("/home") })).unwrap();
+
+        // No connection: asked for, the failure comes back to the plugin as
+        // a value through host_http_meta; not asked for, the call traps.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gone = format!("http://127.0.0.1:{}/x", closed.local_addr().unwrap().port());
+        drop(closed);
+        let out = probe(&mut load(local.clone()), serde_json::json!({ "url": gone, "errors": "value" })).unwrap();
+        assert_eq!(out["error"]["kind"], "connect", "{out}");
+        assert!(out["error"]["message"].as_str().unwrap().starts_with("request to http://127.0.0.1:"), "{out}");
+        assert_eq!((out["body"].as_str(), out["hops"].as_array().map(Vec::len)), (Some(""), Some(0)));
+        let err = probe(&mut load(local), serde_json::json!({ "url": gone })).unwrap_err();
+        assert!(err.contains("request to http://127.0.0.1:"), "{err}");
 
         let sent = server.requests();
         assert_eq!(sent.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/login", "/hop", "/home", "/home", "/home"]);
@@ -595,7 +619,18 @@ mod tests {
         assert_eq!(super::invocation_budget(true, "route_planner"), super::PLUGIN_NET_TIMEOUT);
         assert_eq!(super::invocation_budget(true, "sync_source"), super::PLUGIN_NET_TIMEOUT);
         assert_eq!(super::invocation_budget(false, "sync_source"), super::PLUGIN_TIMEOUT);
-        assert!(super::PLUGIN_NET_TIMEOUT >= crate::plugins::net::HTTP_REQUEST_TIMEOUT, "one hop may use the whole budget");
+        assert!(super::NET_RESERVE < super::PLUGIN_TIMEOUT, "a network call is left a budget at all");
+    }
+
+    /// The network stops two seconds before the invocation, so a plugin
+    /// that took a `budget` failure as a value still has time to answer.
+    #[test]
+    fn the_network_leaves_the_plugin_time_to_answer() {
+        let start = std::time::Instant::now();
+        for budget in [super::PLUGIN_TIMEOUT, super::PLUGIN_NET_TIMEOUT] {
+            assert_eq!(super::net_deadline(start, budget), start + budget - std::time::Duration::from_secs(2));
+        }
+        assert_eq!(super::net_deadline(start, std::time::Duration::from_secs(1)), start, "never before the start");
     }
 
     fn sync_demo_wasm() -> &'static str {

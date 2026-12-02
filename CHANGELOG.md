@@ -12,6 +12,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   under a new `read:timezone` permission that the Plugins screen shows. A sync
   plugin needs it to know which day is "today"; until now it had to take the
   date from a server's `Date` header.
+- A plugin can get a network failure back instead of being stopped (#335). A
+  `host_http` request with `"errors": "value"` hands a timeout, a failed or
+  broken connection, a spent time budget or an oversized response back to the
+  plugin, with its kind. The plugin can then end its sync round cleanly or try
+  again later: the network now stops 2 s before the plugin's time is up, to
+  leave it that time. A host the plugin may not reach and a malformed request
+  still stop it, and requests without the flag work as before.
 
 ## [0.14.1] - 2026-12-02
 

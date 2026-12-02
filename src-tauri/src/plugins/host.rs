@@ -470,8 +470,10 @@ host_fn!(pub host_import_file(user_data: PluginCtx; name: String, bytes: Vec<u8>
 // and returns the final response's body. Its status, URL, headers and
 // the hops taken are read with `host_http_meta` right after: the
 // two-call shape of Extism's own HTTP, so a plugin ports with a local
-// change. A refused hop, a bad request, a spent budget and a transport
-// failure all trap.
+// change. A refused hop and a bad request trap. So does a transport
+// failure (timeout, no connection, spent budget…) unless the request says
+// `"errors": "value"`: then it is an empty body, and `host_http_meta`
+// tells the failure (#335).
 host_fn!(pub host_http(user_data: PluginCtx; req: String, body: Vec<u8>) -> Vec<u8> {
     let ud = user_data.get()?;
     let mut ctx = ud.lock().map_err(|e| extism::Error::msg(format!("plugin state lock poisoned: {e}")))?;
@@ -485,17 +487,23 @@ host_fn!(pub host_http(user_data: PluginCtx; req: String, body: Vec<u8>) -> Vec<
 // `{status, url, headers: [[name, value], …], hops: [{status, url,
 // location}, …]}` of the last `host_http` response of this invocation;
 // headers as pairs, so a repeated one (five Set-Cookie of a login)
-// survives. An error before any response.
+// survives. `{error: {kind, message}, hops}` when that request failed and
+// asked for failures as values. An error before any request.
 host_fn!(pub host_http_meta(user_data: PluginCtx;) -> String {
     let ud = user_data.get()?;
     let ctx = ud.lock().map_err(|e| extism::Error::msg(format!("plugin state lock poisoned: {e}")))?;
-    let meta = ctx
-        .net
-        .last
-        .as_ref()
-        .ok_or_else(|| extism::Error::msg("host_http_meta: no response yet — call host_http first"))?;
-    Ok(serde_json::to_string(meta)?)
+    http_meta(&ctx.net)
 });
+
+/// What `host_http_meta` answers: the last request's failure, when it was
+/// handed back as a value, else its response.
+fn http_meta(net: &NetState) -> Result<String, extism::Error> {
+    if let Some(failed) = &net.failed {
+        return Ok(serde_json::to_string(failed)?);
+    }
+    let meta = net.last.as_ref().ok_or_else(|| extism::Error::msg("host_http_meta: no response yet — call host_http first"))?;
+    Ok(serde_json::to_string(meta)?)
+}
 
 /// What `host_now` answers: the UTC time, as RFC 3339 with milliseconds and
 /// as milliseconds since the epoch. No permission (#333): UTC is the same
@@ -612,6 +620,22 @@ pub fn user_data(ctx: PluginCtx) -> UserData<PluginCtx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The meta is the failure while there is one, else the response, and
+    /// an error before any request.
+    #[test]
+    fn http_meta_tells_the_failure_or_the_response() {
+        use crate::plugins::net::{HttpError, HttpFailure, HttpMeta};
+        let mut net = NetState::default();
+        assert!(http_meta(&net).unwrap_err().to_string().contains("no response yet"));
+        net.last = Some(HttpMeta { status: 200, url: "https://a.example/".into(), headers: vec![], hops: vec![] });
+        let v: serde_json::Value = serde_json::from_str(&http_meta(&net).unwrap()).unwrap();
+        assert_eq!(v["status"], 200);
+        net.last = None;
+        net.failed = Some(HttpFailure { error: HttpError { kind: "timeout", message: "request to https://a.example/ timed out: x".into() }, hops: vec![] });
+        let v: serde_json::Value = serde_json::from_str(&http_meta(&net).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "error": { "kind": "timeout", "message": "request to https://a.example/ timed out: x" }, "hops": [] }));
+    }
 
     /// UTC for everyone, as RFC 3339 with milliseconds and as epoch ms.
     #[test]

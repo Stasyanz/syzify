@@ -52,6 +52,11 @@ pub struct HttpRequest {
     /// reads the ticket from a 302's `Location` that way.
     #[serde(default)]
     pub max_redirects: Option<usize>,
+    /// What a transport failure does: `"trap"` (the default) aborts the
+    /// invocation, `"value"` hands it back — an empty body, and the failure
+    /// in `host_http_meta` (#335). The plugin's own mistakes always abort.
+    #[serde(default)]
+    pub errors: Option<String>,
 }
 
 /// What `host_http_meta` returns: the final response of the last request.
@@ -77,6 +82,47 @@ pub struct Hop {
     pub location: String,
 }
 
+/// A transport failure handed back to a plugin that asked for it
+/// (`"errors": "value"`): what `host_http_meta` returns in place of a
+/// response.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct HttpFailure {
+    pub error: HttpError,
+    /// The redirects followed before it failed.
+    pub hops: Vec<Hop>,
+}
+
+/// Why a request got no response.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct HttpError {
+    /// `timeout` (the hop's own limit), `connect` (no connection: DNS,
+    /// refused, TLS), `budget` (the invocation's time ran out, before or
+    /// during the hop), `too_large` (the response is over the limit),
+    /// `redirect` (a Location that is not a URL, or not text) or `read` (the
+    /// connection broke off, or the answer was not HTTP).
+    pub kind: &'static str,
+    /// The same words the trap would have said.
+    pub message: String,
+}
+
+/// Why `exchange` stopped: the plugin's request was refused (its own
+/// mistake, or a host it may not reach) — always a trap — or the network
+/// failed it.
+enum Failure {
+    Refused(String),
+    Transport(HttpError),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Refused(message)
+    }
+}
+
+fn transport(kind: &'static str, message: String) -> Failure {
+    Failure::Transport(HttpError { kind, message })
+}
+
 /// The network side of one invocation.
 #[derive(Default)]
 pub struct NetState {
@@ -85,6 +131,9 @@ pub struct NetState {
     /// when a request starts, so a failed one cannot pass off its
     /// predecessor's status as its own.
     pub last: Option<HttpMeta>,
+    /// The transport failure of the last request, when the plugin asked for
+    /// failures as values; cleared when a request starts, like `last`.
+    pub failed: Option<HttpFailure>,
     /// When the invocation's wall-clock budget ends; no hop runs past it.
     pub deadline: Option<Instant>,
     /// Tests only: accept `http://` on any port of a loopback address, so
@@ -94,6 +143,10 @@ pub struct NetState {
     /// `localhost` anyway).
     #[cfg(test)]
     pub plain_loopback: bool,
+    /// Tests only: a hop cap shorter than [`HTTP_REQUEST_TIMEOUT`], so a
+    /// hop's own timeout can be told from the budget's in seconds.
+    #[cfg(test)]
+    pub hop_cap: Option<Duration>,
     client: Option<reqwest::blocking::Client>,
 }
 
@@ -112,6 +165,16 @@ impl NetState {
     fn plain_loopback(&self) -> bool {
         false
     }
+
+    #[cfg(test)]
+    fn hop_cap(&self) -> Duration {
+        self.hop_cap.unwrap_or(HTTP_REQUEST_TIMEOUT)
+    }
+
+    #[cfg(not(test))]
+    fn hop_cap(&self) -> Duration {
+        HTTP_REQUEST_TIMEOUT
+    }
 }
 
 /// One brokered request: the final response's body, its meta left in
@@ -127,26 +190,52 @@ pub fn fetch(
     body: &[u8],
 ) -> Result<Vec<u8>, String> {
     state.last = None;
+    state.failed = None;
     let request: HttpRequest =
         serde_json::from_str(request_json).map_err(|e| format!("bad request JSON: {e}"))?;
+    let as_value = match request.errors.as_deref() {
+        None | Some("trap") => false,
+        Some("value") => true,
+        Some(other) => return Err(format!("bad errors {other:?}: \"trap\" or \"value\"")),
+    };
+    let mut hops = Vec::new();
+    match exchange(state, allowed, &request, body, &mut hops) {
+        Ok(body) => Ok(body),
+        Err(Failure::Refused(message)) => Err(message),
+        Err(Failure::Transport(error)) if as_value => {
+            state.failed = Some(HttpFailure { error, hops });
+            Ok(Vec::new())
+        }
+        Err(Failure::Transport(error)) => Err(error.message),
+    }
+}
+
+/// The request itself: checks, then hop after hop. `hops` collects the
+/// redirects followed, for the meta or the failure.
+fn exchange(
+    state: &mut NetState,
+    allowed: &[String],
+    request: &HttpRequest,
+    body: &[u8],
+    hops: &mut Vec<Hop>,
+) -> Result<Vec<u8>, Failure> {
     let mut url = parse_url(&request.url)?;
     let plain_loopback = state.plain_loopback();
     check_hop(&url, allowed, plain_loopback)?;
     let mut method = parse_method(request.method.as_deref())?;
     if body.len() > HTTP_MAX_REQUEST_BYTES {
-        return Err(format!(
+        return Err(Failure::Refused(format!(
             "request body is {} bytes — larger than the {} MiB limit",
             body.len(),
             HTTP_MAX_REQUEST_BYTES / (1024 * 1024)
-        ));
+        )));
     }
     if !body.is_empty() && matches!(method, Method::GET | Method::HEAD) {
-        return Err(format!("a {method} request cannot carry a body"));
+        return Err(Failure::Refused(format!("a {method} request cannot carry a body")));
     }
     let mut body = body.to_vec();
     let mut headers = parse_headers(&request.headers)?;
     let max_redirects = request.max_redirects.unwrap_or(HTTP_MAX_REDIRECTS).min(HTTP_MAX_REDIRECTS);
-    let mut hops = Vec::new();
 
     // A call without an invocation deadline (none in the app) still ends:
     // the per-hop cap is the whole call's.
@@ -165,7 +254,11 @@ pub fn fetch(
         .clone();
 
     loop {
-        let timeout = remaining(deadline)?;
+        // A hop the budget cuts short is the budget's failure, not the
+        // server's: the plugin should end its round, not wait and retry.
+        let hop_cap = state.hop_cap();
+        let timeout = remaining(deadline, hop_cap)?;
+        let by_budget = timeout < hop_cap;
         let mut req = client.request(method.clone(), url.clone()).timeout(timeout);
         for (name, value) in &headers {
             if name != COOKIE {
@@ -180,7 +273,18 @@ pub fn fetch(
         if !body.is_empty() {
             req = req.body(body.clone());
         }
-        let response = req.send().map_err(|e| describe(&e))?;
+        let response = req.send().map_err(|e| {
+            let kind = match () {
+                _ if e.is_timeout() && by_budget => "budget",
+                _ if e.is_timeout() => "timeout",
+                _ if e.is_connect() => "connect",
+                // The connection broke off before a response, or what came
+                // back was not HTTP. (A request reqwest could not build does
+                // not get here: URL, method and headers are checked first.)
+                _ => "read",
+            };
+            transport(kind, describe(&e))
+        })?;
         let final_url = response.url().clone();
         for set_cookie in response.headers().get_all(SET_COOKIE) {
             if let Ok(s) = set_cookie.to_str() {
@@ -195,10 +299,10 @@ pub fn fetch(
             (Some(kind), Some(location)) if hops.len() < max_redirects => {
                 let location = location
                     .to_str()
-                    .map_err(|_| "redirect Location is not valid text".to_string())?;
+                    .map_err(|_| transport("redirect", "redirect Location is not valid text".to_string()))?;
                 let next = final_url
                     .join(location)
-                    .map_err(|e| format!("bad redirect Location from {}: {e}", shown(&final_url)))?;
+                    .map_err(|e| transport("redirect", format!("bad redirect Location from {}: {e}", shown(&final_url))))?;
                 check_hop(&next, allowed, plain_loopback)?;
                 hops.push(Hop { status: status.as_u16(), url: final_url.to_string(), location: location.to_string() });
                 // Cookies are a host's (RFC 6265 ignores the port), an
@@ -215,17 +319,15 @@ pub fn fetch(
                 url = next;
             }
             _ => {
-                let meta = HttpMeta {
-                    status: status.as_u16(),
-                    url: final_url.to_string(),
-                    headers: response
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-                        .collect(),
-                    hops: std::mem::take(&mut hops),
-                };
-                let body = read_body(response)?;
+                let headers = response
+                    .headers()
+                    .iter()
+                    .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+                    .collect();
+                // The body before the hops are taken: a body that fails
+                // still reports the redirects that led to it.
+                let body = read_body(response, by_budget)?;
+                let meta = HttpMeta { status: status.as_u16(), url: final_url.to_string(), headers, hops: std::mem::take(hops) };
                 state.last = Some(meta);
                 return Ok(body);
             }
@@ -346,17 +448,20 @@ fn cookie_header(
     HeaderValue::from_str(&parts.join("; ")).map(Some).map_err(|_| "the Cookie header is not a valid header value".to_string())
 }
 
-fn remaining(deadline: Instant) -> Result<Duration, String> {
+fn remaining(deadline: Instant, hop_cap: Duration) -> Result<Duration, Failure> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return Err("the invocation's time budget is spent".to_string());
+        return Err(transport("budget", "the invocation's time budget is spent".to_string()));
     }
-    Ok(left.min(HTTP_REQUEST_TIMEOUT))
+    Ok(left.min(hop_cap))
 }
 
-fn read_body(mut response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
+/// The final response's body. `by_budget`: the hop's time was cut to what
+/// is left of the budget, so running out of it is the budget's failure.
+fn read_body(mut response: reqwest::blocking::Response, by_budget: bool) -> Result<Vec<u8>, Failure> {
     let cap = HTTP_MAX_RESPONSE_BYTES;
-    let too_large = |len: usize| format!("response is {len} bytes — larger than the {} MiB limit", cap / (1024 * 1024));
+    let too_large =
+        |len: usize| transport("too_large", format!("response is {len} bytes — larger than the {} MiB limit", cap / (1024 * 1024)));
     if let Some(len) = response.content_length() {
         if len > cap as u64 {
             return Err(too_large(len as usize));
@@ -377,7 +482,12 @@ fn read_body(mut response: reqwest::blocking::Response) -> Result<Vec<u8>, Strin
             while let Some(next) = cause.source() {
                 cause = next;
             }
-            format!("reading the response {}: {cause}", if timed_out { "timed out" } else { "failed" })
+            let (kind, what) = match (timed_out, by_budget) {
+                (true, true) => ("budget", "timed out"),
+                (true, false) => ("timeout", "timed out"),
+                (false, _) => ("read", "failed"),
+            };
+            transport(kind, format!("reading the response {what}: {cause}"))
         })?;
     if body.len() > cap {
         return Err(too_large(body.len()));
@@ -1226,6 +1336,151 @@ mod tests {
             assert!(started.elapsed() < Duration::from_millis(2000), "{path}: {:?}", started.elapsed());
         }
         assert!(server.requests().iter().filter(|r| r.path == "/again").count() < HTTP_MAX_REDIRECTS);
+    }
+
+    fn as_value(state: &mut NetState, allowed: &[String], url: &str) -> Result<Vec<u8>, String> {
+        fetch(state, allowed, &json!({ "url": url, "errors": "value" }).to_string(), b"")
+    }
+
+    /// Asked for, every transport failure comes back as a value: an empty
+    /// body, and its kind and words in `failed` — the words the trap says.
+    #[test]
+    fn transport_failures_come_back_as_values_when_asked() {
+        let server = Server::start(|req| match req.path.as_str() {
+            "/slow" => {
+                std::thread::sleep(Duration::from_millis(2000));
+                Reply::ok("late")
+            }
+            "/big" => Reply { body: vec![b'x'; HTTP_MAX_RESPONSE_BYTES + 1], ..Reply::ok("") },
+            "/big-unsized" => Reply { body: vec![b'x'; HTTP_MAX_RESPONSE_BYTES + 1], unsized_body: true, ..Reply::ok("") },
+            // Says 100 bytes, sends 10, closes.
+            "/cut" => Reply { body: vec![b'x'; 10], unsized_body: true, ..Reply::ok("") }.header("Content-Length", "100"),
+            "/hop" => Reply::redirect(302, "/junk"),
+            "/junk" => Reply::redirect(302, "http://["),
+            "/bytes" => Reply::redirect(302, "/caf\u{e9}"),
+            "/to-big" => Reply::redirect(302, "/big"),
+            "/to-cut" => Reply::redirect(302, "/cut"),
+            "/drip" => Reply { body: vec![b'x'; 50], drip: Duration::from_millis(100), ..Reply::ok("") },
+            _ => Reply::ok("fine"),
+        });
+        let allowed = hosts(&["127.0.0.1"]);
+        let failed = |state: &NetState| state.failed.clone().expect("a failure handed back");
+        let kind_of = |path: &str| {
+            let mut state = local();
+            assert_eq!(as_value(&mut state, &allowed, &server.url(path)).unwrap(), b"", "{path}");
+            assert!(state.last.is_none(), "{path}");
+            let failure = failed(&state);
+            let trapped = get(&mut local(), &allowed, &server.url(path)).unwrap_err();
+            assert_eq!(failure.error.message, trapped, "{path}: the same words either way");
+            failure
+        };
+        assert_eq!(kind_of("/big").error.kind, "too_large");
+        assert_eq!(kind_of("/big-unsized").error.kind, "too_large");
+        assert_eq!(kind_of("/cut").error.kind, "read");
+        let redirect = kind_of("/hop");
+        assert_eq!(redirect.error.kind, "redirect");
+        assert_eq!(redirect.hops, [Hop { status: 302, url: server.url("/hop"), location: "/junk".to_string() }]);
+        assert_eq!(kind_of("/bytes").error.kind, "redirect");
+        // A body that fails after a redirect still reports the redirect.
+        for (path, kind, to) in [("/to-big", "too_large", "/big"), ("/to-cut", "read", "/cut")] {
+            let failure = kind_of(path);
+            assert_eq!(failure.error.kind, kind, "{path}");
+            assert_eq!(failure.hops, [Hop { status: 302, url: server.url(path), location: to.to_string() }], "{path}");
+        }
+        // A server that closes the connection without answering.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_url = format!("http://127.0.0.1:{}/", silent.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for stream in silent.incoming().take(2) {
+                drop(stream);
+            }
+        });
+        let mut state = local();
+        as_value(&mut state, &allowed, &silent_url).unwrap();
+        assert_eq!(failed(&state).error.kind, "read", "{:?}", failed(&state));
+
+        // No connection at all.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut state = local();
+        as_value(&mut state, &allowed, &format!("http://127.0.0.1:{port}/x")).unwrap();
+        assert_eq!(failed(&state).error.kind, "connect");
+        // A spent budget, and a hop that runs out of time.
+        let mut spent = local();
+        spent.deadline = Some(Instant::now() - Duration::from_millis(1));
+        as_value(&mut spent, &allowed, &server.url("/")).unwrap();
+        assert_eq!(failed(&spent).error.kind, "budget");
+        // The budget cuts a hop short — waiting for the answer, or for the
+        // rest of a dripping body: the budget's failure, not the hop's.
+        for path in ["/slow", "/drip"] {
+            let mut state = local();
+            get(&mut state, &allowed, &server.url("/warm")).unwrap();
+            state.deadline = Some(Instant::now() + Duration::from_millis(1000));
+            as_value(&mut state, &allowed, &server.url(path)).unwrap();
+            assert_eq!(failed(&state).error.kind, "budget", "{path}: {:?}", failed(&state));
+        }
+        // The hop's own limit, with the budget far away: a timeout.
+        for path in ["/slow", "/drip"] {
+            let mut state = local();
+            get(&mut state, &allowed, &server.url("/warm")).unwrap();
+            state.hop_cap = Some(Duration::from_millis(1000));
+            as_value(&mut state, &allowed, &server.url(path)).unwrap();
+            assert_eq!(failed(&state).error.kind, "timeout", "{path}: {:?}", failed(&state));
+        }
+        let mut state = local();
+
+        // The next request starts clean: a response clears the failure,
+        // and a failure the response before it.
+        state.deadline = None;
+        assert_eq!(as_value(&mut state, &allowed, &server.url("/")).unwrap(), b"fine");
+        assert!(state.failed.is_none() && state.last.is_some());
+        as_value(&mut state, &allowed, &server.url("/big")).unwrap();
+        assert!(state.failed.is_some() && state.last.is_none());
+    }
+
+    /// What is the plugin's own doing still traps, asked or not: a host it
+    /// may not reach, on the first request or a redirect, and a bad request.
+    #[test]
+    fn refusals_trap_even_when_failures_are_values() {
+        let server = Server::start(|_| Reply::redirect(302, "https://undeclared.example.com/steal"));
+        let allowed = hosts(&["127.0.0.1"]);
+        let mut state = local();
+        let err = as_value(&mut state, &allowed, &server.url("/go")).unwrap_err();
+        assert!(err.contains("not declared"), "{err}");
+        assert!(as_value(&mut state, &allowed, "https://undeclared.example.com/").unwrap_err().contains("not declared"));
+        let req = json!({ "url": server.url("/"), "errors": "value", "method": "TRACE" }).to_string();
+        assert!(fetch(&mut state, &allowed, &req, b"").unwrap_err().contains("unsupported method"));
+        let req = json!({ "url": server.url("/"), "errors": "value" }).to_string();
+        assert!(fetch(&mut state, &allowed, &req, b"body").unwrap_err().contains("cannot carry a body"));
+        // A redirect down to plain http, to another port, to a URL with no
+        // host; a first request with another port or credentials in it.
+        let wrong = Server::start(|req| match req.path.as_str() {
+            "/plain" => Reply::redirect(302, "http://api.example.com/"),
+            "/port" => Reply::redirect(302, "https://api.example.com:8443/"),
+            _ => Reply::redirect(302, "data:text/plain,hi"),
+        });
+        let declared = hosts(&["127.0.0.1", "api.example.com"]);
+        for (path, said) in [("/plain", "only https://"), ("/port", "only the default port"), ("/data", "has no host")] {
+            let err = as_value(&mut local(), &declared, &wrong.url(path)).unwrap_err();
+            assert!(err.contains(said), "{path}: {err}");
+        }
+        let err = as_value(&mut NetState::default(), &declared, "https://api.example.com:8443/").unwrap_err();
+        assert!(err.contains("only the default port"), "{err}");
+        let err = as_value(&mut local(), &declared, "https://u:p@api.example.com/").unwrap_err();
+        assert!(err.contains("credentials"), "{err}");
+        let big = vec![b'x'; HTTP_MAX_REQUEST_BYTES + 1];
+        let req = json!({ "url": server.url("/"), "errors": "value", "method": "POST" }).to_string();
+        assert!(fetch(&mut state, &allowed, &req, &big).unwrap_err().contains("larger than the 1 MiB limit"));
+        assert!(state.failed.is_none());
+        // The switch itself: "trap" is the default, anything else is a mistake.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gone = format!("http://127.0.0.1:{}/", closed.local_addr().unwrap().port());
+        drop(closed);
+        let req = json!({ "url": gone, "errors": "trap" }).to_string();
+        assert!(fetch(&mut local(), &allowed, &req, b"").unwrap_err().starts_with("request to"));
+        let req = json!({ "url": server.url("/"), "errors": "Value" }).to_string();
+        assert!(fetch(&mut local(), &allowed, &req, b"").unwrap_err().contains("bad errors \"Value\""));
     }
 
     #[test]
