@@ -497,6 +497,54 @@ host_fn!(pub host_http_meta(user_data: PluginCtx;) -> String {
     Ok(serde_json::to_string(meta)?)
 });
 
+/// What `host_now` answers: the UTC time, as RFC 3339 with milliseconds and
+/// as milliseconds since the epoch. No permission (#333): UTC is the same
+/// everywhere, so it does not say where the user is. A plugin can still log
+/// when it runs, but it can take that out only through its `net:host=`
+/// hosts, whose responses carry a `Date` anyway.
+fn now_json(at: chrono::DateTime<chrono::Utc>) -> String {
+    serde_json::json!({
+        "utc": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "unix_ms": at.timestamp_millis(),
+    })
+    .to_string()
+}
+
+/// What `host_local_now` answers: the user's date and time where they are,
+/// and how far that is from UTC in seconds (east positive) — "today" for a
+/// sync, and a hint of where the user lives, so `read:timezone` (#333).
+fn local_now_json(at: chrono::DateTime<chrono::FixedOffset>) -> String {
+    serde_json::json!({
+        "local_date": at.format("%Y-%m-%d").to_string(),
+        "local_time": at.format("%H:%M:%S").to_string(),
+        "utc_offset_s": at.offset().local_minus_utc(),
+        // The same moment, so a plugin needing both has one.
+        "unix_ms": at.timestamp_millis(),
+    })
+    .to_string()
+}
+
+// The time in UTC: `{"utc", "unix_ms"}`. Any plugin may ask.
+host_fn!(pub host_now(user_data: PluginCtx;) -> String {
+    let _ = user_data;
+    Ok(now_json(chrono::Utc::now()))
+});
+
+// The user's local date and time: `{"local_date", "local_time",
+// "utc_offset_s", "unix_ms"}`, under `read:timezone`.
+host_fn!(pub host_local_now(user_data: PluginCtx;) -> String {
+    let ud = user_data.get()?;
+    local_now(&ud, chrono::Local::now().fixed_offset())
+});
+
+/// `host_local_now` on the invocation's context: the permission, then the
+/// user's clock at `at` (the host's local time; a test hands in its own).
+fn local_now(ud: &std::sync::Mutex<PluginCtx>, at: chrono::DateTime<chrono::FixedOffset>) -> Result<String, extism::Error> {
+    let ctx = ud.lock().map_err(|e| extism::Error::msg(format!("plugin state lock poisoned: {e}")))?;
+    ctx.require(&Permission::ReadTimezone)?;
+    Ok(local_now_json(at))
+}
+
 /// The import behind `host_import_file`, permission already checked. The
 /// touched Monitor days land in `ctx.monitoring` for the runtime to finish.
 pub(crate) fn import_file(ctx: &mut PluginCtx, name: &str, bytes: &[u8]) -> Result<ImportResult, String> {
@@ -564,6 +612,70 @@ pub fn user_data(ctx: PluginCtx) -> UserData<PluginCtx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UTC for everyone, as RFC 3339 with milliseconds and as epoch ms.
+    #[test]
+    fn now_is_utc_in_two_forms() {
+        use chrono::TimeZone;
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 21, 30, 5).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&now_json(at)).unwrap();
+        assert_eq!(v["utc"], "2026-12-02T21:30:05.000Z");
+        assert_eq!(v["unix_ms"], at.timestamp_millis());
+        // These two and nothing else: no offset, no zone without read:timezone.
+        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["unix_ms", "utc"]);
+    }
+
+    /// The local date is the user's, not UTC's: around midnight they differ.
+    #[test]
+    fn local_now_is_the_users_day() {
+        use chrono::TimeZone;
+        let utc = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 21, 30, 5).unwrap();
+        let cases = [
+            (3 * 3600, "2026-12-03", "00:30:05"),
+            (-5 * 3600, "2026-12-02", "16:30:05"),
+            (0, "2026-12-02", "21:30:05"),
+            (5 * 3600 + 45 * 60, "2026-12-03", "03:15:05"),
+            (-(9 * 3600 + 30 * 60), "2026-12-02", "12:00:05"),
+        ];
+        for (offset_s, date, time) in cases {
+            let tz = chrono::FixedOffset::east_opt(offset_s).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&local_now_json(utc.with_timezone(&tz))).unwrap();
+            assert_eq!(v["local_date"], date, "{offset_s} s");
+            assert_eq!(v["local_time"], time, "{offset_s} s");
+            assert_eq!(v["utc_offset_s"], offset_s, "{offset_s} s");
+            assert_eq!(v["unix_ms"], utc.timestamp_millis(), "one moment whatever the zone");
+            let keys: Vec<_> = v.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["local_date", "local_time", "unix_ms", "utc_offset_s"]);
+        }
+    }
+
+    /// The local clock only under read:timezone, and then the host's own.
+    #[test]
+    fn local_now_needs_read_timezone() {
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        let ctx = |permissions| std::sync::Mutex::new(PluginCtx::new(db.clone(), "com.test", permissions));
+        use chrono::TimeZone;
+        let kathmandu = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        let at = kathmandu.with_ymd_and_hms(2026, 12, 3, 0, 30, 5).unwrap();
+        let err = local_now(&ctx(vec![Permission::DataOwn]), at).unwrap_err().to_string();
+        assert!(err.contains("lacks permission ReadTimezone"), "{err}");
+        assert!(!err.contains("2026") && !err.contains("20700"), "no time in the refusal: {err}");
+
+        let v: serde_json::Value = serde_json::from_str(&local_now(&ctx(vec![Permission::ReadTimezone]), at).unwrap()).unwrap();
+        assert_eq!(v["local_date"], "2026-12-03");
+        assert_eq!(v["utc_offset_s"], 5 * 3600 + 45 * 60);
+
+        // A context left poisoned by a panic is an error, not a panic.
+        let poisoned = Arc::new(ctx(vec![Permission::ReadTimezone]));
+        let holder = poisoned.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = holder.lock().unwrap();
+            panic!("poison the context");
+        })
+        .join();
+        let err = local_now(&poisoned, at).unwrap_err().to_string();
+        assert!(err.contains("plugin state lock poisoned"), "{err}");
+    }
 
     #[test]
     fn require_permission_gates_exactly() {

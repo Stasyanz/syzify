@@ -6,6 +6,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Added
+- Plugins can read the time (#333). `host_now` gives any plugin the time in
+  UTC. `host_local_now` gives the user's local date, time and offset from UTC,
+  under a new `read:timezone` permission that the Plugins screen shows. A sync
+  plugin needs it to know which day is "today"; until now it had to take the
+  date from a server's `Date` header.
+
 ## [0.14.1] - 2026-12-02
 
 ### Fixed

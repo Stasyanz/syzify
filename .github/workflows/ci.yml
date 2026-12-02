@@ -104,7 +104,13 @@ jobs:
              examples/plugins/gear-demo/plugin.wasm
           cargo run --manifest-path tools/pack-plugin/Cargo.toml -- examples/plugins/smart-route
       - name: cargo test (with coverage)
+        # Not UTC, and not a whole hour off it: a test that took UTC for the
+        # user's local time (plugins' host_local_now, #333) would pass in UTC.
+        env:
+          TZ: Asia/Kathmandu
         run: |
+          # Fail here rather than test in UTC, should the zone not apply.
+          test "$(date +%z)" = "+0545"
           cargo llvm-cov --manifest-path src-tauri/Cargo.toml \
             --lcov --output-path lcov.info
       - name: Upload coverage to Codecov

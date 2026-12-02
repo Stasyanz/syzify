@@ -104,6 +104,11 @@ Capability-gated; the user grants them by enabling the plugin.
   `read:activities`: gear is activity metadata (every activity row carries its
   `gear_id`). The published view is the item's id, kind, name, retirement, default
   sports, totals and odometer — not its notes, purchase details or rules
+- `read:timezone` — the user's local date, time and UTC offset through
+  `host_local_now`: what a sync needs to know which day is "today". It is a hint of
+  where the user lives, so it is a permission the user sees; the UTC time
+  (`host_now`) needs none. `read:activities` tells a plugin as much and more: every
+  activity row carries its `timezone_offset` and start coordinates
 - `net:host=<hostname>` — network access to one host through `host_http`, on the
   first request and on every redirect hop. **Every host is disclosed**
   on the Plugins screen and counts as a network endpoint (privacy policy, PRD §16.2).
@@ -151,12 +156,16 @@ before the table:
   a `#[host_fn]` binding returns covers only the decoding of the answer. So
   check inputs before calling, and let `host_import_file` report a bad file as
   a `failed` entry rather than expecting to catch it.
-- **The sandbox has no clock and no randomness.** "Today" for a sync is the
-  `Date` header of a response (`host_http_meta`), a cursor is whatever the
+- **The sandbox has no clock and no randomness of its own.** The time comes
+  from the host: `host_now` in UTC for any plugin, `host_local_now` (the
+  user's date, under `read:timezone`) for "today" — see
+  [`sync-demo/`](sync-demo/) (it needs app 0.15.0). A cursor is whatever the
   plugin stored last time.
 
 | Host function | Needs | Purpose |
 |---|---|---|
+| `host_now()` | — | the time in UTC: `{"utc": "2026-12-02T21:30:05.123Z", "unix_ms": 1796247005123}`. Needs app 0.15.0: an older app fails to load a plugin that imports it, so set `minAppVersion` |
+| `host_local_now()` | `read:timezone` | the user's local date and time, its offset from UTC in seconds (east positive) and the same moment in epoch ms: `{"local_date": "2026-12-03", "local_time": "00:30:05", "utc_offset_s": 10800, "unix_ms": 1796247005123}`. "Today" for a sync is `local_date`, not the UTC date: they differ around midnight. Needs app 0.15.0 |
 | `host_query` | `read:activities` / `read:dashboard` | `{"kind":"activities"\|"activity"\|"dashboard"\|"gear", …}` → JSON (`activity` takes an `id`; `gear` is the Garage, one object per item: `{id, kind, name, retired_at, default_for: [sport], stats: {activities, distance_m, duration_s, elev_gain_m, last_used}, odometer_m, distance_limit_m}` — `stats` is what the vault's activities add up to, `odometer_m` adds the mileage the item had before Syzify, as the Garage shows it; names are not unique; activity rows carry `gear_id`) |
 | `host_set_activity_gear(request)` | `gear:write` | `{"activity_id", "gear_id": "<id>" \| null}` → `{"activity_id", "gear_id"}` as now stored. Both keys and nothing else: a request that forgot `gear_id` (or spelled it `gearId`) is refused rather than read as "take it off". The app's own checks apply and a refusal fails the call in the user's words: an unknown activity or item, a multisport whole (it carries no gear; its legs do), a retired item the activity is not on already. `null` takes the activity off its gear. Any write, with or without an import, makes the app refresh its views |
 | `host_data_get` / `host_data_set` | `data:own` | the plugin's private structured store |

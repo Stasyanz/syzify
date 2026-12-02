@@ -22,6 +22,7 @@ const PERMISSION_LABELS = {
   "data:secret": "settings.plugins.perm.dataSecret",
   "import:files": "settings.plugins.perm.importFiles",
   "gear:write": "settings.plugins.perm.gearWrite",
+  "read:timezone": "settings.plugins.perm.readTimezone",
 } as const satisfies Record<string, MessageKey>;
 
 /** Human-readable label for a raw permission string. Own keys only: a

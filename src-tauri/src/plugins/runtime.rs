@@ -163,6 +163,8 @@ pub fn run_contribution<R: Runtime>(
         .with_function("host_http_meta", [], [PTR], ud.clone(), host::host_http_meta)
         .with_function("host_secret_set", [PTR], [PTR], ud.clone(), host::host_secret_set)
         .with_function("host_secret_get", [PTR], [PTR], ud.clone(), host::host_secret_get)
+        .with_function("host_now", [], [PTR], ud.clone(), host::host_now)
+        .with_function("host_local_now", [], [PTR], ud.clone(), host::host_local_now)
         .build()
         .map_err(|e| {
             // Detail (may include vault paths) goes to the log, not the UI.
@@ -613,6 +615,7 @@ mod tests {
     /// the last, the cursor lives in the plugin's kv between them.
     #[test]
     fn sync_source_rounds_carry_continue_until_done_through_the_live_app() {
+        let permissions = r#""data:own","read:timezone""#;
         use super::run_contribution;
         use crate::models::plugin::Plugin;
         use crate::state::AppState;
@@ -648,7 +651,7 @@ mod tests {
                     enabled: true,
                     signed: false,
                     manifest: format!(
-                        r#"{{"id":"{plugin_id}","name":"Sync Demo","version":"0.1.0","entry":"plugin.wasm","contributes":["sync.source"],"permissions":["data:own"]}}"#
+                        r#"{{"id":"{plugin_id}","name":"Sync Demo","version":"0.1.0","entry":"plugin.wasm","contributes":["sync.source"],"permissions":[{permissions}]}}"#
                     ),
                     source: format!("plugins/{plugin_id}"),
                     installed_at: String::new(),
@@ -685,13 +688,49 @@ mod tests {
         assert_eq!(cursor().as_deref(), Some("1"));
         let round = render(r#"{"action":"sync","values":{}}"#);
         assert_eq!(round.continue_action.as_deref(), Some("sync"));
+        let before_last = chrono::Utc::now();
         let last = render(r#"{"action":"sync","values":{}}"#);
         assert!(last.continue_action.is_none());
         assert!(text(&last).contains("Everything is synced"));
         assert_eq!(cursor().as_deref(), Some("3"));
         // Nothing left to sync: the same action is a no-op status.
         assert!(render(r#"{"action":"sync","values":{}}"#).continue_action.is_none());
-        assert!(text(&render(r#"{"action":"reset","values":{}}"#)).contains("0 of 3"));
+        // The last round keeps when: the user's day and offset from
+        // host_local_now, the UTC moment from host_now (CI runs in a zone
+        // other than UTC, so the two are told apart).
+        let finished: serde_json::Value = {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            serde_json::from_str(&crate::db::plugins::kv_get(&conn, plugin_id, "finished").unwrap().unwrap()).unwrap()
+        };
+        let local = chrono::Local::now();
+        assert_eq!(finished["offset_s"], local.offset().local_minus_utc());
+        let day = finished["day"].as_str().unwrap();
+        let near_midnight = [local, local - chrono::Duration::seconds(60)].map(|t| t.format("%Y-%m-%d").to_string());
+        assert!(near_midnight.contains(&day.to_string()), "{day}");
+        let at = finished["at"].as_str().unwrap();
+        assert!(at.ends_with('Z'), "UTC, not local: {at}");
+        let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
+        assert!(at >= before_last - chrono::Duration::milliseconds(1) && at <= chrono::Utc::now(), "{at} is the host's clock");
+        assert!(text(&last).contains(&format!("Last synced on {day}, your local day")), "{}", text(&last));
+
+        // Without read:timezone the local clock is refused at the host
+        // boundary: the round that asks for it fails, naming the permission.
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            let mut plugin = crate::db::plugins::get_plugin(&conn, plugin_id).unwrap().unwrap();
+            plugin.manifest = plugin.manifest.replace(r#","read:timezone""#, "");
+            crate::db::plugins::upsert_plugin(&conn, &plugin).unwrap();
+        }
+        render(r#"{"action":"reset","values":{}}"#);
+        render(r#"{"action":"sync","values":{}}"#);
+        render(r#"{"action":"sync","values":{}}"#);
+        let refused = run_contribution(&handle, plugin_id, "sync_source", r#"{"action":"sync","values":{}}"#).unwrap_err();
+        assert!(refused.contains("lacks permission ReadTimezone"), "{refused}");
+        // The failed round moved nothing: the step is still to do.
+        assert_eq!(cursor().as_deref(), Some("2"));
+        assert!(text(&render("{}")).contains("2 of 3 steps synced"));
     }
 
     /// The runtime's wiring on a real (windowless) app: the stored

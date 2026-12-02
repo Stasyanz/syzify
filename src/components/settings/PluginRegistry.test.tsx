@@ -83,6 +83,8 @@ describe("permissionLabel", () => {
     expect(permissionLabel("net:host=api.example.com", t)).toBe("Network: api.example.com");
     expect(permissionLabel("net:host=api.example.com", ru)).toBe("Сеть: api.example.com");
     expect(permissionLabel("gear:write", ru)).toMatch(/^Изменение снаряжения/);
+    expect(permissionLabel("read:timezone", t)).toBe("Local date, time and time zone");
+    expect(permissionLabel("read:timezone", ru)).toBe("Местные дата, время и часовой пояс");
     expect(permissionLabel("write:everything", ru)).toBe("write:everything");
     // Own keys only: an object's built-in names are not labels.
     expect(permissionLabel("constructor", t)).toBe("constructor");

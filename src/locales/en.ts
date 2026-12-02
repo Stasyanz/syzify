@@ -916,6 +916,7 @@ export const en = {
   "settings.plugins.perm.dataSecret": "Stores secrets (tokens)",
   "settings.plugins.perm.importFiles": "Import files into the vault (can tell whether a file is already there)",
   "settings.plugins.perm.gearWrite": "Change the gear of any activity (put it on an item, move it, or take it off)",
+  "settings.plugins.perm.readTimezone": "Local date, time and time zone",
   "settings.plugins.perm.network": "Network: {host}",
   "settings.plugins.secretsUnencrypted":
     "Secrets are stored unencrypted until vault encryption is on (Settings → Vault → Encryption).",
