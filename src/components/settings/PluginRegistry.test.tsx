@@ -13,6 +13,7 @@ import { PluginRegistry, permissionLabel, secretsDisclosure, secretsSealed } fro
 import { commandError } from "../../test/commandError";
 
 const ru: Translator = (key, ...args) => translate("ru", key, ...args);
+const itl: Translator = (key, ...args) => translate("it", key, ...args);
 
 vi.mock("../../lib/tauri", () => ({
   api: {
@@ -85,6 +86,9 @@ describe("permissionLabel", () => {
     expect(permissionLabel("gear:write", ru)).toMatch(/^Изменение снаряжения/);
     expect(permissionLabel("read:timezone", t)).toBe("Local date, time and time zone");
     expect(permissionLabel("read:timezone", ru)).toBe("Местные дата, время и часовой пояс");
+    expect(permissionLabel("read:monitoring", t)).toBe("Which days of all-day monitoring are stored, and whether each night is complete");
+    expect(permissionLabel("read:monitoring", ru)).toBe("Какие дни круглосуточного мониторинга сохранены и записана ли каждая ночь целиком");
+    expect(permissionLabel("read:monitoring", itl)).toBe("Quali giorni del monitoraggio continuo sono salvati e se ogni notte è completa");
     expect(permissionLabel("write:everything", ru)).toBe("write:everything");
     // Own keys only: an object's built-in names are not labels.
     expect(permissionLabel("constructor", t)).toBe("constructor");

@@ -824,6 +824,7 @@ export const it: Messages = {
   "settings.plugins.perm.gearWrite":
     "Modifica l'attrezzatura di qualsiasi attività (assegnarla, spostarla o toglierla)",
   "settings.plugins.perm.readTimezone": "Data, ora e fuso orario locali",
+  "settings.plugins.perm.readMonitoring": "Quali giorni del monitoraggio continuo sono salvati e se ogni notte è completa",
   "settings.plugins.perm.network": "Rete: {host}",
   "settings.plugins.secretsUnencrypted":
     "I segreti sono salvati senza cifratura finché la crittografia dell'archivio non è attiva (Impostazioni → Archivio → Crittografia).",

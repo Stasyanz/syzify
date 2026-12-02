@@ -21,6 +21,12 @@
 //! wellness sync, and the exact moment in UTC from `host_now` (no
 //! permission). Both functions need app 0.15.0.
 //!
+//! The status then asks whether that day's night is in the vault —
+//! `host_query {"kind":"monitoring"}` (`read:monitoring`, app 0.15.0) — as
+//! a wellness sync does to tell the user to sync again after waking. Without
+//! that permission the query fails, and with it the whole render: a host
+//! function's refusal is not an error value a plugin can catch.
+//!
 //! Build: `cargo build --release --target wasm32-unknown-unknown`
 //! then copy `target/wasm32-unknown-unknown/release/sync_demo.wasm` to `plugin.wasm`.
 
@@ -33,6 +39,19 @@ extern "ExtismHost" {
     fn host_kv_set(request: String) -> String;
     fn host_now() -> String;
     fn host_local_now() -> String;
+    fn host_query(request: String) -> String;
+}
+
+/// The status line about the night of `day`: complete, or not yet.
+fn night_line(day: &str) -> FnResult<String> {
+    let days: Value = serde_json::from_str(&unsafe {
+        host_query(json!({ "kind": "monitoring", "from": day, "to": day }).to_string())
+    }?)?;
+    let complete = days.as_array().and_then(|d| d.first()).is_some_and(|d| d["night_complete"] == true);
+    Ok(match complete.then_some(()) {
+        Some(_) => format!("Night of {day}: complete."),
+        None => format!("No complete night for {day} in the vault yet: sync the watch after waking."),
+    })
 }
 
 const STEPS: u32 = 3;
@@ -85,19 +104,19 @@ pub fn sync_source(input: String) -> FnResult<String> {
                     ]
                 })
             } else {
-                status(n)
+                status(n)?
             }
         }
         "reset" => {
             kv_set("cursor", "0")?;
-            status(0)
+            status(0)?
         }
-        _ => status(done),
+        _ => status(done)?,
     };
     Ok(spec.to_string())
 }
 
-fn status(done: u32) -> Value {
+fn status(done: u32) -> FnResult<Value> {
     let mut elements = vec![json!({
         "type": "text",
         "text": if done >= STEPS { "Everything is synced.".to_string() } else { format!("{done} of {STEPS} steps synced.") }
@@ -111,10 +130,11 @@ fn status(done: u32) -> Value {
             "type": "text",
             "text": format!("Last synced on {day}, your local day (UTC offset {offset} s). In UTC: {at}.")
         }));
+        elements.push(json!({ "type": "text", "text": night_line(day)? }));
     }
     if done < STEPS {
         elements.push(json!({ "type": "button", "label": "Sync now", "action": "sync" }));
     }
     elements.push(json!({ "type": "button", "label": "Reset", "action": "reset" }));
-    json!({ "title": "Sync demo", "elements": elements })
+    Ok(json!({ "title": "Sync demo", "elements": elements }))
 }

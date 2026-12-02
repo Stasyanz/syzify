@@ -19,6 +19,12 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   again later: the network now stops 2 s before the plugin's time is up, to
   leave it that time. A host the plugin may not reach and a malformed request
   still stop it, and requests without the flag work as before.
+- A sync plugin can ask which days of all-day monitoring the vault has and
+  whether each night is complete (#334). It does this through
+  `host_query {"kind": "monitoring"}`, under a new `read:monitoring`
+  permission. The answer carries no heart rate, stress or steps. A wellness
+  sync can now skip the days it already has, and tell the user to sync again
+  after waking.
 
 ## [0.14.1] - 2026-12-02
 

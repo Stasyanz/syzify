@@ -174,6 +174,10 @@ pub enum Permission {
     /// a sync needs for "today", and a hint of where the user lives. The UTC
     /// time (`host_now`) needs no permission.
     ReadTimezone,
+    /// Which days of all-day monitoring are in the vault and whether each
+    /// night is complete (`host_query monitoring`) — what a wellness sync
+    /// needs to skip what it has. Not the heart rate, stress or steps.
+    ReadMonitoring,
     /// Network access to a specific host.
     Net { host: String },
     Unknown(String),
@@ -196,6 +200,7 @@ impl Permission {
             "import:files" => Permission::ImportFiles,
             "gear:write" => Permission::GearWrite,
             "read:timezone" => Permission::ReadTimezone,
+            "read:monitoring" => Permission::ReadMonitoring,
             other => Permission::Unknown(other.to_string()),
         }
     }
@@ -280,6 +285,7 @@ mod tests {
         assert_eq!(Permission::parse("import:files"), Permission::ImportFiles);
         assert_eq!(Permission::parse("gear:write"), Permission::GearWrite);
         assert_eq!(Permission::parse("read:timezone"), Permission::ReadTimezone);
+        assert_eq!(Permission::parse("read:monitoring"), Permission::ReadMonitoring);
         assert_eq!(
             Permission::parse("net:host=api.open-meteo.com"),
             Permission::Net { host: "api.open-meteo.com".to_string() }

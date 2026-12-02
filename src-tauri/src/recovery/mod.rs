@@ -36,6 +36,13 @@ const W_LOAD: f64 = 0.2;
 /// Days of the chronic-load exponential average.
 const CTL_DAYS: f64 = 42.0;
 
+/// Whether a night counts: enough heart-rate readings between 00:00 and
+/// 07:00 of the morning's date. The one rule the index, the import's
+/// "no night yet" and the plugins' monitoring query go by.
+pub fn night_complete(night_samples: i64) -> bool {
+    night_samples >= MIN_NIGHT_SAMPLES
+}
+
 /// Chronic training load per day: a 42-day exponentially weighted average
 /// of daily hrTSS, walked from the first day with load through `until`
 /// (days without activities count as zero, so the average decays). The
@@ -95,7 +102,7 @@ pub fn night_indices(
 ) -> (Vec<NightIndex>, Vec<NaiveDate>) {
     let mut nights: Vec<(NaiveDate, f64, Option<f64>)> = days
         .iter()
-        .filter(|d| d.night_samples >= MIN_NIGHT_SAMPLES)
+        .filter(|d| night_complete(d.night_samples))
         .filter_map(|d| Some((parse(&d.date)?, d.night_hr_median?, d.night_stress_avg)))
         .collect();
     nights.sort_by_key(|n| n.0);

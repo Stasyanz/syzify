@@ -136,7 +136,7 @@ impl MonitoringBatch {
             Some((_, newest)) => db::monitoring::get_days(conn, newest, newest)
                 .map_err(|e| e.to_string())?
                 .iter()
-                .any(|d| d.night_samples >= crate::recovery::MIN_NIGHT_SAMPLES),
+                .any(|d| crate::recovery::night_complete(d.night_samples)),
             None => false,
         };
         Ok(())

@@ -183,7 +183,14 @@ struct QueryRequest {
     sport_type: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
 }
+
+/// Longest span one `host_query monitoring` covers, in days.
+const MONITORING_QUERY_MAX_DAYS: i64 = 366;
 
 #[derive(Deserialize)]
 struct DataSetRequest {
@@ -219,11 +226,17 @@ struct SecretSetRequest {
     value: String,
 }
 
-// Read-only data access. `{"kind":"activities"|"dashboard", ...}` -> JSON.
+// Read-only data access. `{"kind":"activities"|"activity"|"dashboard"|
+// "gear"|"monitoring", ...}` -> JSON.
 host_fn!(pub host_query(user_data: PluginCtx; req: String) -> String {
     let ud = user_data.get()?;
     let ctx = ud.lock().map_err(|e| extism::Error::msg(format!("plugin state lock poisoned: {e}")))?;
-    let request: QueryRequest = serde_json::from_str(&req)?;
+    query(&ctx, &req)
+});
+
+/// `host_query` behind its lock: each kind checks its permission first.
+fn query(ctx: &PluginCtx, req: &str) -> Result<String, extism::Error> {
+    let request: QueryRequest = serde_json::from_str(req)?;
 
     match request.kind.as_str() {
         "activities" => {
@@ -257,9 +270,58 @@ host_fn!(pub host_query(user_data: PluginCtx; req: String) -> String {
             let items: Vec<serde_json::Value> = db::gear::list(&conn)?.iter().map(gear_view).collect();
             Ok(serde_json::to_string(&items)?)
         }
+        "monitoring" => {
+            ctx.require(&Permission::ReadMonitoring)?;
+            let (from, to) = monitoring_range(request.from.as_deref(), request.to.as_deref()).map_err(extism::Error::msg)?;
+            let conn = ctx.db.lock().map_err(|e| extism::Error::msg(e.to_string()))?;
+            // A day this invocation imported is recomputed when it ends, and a
+            // crash may have left one never computed: either would answer "no
+            // night" for a night that is there. Bring the range up to date
+            // first (the end of the invocation recomputes its days again).
+            // A write under a read permission, and without the vault slot, as
+            // `finish_invocation` does: aggregates of samples already stored,
+            // under the DB lock, nothing on disk moved.
+            let (first, last) = (db::monitoring::day_of(&from), db::monitoring::day_of(&to));
+            let mut stale = db::monitoring::pending_days_in(&conn, &from, &to)?;
+            stale.extend(ctx.monitoring.days.iter().filter(|d| Some(**d) >= first && Some(**d) <= last));
+            stale.sort_unstable();
+            stale.dedup();
+            db::monitoring::recompute_days(&conn, &stale)?;
+            let days: Vec<serde_json::Value> = db::monitoring::get_days(&conn, &from, &to)?.iter().map(monitoring_view).collect();
+            Ok(serde_json::to_string(&days)?)
+        }
         other => Err(extism::Error::msg(format!("unknown query kind: {other}"))),
     }
-});
+}
+
+/// `from` and `to` of a monitoring query: both dates, `YYYY-MM-DD`, in
+/// order, at most [`MONITORING_QUERY_MAX_DAYS`] apart (inclusive).
+fn monitoring_range(from: Option<&str>, to: Option<&str>) -> Result<(String, String), String> {
+    let date = |name: &str, v: Option<&str>| {
+        let v = v.ok_or_else(|| format!("monitoring query needs `{name}` (YYYY-MM-DD)"))?;
+        chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").map_err(|_| format!("monitoring query: `{name}` is not a YYYY-MM-DD date"))
+    };
+    let (from, to) = (date("from", from)?, date("to", to)?);
+    if from > to {
+        return Err("monitoring query: `from` is after `to`".to_string());
+    }
+    if (to - from).num_days() >= MONITORING_QUERY_MAX_DAYS {
+        return Err(format!("monitoring query: at most {MONITORING_QUERY_MAX_DAYS} days at a time"));
+    }
+    Ok((from.format("%Y-%m-%d").to_string(), to.format("%Y-%m-%d").to_string()))
+}
+
+/// A monitoring day as the Host SDK publishes it (`host_query monitoring`):
+/// what a wellness sync needs to skip what it has — the day, and whether
+/// its night is complete by the recovery index's own rule. Deliberately
+/// nothing else: not the readings, and not how many there were (that is
+/// how long the watch was on at night: when the user slept, or did not).
+fn monitoring_view(day: &crate::models::monitoring::MonitoringDay) -> serde_json::Value {
+    serde_json::json!({
+        "date": day.date,
+        "night_complete": crate::recovery::night_complete(day.night_samples),
+    })
+}
 
 /// A gear item as the Host SDK publishes it (`host_query gear`): what a
 /// plugin needs to find an item and judge it — id, kind, name, whether it
@@ -620,6 +682,209 @@ pub fn user_data(ctx: PluginCtx) -> UserData<PluginCtx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The monitoring query: its permission, its range, and the days in it
+    /// with nothing but whether each night is complete.
+    #[test]
+    fn monitoring_query_tells_the_nights_and_nothing_else() {
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        {
+            let conn = db.lock().unwrap();
+            db::monitoring::put_day(&conn, "2026-12-01", 119);
+            db::monitoring::put_day(&conn, "2026-12-02", 120);
+            db::monitoring::put_day(&conn, "2026-12-04", 300);
+        }
+        let req = r#"{"kind":"monitoring","from":"2026-12-01","to":"2026-12-03"}"#;
+        let without = PluginCtx::new(db.clone(), "com.test", vec![Permission::ReadActivities]);
+        let err = query(&without, req).unwrap_err().to_string();
+        assert!(err.contains("lacks permission ReadMonitoring"), "{err}");
+
+        let ctx = PluginCtx::new(db, "com.test", vec![Permission::ReadMonitoring]);
+        let days: serde_json::Value = serde_json::from_str(&query(&ctx, req).unwrap()).unwrap();
+        assert_eq!(
+            days,
+            serde_json::json!([
+                { "date": "2026-12-01", "night_complete": false },
+                { "date": "2026-12-02", "night_complete": true },
+            ])
+        );
+        // The range is compared as dates: a one-digit day is read as one.
+        let short = r#"{"kind":"monitoring","from":"2026-12-1","to":"2026-12-2"}"#;
+        {
+            let conn = ctx.db.lock().unwrap();
+            db::monitoring::put_day(&conn, "2026-12-10", 200);
+        }
+        let days: serde_json::Value = serde_json::from_str(&query(&ctx, short).unwrap()).unwrap();
+        let dates: Vec<&str> = days.as_array().unwrap().iter().map(|d| d["date"].as_str().unwrap()).collect();
+        assert_eq!(dates, ["2026-12-01", "2026-12-02"]);
+        // Every other kind wants its own permission, not this one.
+        for (kind, needs) in [
+            (r#"{"kind":"activities"}"#, "ReadActivities"),
+            (r#"{"kind":"activity","id":"a1"}"#, "ReadActivities"),
+            (r#"{"kind":"gear"}"#, "ReadActivities"),
+            (r#"{"kind":"dashboard"}"#, "ReadDashboard"),
+        ] {
+            let err = query(&ctx, kind).unwrap_err().to_string();
+            assert!(err.contains(&format!("lacks permission {needs}")), "{kind}: {err}");
+        }
+        assert!(query(&ctx, r#"{"kind":"weather"}"#).unwrap_err().to_string().contains("unknown query kind"));
+        assert!(query(&ctx, r#"{"kind":"monitoring","from":"2026-12-02"}"#).unwrap_err().to_string().contains("needs `to`"));
+    }
+
+    /// The other kinds, granted: what they answered before the move out of
+    /// the macro.
+    #[test]
+    fn the_other_query_kinds_answer_when_granted() {
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        let ctx = PluginCtx::new(db, "com.test", vec![Permission::ReadActivities, Permission::ReadDashboard]);
+        assert_eq!(query(&ctx, r#"{"kind":"activities","limit":5}"#).unwrap(), "[]");
+        assert_eq!(query(&ctx, r#"{"kind":"activity","id":"none"}"#).unwrap(), "null");
+        assert_eq!(query(&ctx, r#"{"kind":"gear"}"#).unwrap(), "[]");
+        assert!(query(&ctx, r#"{"kind":"activity"}"#).unwrap_err().to_string().contains("needs an id"));
+        let dashboard: serde_json::Value = serde_json::from_str(&query(&ctx, r#"{"kind":"dashboard"}"#).unwrap()).unwrap();
+        assert!(dashboard.is_object());
+    }
+
+    /// A Monitor file's night: `n` heart-rate readings a minute apart,
+    /// `from_min` minutes after a +03:00 midnight.
+    fn hr_night(midnight: i64, from_min: i64, n: i64) -> crate::parser::monitoring::ParsedMonitoring {
+        use crate::parser::monitoring::{ParsedMonitoring, Sample};
+        ParsedMonitoring {
+            device_serial: Some("dev1".into()),
+            device_product: None,
+            tz_offset_s: 3 * 3600,
+            tz_confirmed: true,
+            first_ts: Some(midnight + from_min * 60),
+            last_ts: Some(midnight + (from_min + n) * 60),
+            hr: (0..n).map(|i| Sample { ts: midnight + (from_min + i) * 60, value: 52.0, confidence: None }).collect(),
+            stress: vec![],
+            respiration: vec![],
+            spo2: vec![],
+            rhr: vec![],
+            totals: vec![],
+            intensity: vec![],
+            active_minutes: vec![],
+        }
+    }
+
+    /// "Sync after waking": a night computed at a 03:00 sync with too few
+    /// readings, then completed by this invocation's 08:00 import. Storing
+    /// does not mark a computed day pending, so only this invocation's own
+    /// days can bring it up to date — the one day asked for, and none of
+    /// the invocation's days outside the range.
+    #[test]
+    fn the_monitoring_query_sees_the_rest_of_a_night_imported_now() {
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        let midnight = 1_788_555_600; // 2026-09-05 00:00 +03:00
+        {
+            let conn = db.lock().unwrap();
+            let early = db::monitoring::store(&conn, &hr_night(midnight, 0, 60), None).unwrap();
+            db::monitoring::recompute_days(&conn, &early.days.iter().copied().collect::<Vec<_>>()).unwrap();
+        }
+        let mut ctx = PluginCtx::new(db.clone(), "com.test", vec![Permission::ReadMonitoring]);
+        {
+            let conn = db.lock().unwrap();
+            for night in [hr_night(midnight, 60, 120), hr_night(midnight - 86_400, 0, 180), hr_night(midnight + 86_400, 0, 180)] {
+                ctx.monitoring.days.extend(db::monitoring::store(&conn, &night, None).unwrap().days);
+            }
+            // The neighbours were stored, never computed: make them look computed
+            // and empty, so only the batch could touch them.
+            for date in ["2026-09-04", "2026-09-06"] {
+                db::monitoring::put_day(&conn, date, 0);
+            }
+        }
+        let req = r#"{"kind":"monitoring","from":"2026-09-05","to":"2026-09-05"}"#;
+        let days: serde_json::Value = serde_json::from_str(&query(&ctx, req).unwrap()).unwrap();
+        assert_eq!(days, serde_json::json!([{ "date": "2026-09-05", "night_complete": true }]));
+        for date in ["2026-09-04", "2026-09-06"] {
+            let day = &db::monitoring::get_days(&db.lock().unwrap(), date, date).unwrap()[0];
+            assert_eq!(day.computed_at.as_deref(), Some("test"), "{date} is outside the range: left for the end of the invocation");
+        }
+    }
+
+    /// A one-day query on a day a crash left uncomputed: the range's ends
+    /// are part of it.
+    #[test]
+    fn the_monitoring_query_sees_a_pending_day_at_either_end() {
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        let midnight = 1_788_555_600; // 2026-09-05 00:00 +03:00
+        db::monitoring::store(&db.lock().unwrap(), &hr_night(midnight, 0, 180), None).unwrap();
+        let ctx = PluginCtx::new(db.clone(), "com.test", vec![Permission::ReadMonitoring]);
+        let req = r#"{"kind":"monitoring","from":"2026-09-05","to":"2026-09-05"}"#;
+        let days: serde_json::Value = serde_json::from_str(&query(&ctx, req).unwrap()).unwrap();
+        assert_eq!(days, serde_json::json!([{ "date": "2026-09-05", "night_complete": true }]));
+    }
+
+    /// A night imported in this invocation, or left uncomputed by a crash,
+    /// is answered as it is, not as "no night" (#334's acceptance: the round
+    /// that synced it can tell, and so can the next).
+    #[test]
+    fn the_monitoring_query_sees_a_night_not_yet_computed() {
+        use crate::parser::monitoring::{ParsedMonitoring, Sample};
+        let night = |midnight: i64| ParsedMonitoring {
+            device_serial: Some("dev1".into()),
+            device_product: None,
+            tz_offset_s: 3 * 3600,
+            tz_confirmed: true,
+            first_ts: Some(midnight),
+            last_ts: Some(midnight + 6 * 3600),
+            // 180 readings, one a minute from midnight to 03:00.
+            hr: (0..180).map(|i| Sample { ts: midnight + i * 60, value: 52.0, confidence: None }).collect(),
+            stress: vec![],
+            respiration: vec![],
+            spo2: vec![],
+            rhr: vec![],
+            totals: vec![],
+            intensity: vec![],
+            active_minutes: vec![],
+        };
+        let db = Arc::new(std::sync::Mutex::new(crate::db::test_db()));
+        let mut ctx = PluginCtx::new(db.clone(), "com.test", vec![Permission::ReadMonitoring]);
+        let midnight = 1_788_555_600; // 2026-09-05 00:00 +03:00
+        {
+            let conn = db.lock().unwrap();
+            // This invocation's import: stored, its day waiting in the batch.
+            let stored = db::monitoring::store(&conn, &night(midnight), None).unwrap();
+            ctx.monitoring.days.extend(stored.days);
+            // A crash's leftover: stored, never computed, in no batch.
+            db::monitoring::store(&conn, &night(midnight + 86_400), None).unwrap();
+            // Outside the range: left for its own reader.
+            db::monitoring::store(&conn, &night(midnight + 3 * 86_400), None).unwrap();
+        }
+        let req = r#"{"kind":"monitoring","from":"2026-09-05","to":"2026-09-07"}"#;
+        let days: serde_json::Value = serde_json::from_str(&query(&ctx, req).unwrap()).unwrap();
+        assert_eq!(
+            days,
+            serde_json::json!([
+                { "date": "2026-09-05", "night_complete": true },
+                { "date": "2026-09-06", "night_complete": true },
+            ])
+        );
+        let computed = |date: &str| db::monitoring::get_days(&db.lock().unwrap(), date, date).unwrap()[0].computed_at.is_some();
+        assert!(!computed("2026-09-08"), "a day outside the range is not touched");
+        // The invocation ends (the batch recomputes its day again); the next
+        // round's answer is the same.
+        let mut finished = ImportResult::default();
+        std::mem::take(&mut ctx.monitoring).finish(&db.lock().unwrap(), &mut finished).unwrap();
+        assert!(finished.monitoring_night);
+        let again: serde_json::Value = serde_json::from_str(&query(&ctx, req).unwrap()).unwrap();
+        assert_eq!(again, days);
+    }
+
+    #[test]
+    fn a_monitoring_range_is_two_dates_in_order_and_at_most_a_year() {
+        let range = |from, to| monitoring_range(from, to);
+        assert_eq!(range(Some("2026-01-01"), Some("2026-12-31")).unwrap(), ("2026-01-01".into(), "2026-12-31".into()));
+        assert_eq!(range(Some("2026-12-02"), Some("2026-12-02")).unwrap().0, "2026-12-02");
+        assert!(range(Some("2025-01-01"), Some("2026-01-01")).is_ok(), "366 days, both ends counted");
+        assert!(range(Some("2025-01-01"), Some("2026-01-02")).unwrap_err().contains("at most 366 days"));
+        assert!(range(Some("2024-01-01"), Some("2024-12-31")).is_ok(), "a leap year is 366 days");
+        assert!(range(Some("2026-12-03"), Some("2026-12-02")).unwrap_err().contains("after"));
+        assert!(range(None, Some("2026-12-02")).unwrap_err().contains("needs `from`"));
+        assert!(range(Some("2026-12-02"), None).unwrap_err().contains("needs `to`"));
+        assert!(range(Some("2026-12-2"), Some("2026-12-02")).is_ok(), "chrono reads a one-digit day");
+        assert!(range(Some("02.12.2026"), Some("2026-12-02")).unwrap_err().contains("`from` is not a YYYY-MM-DD date"));
+    }
 
     /// The meta is the failure while there is one, else the response, and
     /// an error before any request.

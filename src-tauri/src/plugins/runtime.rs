@@ -650,7 +650,7 @@ mod tests {
     /// the last, the cursor lives in the plugin's kv between them.
     #[test]
     fn sync_source_rounds_carry_continue_until_done_through_the_live_app() {
-        let permissions = r#""data:own","read:timezone""#;
+        let permissions = r#""data:own","read:timezone","read:monitoring""#;
         use super::run_contribution;
         use crate::models::plugin::Plugin;
         use crate::state::AppState;
@@ -748,6 +748,17 @@ mod tests {
         let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
         assert!(at >= before_last - chrono::Duration::milliseconds(1) && at <= chrono::Utc::now(), "{at} is the host's clock");
         assert!(text(&last).contains(&format!("Last synced on {day}, your local day")), "{}", text(&last));
+        // It asks whether that night is in the vault: none, a short one, a
+        // complete one.
+        assert!(text(&last).contains(&format!("No complete night for {day} in the vault yet")), "{}", text(&last));
+        let put = |samples| {
+            let state = handle.state::<AppState>();
+            crate::db::monitoring::put_day(&state.db.lock().unwrap(), day, samples);
+        };
+        put(119);
+        assert!(text(&render("{}")).contains(&format!("No complete night for {day} in the vault yet")));
+        put(150);
+        assert!(text(&render("{}")).contains(&format!("Night of {day}: complete.")));
 
         // Without read:timezone the local clock is refused at the host
         // boundary: the round that asks for it fails, naming the permission.
@@ -766,6 +777,17 @@ mod tests {
         // The failed round moved nothing: the step is still to do.
         assert_eq!(cursor().as_deref(), Some("2"));
         assert!(text(&render("{}")).contains("2 of 3 steps synced"));
+
+        // Without read:monitoring the night is refused at the host boundary.
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            let mut plugin = crate::db::plugins::get_plugin(&conn, plugin_id).unwrap().unwrap();
+            plugin.manifest = plugin.manifest.replace(r#","read:monitoring""#, "");
+            crate::db::plugins::upsert_plugin(&conn, &plugin).unwrap();
+        }
+        let refused = run_contribution(&handle, plugin_id, "sync_source", "{}").unwrap_err();
+        assert!(refused.contains("lacks permission ReadMonitoring"), "{refused}");
     }
 
     /// The runtime's wiring on a real (windowless) app: the stored

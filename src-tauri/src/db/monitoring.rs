@@ -240,18 +240,28 @@ pub fn recompute_days(conn: &Connection, days: &[i64]) -> Result<usize> {
 /// import that stored samples but crashed before its batch recompute
 /// leaves such rows, and the version flag alone would never pick them up.
 pub fn pending_days(conn: &Connection) -> Result<Vec<i64>> {
-    day_list(conn, "SELECT date FROM monitoring_day WHERE computed_at IS NULL")
+    day_list(conn, "SELECT date FROM monitoring_day WHERE computed_at IS NULL", [])
 }
 
 /// Every day that has a row — for the formula-version recompute.
 pub fn all_days(conn: &Connection) -> Result<Vec<i64>> {
-    day_list(conn, "SELECT date FROM monitoring_day")
+    day_list(conn, "SELECT date FROM monitoring_day", [])
 }
 
-fn day_list(conn: &Connection, sql: &str) -> Result<Vec<i64>> {
+fn day_list(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(args, |r| r.get::<_, String>(0))?;
     Ok(rows.filter_map(|r| r.ok().and_then(|d| day_of(&d))).collect())
+}
+
+/// The days in a local date range (inclusive) whose aggregates were never
+/// written — what a reader of that range recomputes first.
+pub fn pending_days_in(conn: &Connection, from: &str, to: &str) -> Result<Vec<i64>> {
+    day_list(
+        conn,
+        "SELECT date FROM monitoring_day WHERE computed_at IS NULL AND date >= ?1 AND date <= ?2",
+        params![from, to],
+    )
 }
 
 /// Recompute the pending days — the startup safety net.
@@ -436,6 +446,18 @@ fn row_to_day(row: &rusqlite::Row) -> Result<MonitoringDay> {
         vigorous_min: row.get(18)?,
         computed_at: row.get(19)?,
     })
+}
+
+/// Tests only: a computed day row with `night_samples` heart-rate readings
+/// in its night, and nothing else — for code that reads days, not samples.
+#[cfg(test)]
+pub(crate) fn put_day(conn: &Connection, date: &str, night_samples: i64) {
+    conn.execute(
+        "INSERT OR REPLACE INTO monitoring_day (date, tz_offset_s, tz_confirmed, night_samples, computed_at)
+         VALUES (?1, 0, 1, ?2, 'test')",
+        params![date, night_samples],
+    )
+    .expect("a test day row");
 }
 
 /// Days, their date span and the Monitor files kept — the Settings line.
