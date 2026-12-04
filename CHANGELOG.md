@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-04
+
 ### Added
 - Plugins can read the time (#333). `host_now` gives any plugin the time in
   UTC. `host_local_now` gives the user's local date, time and offset from UTC,
