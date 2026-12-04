@@ -899,6 +899,8 @@ export const ru: Messages = {
     "Плагин «{name}» обновлён и теперь просит ещё: {permissions}. Он выключен, пока вы его не включите.",
   "settings.plugins.awaitingConsent":
     "Выключен, пока вы его не включите: он просит то, что помечено «новое», а на это вы ещё не соглашались.",
+  "settings.plugins.turnedOffByUpdate":
+    "Плагин «{name}» выключен: эта версия Syzify даёт ему больше, чем вы подтвердили. Если согласны, включите его снова в Настройки → Плагины. Теперь у него есть: {permissions}.",
   "settings.plugins.installFailed": "Не удалось установить: {error}",
   "settings.plugins.enableFailed": "Не удалось включить: {error}",
   "settings.plugins.disableFailed": "Не удалось выключить: {error}",
@@ -1010,7 +1012,7 @@ export const ru: Messages = {
   "error.backup.createFailed": "Не удалось создать файл резервной копии: {detail}",
   "error.encryption.alreadyEnabled": "Шифрование уже включено",
   "error.plugins.turnedOff":
-    "Плагин «{plugin}» выключен: теперь у него есть {permissions}, а на это вы не соглашались. Если согласны, включите его снова в Настройки → Плагины",
+    "Плагин «{plugin}» выключен: теперь у него есть то, на что вы не соглашались, — это помечено «новое» в Настройки → Плагины. Если согласны, включите его там снова",
   "error.encryption.noScope": "Выберите хотя бы что-то одно для шифрования",
   "error.encryption.notEnabled": "Шифрование не включено",
   "error.encryption.preRestoreLeftovers":

@@ -9,7 +9,8 @@
 //! card until the user turns it on again.
 //!
 //! Both records live in the app's settings, not in the plugin's own store,
-//! which the plugin could write.
+//! which the plugin could write. So does a third: the plugins turned off
+//! that way the user has not been told of yet (#347), taken once.
 
 use rusqlite::Connection;
 
@@ -20,6 +21,8 @@ use crate::models::plugin::{Permission, Plugin, PluginManifest};
 const AGREED: &str = "plugin.agreed.";
 /// The permissions marked "new" on a plugin's card, until it is turned on.
 const NEW: &str = "plugin.new_permissions.";
+/// What [`check`] turned a plugin off for, until the user is told (#347).
+const NOTICE: &str = "plugin.turned_off.";
 
 /// The permissions of `manifest`, as written (trimmed); none for a manifest
 /// that does not read.
@@ -54,7 +57,9 @@ pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<(), Str
     db::plugins::set_enabled(&tx, id, enabled).map_err(|e| e.to_string())?;
     if let Some(plugin) = db::plugins::get_plugin(&tx, id).map_err(|e| e.to_string())?.filter(|_| enabled) {
         put(&tx, &format!("{AGREED}{id}"), &known(&plugin.manifest))?;
-        db::settings::delete_setting(&tx, &format!("{NEW}{id}")).map_err(|e| e.to_string())?;
+        for key in [NEW, NOTICE] {
+            db::settings::delete_setting(&tx, &format!("{key}{id}")).map_err(|e| e.to_string())?;
+        }
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -70,22 +75,26 @@ pub fn marked(conn: &Connection, plugin: &Plugin) -> Result<Vec<String>, String>
     Ok(declared(&plugin.manifest).into_iter().filter(|p| marks.contains(&Permission::parse(p))).collect())
 }
 
+/// Add `added` to the permissions listed under `key`, once each.
+fn add_to(conn: &Connection, key: &str, added: &[String]) -> Result<(), String> {
+    let mut listed = list(conn, key)?.unwrap_or_default();
+    for p in added {
+        if !listed.iter().any(|m| Permission::parse(m) == Permission::parse(p)) {
+            listed.push(p.trim().to_string());
+        }
+    }
+    put(conn, key, &listed)
+}
+
 /// Add `added` to the plugin's "new" marks; earlier ones stay until it is
 /// turned on.
 pub fn mark(conn: &Connection, id: &str, added: &[String]) -> Result<(), String> {
-    let key = format!("{NEW}{id}");
-    let mut marks = list(conn, &key)?.unwrap_or_default();
-    for p in added {
-        if !marks.iter().any(|m| Permission::parse(m) == Permission::parse(p)) {
-            marks.push(p.trim().to_string());
-        }
-    }
-    put(conn, &key, &marks)
+    add_to(conn, &format!("{NEW}{id}"), added)
 }
 
 /// The plugin is gone: so is what was agreed for it.
 pub fn forget(conn: &Connection, id: &str) -> Result<(), String> {
-    for key in [AGREED, NEW] {
+    for key in [AGREED, NEW, NOTICE] {
         db::settings::delete_setting(conn, &format!("{key}{id}")).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -115,10 +124,11 @@ pub fn check(conn: &Connection, plugin: &mut Plugin) -> Result<Vec<String>, Stri
     let newly: Vec<String> =
         known(&plugin.manifest).into_iter().filter(|p| !agreed.contains(&Permission::parse(p))).collect();
     if !newly.is_empty() {
-        // Off and marked together: never off with nothing said why.
+        // Off, marked and noted together: never off with nothing said why.
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         db::plugins::set_enabled(&tx, &plugin.id, false).map_err(|e| e.to_string())?;
         mark(&tx, &plugin.id, &newly)?;
+        add_to(&tx, &format!("{NOTICE}{}", plugin.id), &newly)?;
         tx.commit().map_err(|e| e.to_string())?;
         plugin.enabled = false;
     }
@@ -135,6 +145,32 @@ pub fn listed(conn: &Connection) -> Result<Vec<(Plugin, Vec<String>)>, String> {
         let marks = marked(conn, &plugin)?;
         out.push((plugin, marks));
     }
+    Ok(out)
+}
+
+/// A plugin [`check`] turned off, and what for — for the user to be told.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct TurnedOff {
+    pub id: String,
+    pub name: String,
+    pub permissions: Vec<String>,
+}
+
+/// Check every plugin, then hand over the ones turned off for a permission
+/// the user did not agree to that nobody has been told of — and forget them,
+/// so each is told once (#347). Whichever list turned a plugin off first,
+/// the notice waits here. One turned on again in between is not told of.
+pub fn take_turned_off(conn: &Connection) -> Result<Vec<TurnedOff>, String> {
+    let plugins = listed(conn)?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (plugin, _) in plugins {
+        let key = format!("{NOTICE}{}", plugin.id);
+        let Some(permissions) = list(&tx, &key)? else { continue };
+        db::settings::delete_setting(&tx, &key).map_err(|e| e.to_string())?;
+        out.push(TurnedOff { id: plugin.id, name: plugin.name, permissions });
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -277,6 +313,53 @@ mod tests {
         assert!(check(&conn, &mut p).unwrap_err().contains("disk full"));
         assert!(stored(&conn).enabled);
         assert!(listed(&conn).unwrap_err().contains("disk full"));
+    }
+
+    /// Turned off by the check, a plugin is told of once; turned off by
+    /// the user, or on again before the notice was taken, it is not.
+    #[test]
+    fn a_plugin_turned_off_is_told_of_once() {
+        let conn = db::test_db();
+        let p = plugin(&conn, r#""data:own","read:timezone","read:monitoring""#, true);
+        // A list read first turns it off; the notice waits for the take.
+        assert_eq!(listed(&conn).unwrap()[0].1, ["read:timezone", "read:monitoring"]);
+        let told = take_turned_off(&conn).unwrap();
+        assert_eq!(told, [TurnedOff { id: "com.p".into(), name: "P".into(), permissions: vec!["read:timezone".into(), "read:monitoring".into()] }]);
+        assert!(take_turned_off(&conn).unwrap().is_empty(), "told once");
+        assert_eq!(marked(&conn, &p).unwrap(), ["read:timezone", "read:monitoring"], "the marks stay");
+
+        // Turned on, then off by the user: nothing to tell.
+        set_enabled(&conn, "com.p", true).unwrap();
+        set_enabled(&conn, "com.p", false).unwrap();
+        assert!(take_turned_off(&conn).unwrap().is_empty());
+    }
+
+    /// Turned on again before the notice was taken, or uninstalled, a plugin
+    /// is not told of.
+    #[test]
+    fn a_notice_goes_when_the_plugin_is_turned_on_or_forgotten() {
+        let conn = db::test_db();
+        plugin(&conn, r#""read:timezone""#, true);
+        listed(&conn).unwrap();
+        set_enabled(&conn, "com.p", true).unwrap();
+        assert!(take_turned_off(&conn).unwrap().is_empty());
+
+        db::settings::delete_setting(&conn, &format!("{AGREED}com.p")).unwrap();
+        listed(&conn).unwrap();
+        forget(&conn, "com.p").unwrap();
+        assert!(take_turned_off(&conn).unwrap().is_empty());
+    }
+
+    /// The take checks first: with nothing read before it, it is the one
+    /// that turns the plugin off, and tells of it.
+    #[test]
+    fn the_take_checks_first() {
+        let conn = db::test_db();
+        plugin(&conn, r#""read:monitoring""#, true);
+        let told = take_turned_off(&conn).unwrap();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].permissions, ["read:monitoring"]);
+        assert!(!stored(&conn).enabled);
     }
 
     #[test]

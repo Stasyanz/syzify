@@ -82,6 +82,14 @@ pub fn set_plugin_enabled(
     Ok(consent::set_enabled(&conn, &id, enabled)?)
 }
 
+/// The plugins turned off for a permission the user did not agree to, that
+/// the user has not been told of — each once (#347).
+#[tauri::command]
+pub fn take_plugins_turned_off(state: State<AppState>) -> Result<Vec<consent::TurnedOff>, CommandError> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(consent::take_turned_off(&conn)?)
+}
+
 #[tauri::command]
 pub fn uninstall_plugin(id: String, state: State<AppState>) -> Result<(), CommandError> {
     // Guard the id before it touches the filesystem (defense in depth — a bad id
@@ -169,17 +177,15 @@ fn turned_off_for(conn: &rusqlite::Connection, plugin_id: &str) -> Result<(), Co
     let Some(mut plugin) = db::plugins::get_plugin(conn, plugin_id).map_err(|e| e.to_string())? else {
         return Ok(());
     };
-    let newly = consent::check(conn, &mut plugin)?;
-    if newly.is_empty() {
+    if consent::check(conn, &mut plugin)?.is_empty() {
         return Ok(());
     }
-    let permissions = newly.join(", ");
+    // What it holds is named on its card, in the user's words.
     Err(CommandError::coded(
         "plugins.turnedOff",
-        format!("{plugin} was turned off: it now holds {permissions}, which you did not agree to. Enable it again in Settings → Plugins once you do", plugin = plugin.name, permissions = permissions),
+        format!("{plugin} was turned off: it now holds what you did not agree to, marked “new” in Settings → Plugins. Enable it again there once you do", plugin = plugin.name),
     )
-    .param("plugin", plugin.name)
-    .param("permissions", permissions))
+    .param("plugin", plugin.name))
 }
 
 /// Whether the plugin's stored manifest contributes `point` — the same test
@@ -369,8 +375,12 @@ mod tests {
         let Err(err) = tauri::async_runtime::block_on(view) else { panic!("rendered") };
         assert_eq!(err.code, Some("plugins.turnedOff"));
         assert_eq!(err.params.get("plugin"), Some(&serde_json::json!("X")));
-        assert_eq!(err.params.get("permissions"), Some(&serde_json::json!("read:timezone")));
+        assert_eq!(err.params.len(), 1, "no raw permission names: {err:?}");
         assert!(!get_plugins(app.state()).unwrap()[0].enabled);
+        // The user is told of it once (#347).
+        let told = take_plugins_turned_off(app.state()).unwrap();
+        assert_eq!((told.len(), told[0].name.as_str()), (1, "X"));
+        assert!(take_plugins_turned_off(app.state()).unwrap().is_empty());
 
         // Enabled again, it is agreed to and runs — here into its missing wasm.
         set_plugin_enabled("com.x".into(), true, app.state()).unwrap();

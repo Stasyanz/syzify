@@ -21,7 +21,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   again. This release does it once for plugins turned on before 0.15.0
   learnt "Local date, time and time zone" and "Which days of all-day
   monitoring are stored": a plugin that asks for either is off after the
-  update, even if you turned it on under 0.15.0.
+  update, even if you turned it on under 0.15.0. When that happens, a notice
+  names the plugin and what it now holds, once (#347).
 - The permissions a plugin is not turned on with stay marked "new" on the
   Plugins screen until you enable it, after a restart too (#336, #340).
 

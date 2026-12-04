@@ -930,6 +930,11 @@ export const en = {
     "Updated “{name}”. It now also asks for: {permissions}. It is off until you enable it.",
   "settings.plugins.awaitingConsent":
     "Off until you enable it: it asks for what is marked “new”, which you have not agreed to.",
+  // When an update of Syzify turned a plugin off (#340, #347). {permissions}
+  // are the permissions' labels, joined by "; " — headings of their own, so
+  // they come last, after a colon.
+  "settings.plugins.turnedOffByUpdate":
+    "“{name}” was turned off: this version of Syzify gives it more than you have confirmed. Enable it again in Settings → Plugins if you agree. It now has: {permissions}.",
   "settings.plugins.installFailed": "Install failed: {error}",
   "settings.plugins.enableFailed": "Could not enable: {error}",
   "settings.plugins.disableFailed": "Could not disable: {error}",
@@ -1194,10 +1199,9 @@ export const en = {
   "error.activity.ftpNoDuration": "this activity has no recorded duration, so TSS cannot be recomputed",
   "error.backup.createFailed": "Failed to create backup file: {detail}",
   "error.encryption.alreadyEnabled": "Encryption is already enabled",
-  // {plugin} is the plugin's name, {permissions} the permissions as the
-  // plugin writes them ("read:timezone"), joined by ", ".
+  // {plugin} is the plugin's name.
   "error.plugins.turnedOff":
-    "{plugin} was turned off: it now holds {permissions}, which you did not agree to. Enable it again in Settings → Plugins once you do",
+    "{plugin} was turned off: it now holds what you did not agree to, marked “new” in Settings → Plugins. Enable it again there once you do",
   "error.encryption.noScope": "Select at least one thing to encrypt",
   "error.encryption.notEnabled": "Encryption is not enabled",
   // {folders} are the pre-restore-* folder names, joined by ", ".

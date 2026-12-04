@@ -836,6 +836,8 @@ export const it: Messages = {
     "\"{name}\" aggiornato. Ora chiede anche: {permissions}. Resta disattivato finché non lo attivi.",
   "settings.plugins.awaitingConsent":
     "Disattivato finché non lo attivi: chiede ciò che è segnato \"nuovo\", che non hai ancora accettato.",
+  "settings.plugins.turnedOffByUpdate":
+    "\"{name}\" è stato disattivato: questa versione di Syzify gli dà più di quanto hai confermato. Se sei d'accordo, riattivalo in Impostazioni → Plugin. Ora ha: {permissions}.",
   "settings.plugins.installFailed": "Installazione non riuscita: {error}",
   "settings.plugins.enableFailed": "Impossibile attivare: {error}",
   "settings.plugins.disableFailed": "Impossibile disattivare: {error}",
@@ -943,7 +945,7 @@ export const it: Messages = {
   "error.backup.createFailed": "Impossibile creare il file di backup: {detail}",
   "error.encryption.alreadyEnabled": "La crittografia è già attiva",
   "error.plugins.turnedOff":
-    "\"{plugin}\" è stato disattivato: ora ha {permissions}, che non hai accettato. Se sei d'accordo, riattivalo in Impostazioni → Plugin",
+    "\"{plugin}\" è stato disattivato: ora ha ciò che non hai accettato, segnato \"nuovo\" in Impostazioni → Plugin. Se sei d'accordo, riattivalo lì",
   "error.encryption.noScope": "Scegli almeno una cosa da cifrare",
   "error.encryption.notEnabled": "La crittografia non è attiva",
   "error.encryption.preRestoreLeftovers":

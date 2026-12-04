@@ -14,6 +14,7 @@ vi.mock("./lib/tauri", () => ({
     restartApp: vi.fn().mockResolvedValue(undefined),
     checkForUpdates: vi.fn(),
     installUpdate: vi.fn(),
+    takePluginsTurnedOff: vi.fn().mockResolvedValue([]),
   },
   isTauri: () => false,
 }));

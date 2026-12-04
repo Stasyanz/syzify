@@ -830,6 +830,15 @@ export interface PluginContribution {
   name: string;
 }
 
+/** A plugin turned off because this version of the app grants it what the
+ * user did not agree to (#340), told of once (#347). */
+export interface PluginTurnedOff {
+  id: string;
+  name: string;
+  /** As the plugin writes them ("read:timezone"). */
+  permissions: string[];
+}
+
 // Declarative view a plugin returns; the host renders it with safe primitives.
 export interface StatItem {
   label: string;

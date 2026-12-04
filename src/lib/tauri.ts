@@ -39,6 +39,7 @@ import type {
   PluginInfo,
   PluginEndpoint,
   PluginContribution,
+  PluginTurnedOff,
   ViewSpec,
   MonitoringSummary,
   RecoveryNight,
@@ -332,6 +333,11 @@ export const api = {
 
   getPluginNetworkEndpoints: () =>
     invoke<PluginEndpoint[]>("get_plugin_network_endpoints"),
+
+  /** The plugins turned off for a permission the user did not agree to,
+   * each told of once (#347). */
+  takePluginsTurnedOff: () =>
+    invoke<PluginTurnedOff[]>("take_plugins_turned_off"),
 
   getPluginContributions: (point: string) =>
     invoke<PluginContribution[]>("get_plugin_contributions", { point }),

@@ -9,7 +9,8 @@ import { confirmDialog } from "../../stores/confirmStore";
 import { useToastStore } from "../../stores/toastStore";
 import type { PluginInfo } from "../../lib/types";
 import { t, translate, useLanguageStore, type Translator } from "../../lib/i18n";
-import { PluginRegistry, permissionLabel, secretsDisclosure, secretsSealed } from "./PluginRegistry";
+import { PluginRegistry, secretsDisclosure, secretsSealed } from "./PluginRegistry";
+import { permissionLabel } from "../../lib/pluginPermissions";
 import { commandError } from "../../test/commandError";
 
 const ru: Translator = (key, ...args) => translate("ru", key, ...args);

@@ -14,6 +14,7 @@ import { ToastContainer } from "./components/ui/Toast";
 import { ConfirmDialogHost } from "./components/ui/ConfirmDialog";
 import { useDropImport } from "./hooks/useDropImport";
 import { useWatchFolderListener } from "./hooks/useWatchFolderListener";
+import { usePluginsTurnedOff } from "./hooks/usePluginsTurnedOff";
 import { usePluginImportRefresh } from "./hooks/usePluginImportRefresh";
 import { useActivitiesUpdatedRefresh } from "./hooks/useActivitiesUpdatedRefresh";
 import { ImportProgressOverlay } from "./components/import/ImportProgressOverlay";
@@ -151,6 +152,8 @@ function AppContent() {
   // Both answers in, no vault error, not locked: what the app shows below.
   const vaultOpen = encStatus !== undefined && !encStatus.locked && vaultError === null;
   const { pendingFiles, importing: watchImporting, handleImport: watchImport, handleDismiss: watchDismiss } = useWatchFolderListener(vaultOpen);
+  // Plugins an update of Syzify turned off, said once the vault is open (#347).
+  usePluginsTurnedOff(vaultOpen);
 
   useActivitiesUpdatedRefresh();
 

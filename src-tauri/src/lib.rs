@@ -724,6 +724,7 @@ pub fn run() {
             commands::plugins::install_plugin_from_file,
             commands::plugins::install_plugin_from_package,
             commands::plugins::set_plugin_enabled,
+            commands::plugins::take_plugins_turned_off,
             commands::plugins::uninstall_plugin,
             commands::plugins::get_plugin_network_endpoints,
             commands::plugins::get_plugin_contributions,
