@@ -6,6 +6,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Fixed
+- A right-click no longer opens the system menu with "Back" and "Reload"
+  (#344). "Reload" reloaded the whole app, and could disturb a ride in
+  progress; on a link, such as the map's attribution, "Open Link" could take
+  the window away from the app. The menu stays where it helps: in text fields
+  and on the selected text you click.
+
 ## [0.15.0] - 2026-12-04
 
 ### Added

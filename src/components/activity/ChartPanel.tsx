@@ -548,7 +548,8 @@ function SingleChart({
     }
 
     // Right-click inside the active selection box → the save-segment menu.
-    // Outside the box (or with no selection) the browser menu stays.
+    // Outside the box (or with no selection) no menu: the app turns the
+    // WebView's own off but for text (#344).
     if (selectionStats) {
       plotRef.current.over.addEventListener("contextmenu", (e) => {
         const cb = onSelectionMenuRef.current;
