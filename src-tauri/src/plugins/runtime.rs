@@ -891,6 +891,8 @@ mod tests {
             assert!(!stored.enabled);
             assert_eq!(crate::plugins::consent::marked(&conn, &stored).unwrap(), ["net:host=169.254.169.254"]);
         }
+        // A plugin that is not installed is not run.
+        assert_eq!(run_contribution(&handle, "com.none", "probe", "{}").unwrap_err(), "plugin not found: com.none");
         // A DB edited all the way — the record of what was agreed and the
         // switch too — is still refused, by the host check.
         {
