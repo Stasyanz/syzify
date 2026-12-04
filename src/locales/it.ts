@@ -829,6 +829,10 @@ export const it: Messages = {
   "settings.plugins.secretsUnencrypted":
     "I segreti sono salvati senza cifratura finché la crittografia dell'archivio non è attiva (Impostazioni → Archivio → Crittografia).",
   "settings.plugins.installed": "\"{name}\" installato. Controlla i suoi accessi, poi attivalo.",
+  // A mark on a permission an update just added, until the plugin is turned on.
+  "settings.plugins.newPermission": "nuovo",
+  "settings.plugins.updatedNewPermissions":
+    "\"{name}\" aggiornato. Ora chiede anche: {permissions}. Resta disattivato finché non lo attivi.",
   "settings.plugins.installFailed": "Installazione non riuscita: {error}",
   "settings.plugins.enableFailed": "Impossibile attivare: {error}",
   "settings.plugins.disableFailed": "Impossibile disattivare: {error}",

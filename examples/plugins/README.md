@@ -120,6 +120,12 @@ Capability-gated; the user grants them by enabling the plugin.
 Unknown permission strings are preserved verbatim (forward-compatibility) and shown
 to the user rather than silently dropped.
 
+**An update that asks for more is turned off** (app 0.15.0). Installing a new version
+over an enabled plugin keeps it enabled — unless its manifest asks for a permission the
+installed version did not (a new `net:host=` counts). Then it is installed turned off,
+the Plugins screen names the new permissions, and the user turns it on again. Add a
+permission only when the plugin needs it, and say why in your release notes.
+
 ## Writing a WASM plugin
 
 A plugin is a WASM module that **exports one function per contribution point**

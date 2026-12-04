@@ -4,17 +4,26 @@
 use std::path::Path;
 
 use crate::db;
-use crate::models::plugin::{Plugin, PluginManifest};
+use crate::models::plugin::{Permission, Plugin, PluginManifest};
 use crate::plugins::package;
 use crate::state::AppState;
 
 /// Current host app version, used for plugin compatibility checks.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// What an install did: the stored plugin, and — for an update — the
+/// permissions its new manifest asks for that the installed one did not.
+/// An update with any of those is left turned off (#336).
+#[derive(Debug)]
+pub struct Installed {
+    pub plugin: Plugin,
+    pub new_permissions: Vec<String>,
+}
+
 /// Install (or upgrade) a plugin by sideloading a `plugin.json` the user picked.
 /// The manifest and its WASM module are copied into `vault/plugins/<id>/` so the
 /// plugin is self-contained, included in backups, and survives a vault move.
-pub fn from_file(state: &AppState, path: &str) -> Result<Plugin, String> {
+pub fn from_file(state: &AppState, path: &str) -> Result<Installed, String> {
     let manifest_json =
         std::fs::read_to_string(path).map_err(|e| format!("Failed to read {path}: {e}"))?;
     let manifest = PluginManifest::parse_and_validate(&manifest_json, APP_VERSION)?;
@@ -31,7 +40,7 @@ pub fn from_file(state: &AppState, path: &str) -> Result<Plugin, String> {
 
 /// Install (or upgrade) from a signed `.syzify-ext` package: verify the Ed25519
 /// signature, enforce trust-on-first-use, then write contents into the vault.
-pub fn from_package(state: &AppState, path: &str) -> Result<Plugin, String> {
+pub fn from_package(state: &AppState, path: &str) -> Result<Installed, String> {
     let pkg = package::open_package(Path::new(path))?;
     let manifest = PluginManifest::parse_and_validate(&pkg.manifest_json, APP_VERSION)?;
     let public_key = manifest
@@ -97,13 +106,16 @@ fn check_replace_allowed(
 }
 
 /// Persist a plugin record (disabled by default) and return the stored row.
-/// Reinstalling keeps the previous enabled state.
+/// Reinstalling keeps the previous enabled state — unless the new manifest
+/// asks for a permission the installed one did not: the user agreed to what
+/// they saw when they turned it on, not to more, so it is turned off until
+/// they turn it on again with the new list in front of them (#336).
 fn register(
     state: &AppState,
     manifest_json: String,
     source: String,
     signed: bool,
-) -> Result<Plugin, String> {
+) -> Result<Installed, String> {
     let manifest = PluginManifest::parse_and_validate(&manifest_json, APP_VERSION)?;
     let record = Plugin {
         id: manifest.id.clone(),
@@ -119,8 +131,19 @@ fn register(
         updated_at: String::new(),
     };
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let replacing = db::plugins::get_plugin(&conn, &manifest.id).map_err(|e| e.to_string())?.is_some();
+    // One transaction: a new manifest must never be stored still enabled
+    // because turning it off failed — that is the very grant #336 stops.
+    let conn = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let previous = db::plugins::get_plugin(&conn, &manifest.id).map_err(|e| e.to_string())?;
+    let replacing = previous.is_some();
+    let new_permissions = match &previous {
+        Some(prev) => added_permissions(&prev.manifest, &manifest.permissions),
+        None => Vec::new(),
+    };
     db::plugins::upsert_plugin(&conn, &record).map_err(|e| e.to_string())?;
+    if !new_permissions.is_empty() {
+        db::plugins::set_enabled(&conn, &manifest.id, false).map_err(|e| e.to_string())?;
+    }
     // Tokens do not survive a build the user cannot tell from a stranger's
     // (an unsigned reinstall: anyone can sideload under the same id), nor a
     // manifest that no longer asks for them (they would sit orphaned, with
@@ -130,9 +153,29 @@ fn register(
     if (replacing && !signed) || !keeps_secrets {
         db::plugins::secrets_clear(&conn, &manifest.id).map_err(|e| e.to_string())?;
     }
-    db::plugins::get_plugin(&conn, &manifest.id)
+    let plugin = db::plugins::get_plugin(&conn, &manifest.id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Plugin vanished right after install".to_string())
+        .ok_or_else(|| "Plugin vanished right after install".to_string())?;
+    conn.commit().map_err(|e| e.to_string())?;
+    Ok(Installed { plugin, new_permissions })
+}
+
+/// The permissions in `asked` that the installed manifest did not have, as
+/// the new manifest spells them. Compared as parsed permissions, so a host
+/// counts per host and stray spaces do not make one "new"; a manifest that
+/// no longer reads makes every permission new.
+fn added_permissions(previous_manifest: &str, asked: &[String]) -> Vec<String> {
+    let had: Vec<Permission> = serde_json::from_str::<PluginManifest>(previous_manifest)
+        .map(|m| m.parsed_permissions())
+        .unwrap_or_default();
+    let mut added: Vec<String> = Vec::new();
+    for raw in asked {
+        let p = Permission::parse(raw);
+        if !had.contains(&p) && !added.iter().any(|a| Permission::parse(a) == p) {
+            added.push(raw.trim().to_string());
+        }
+    }
+    added
 }
 
 #[cfg(test)]
@@ -215,6 +258,83 @@ mod tests {
         assert!(secret(&state).is_some());
         register(&state, with.to_string(), "plugins/com.sync".to_string(), false).unwrap();
         assert!(secret(&state).is_none(), "an unsigned reinstall could be anyone's build");
+    }
+
+    /// An update that asks for more is turned off and says what is new; one
+    /// that asks for the same or less keeps the user's choice.
+    #[test]
+    fn an_update_asking_for_more_is_turned_off() {
+        let (_vault, state) = test_state();
+        let manifest = |version: &str, permissions: &str| {
+            format!(r#"{{"id":"com.sync","name":"S","version":"{version}","permissions":[{permissions}]}}"#)
+        };
+        let install = |json: String| register(&state, json, "plugins/com.sync".to_string(), true).unwrap();
+        let enable = || db::plugins::set_enabled(&state.db.lock().unwrap(), "com.sync", true).unwrap();
+
+        let fresh = install(manifest("1.0.0", r#""data:own","net:host=a.example.com""#));
+        assert!(fresh.new_permissions.is_empty(), "a fresh install is off anyway: nothing to compare");
+        assert!(!fresh.plugin.enabled);
+        enable();
+
+        // The same, in another order and with stray spaces: still on.
+        let same = install(manifest("1.0.1", r#"" net:host=a.example.com","data:own ""#));
+        assert!(same.new_permissions.is_empty());
+        assert!(same.plugin.enabled);
+        // Less: still on.
+        let less = install(manifest("1.0.2", r#""data:own""#));
+        assert!(less.new_permissions.is_empty() && less.plugin.enabled);
+
+        // One more: turned off.
+        let one = install(manifest("1.0.3", r#""data:own","read:timezone""#));
+        assert_eq!(one.new_permissions, ["read:timezone"]);
+        assert!(!one.plugin.enabled);
+        enable();
+
+        // More — another host, a new kind, one the app does not know, twice
+        // over and with a stray space — turned off, each new one named once,
+        // trimmed.
+        let more = install(manifest(
+            "1.1.0",
+            r#""data:own","read:timezone","net:host=b.example.com"," read:monitoring","write:everything","read:monitoring""#,
+        ));
+        assert_eq!(more.new_permissions, ["net:host=b.example.com", "read:monitoring", "write:everything"]);
+        assert!(!more.plugin.enabled);
+        // Turned on again, the same update once more asks for nothing new.
+        enable();
+        let again = install(manifest("1.1.0", r#""data:own","read:timezone","net:host=b.example.com","read:monitoring","write:everything""#));
+        assert!(again.new_permissions.is_empty() && again.plugin.enabled);
+    }
+
+    /// Turning the update off fails: nothing of it is stored — the plugin
+    /// keeps its old manifest and stays on with what the user agreed to.
+    #[test]
+    fn an_update_that_cannot_be_turned_off_is_not_stored() {
+        let (_vault, state) = test_state();
+        let manifest = |permissions: &str| format!(r#"{{"id":"com.sync","name":"S","version":"1.0.0","permissions":[{permissions}]}}"#);
+        let old = manifest(r#""data:own""#);
+        register(&state, old.clone(), "plugins/com.sync".to_string(), true).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::plugins::set_enabled(&conn, "com.sync", true).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER no_off BEFORE UPDATE OF enabled ON plugin WHEN NEW.enabled = 0
+                 BEGIN SELECT RAISE(FAIL, 'cannot turn off'); END;",
+            )
+            .unwrap();
+        }
+        let err = register(&state, manifest(r#""data:own","read:monitoring""#), "plugins/com.sync".to_string(), true).unwrap_err();
+        assert!(err.contains("cannot turn off"), "{err}");
+        let conn = state.db.lock().unwrap();
+        let stored = db::plugins::get_plugin(&conn, "com.sync").unwrap().unwrap();
+        assert_eq!(stored.manifest, old, "the new manifest is rolled back");
+        assert!(stored.enabled);
+    }
+
+    /// A manifest that no longer reads had nothing the user agreed to.
+    #[test]
+    fn every_permission_is_new_after_an_unreadable_manifest() {
+        assert_eq!(added_permissions("not json", &["data:own".to_string()]), ["data:own"]);
+        assert!(added_permissions(r#"{"id":"x","name":"X","version":"1.0.0"}"#, &[]).is_empty());
     }
 
     #[test]

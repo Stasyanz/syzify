@@ -922,6 +922,11 @@ export const en = {
   "settings.plugins.secretsUnencrypted":
     "Secrets are stored unencrypted until vault encryption is on (Settings → Vault → Encryption).",
   "settings.plugins.installed": "Installed “{name}”. Review its access, then enable it.",
+  // A mark on a permission an update just added, until the plugin is turned on.
+  "settings.plugins.newPermission": "new",
+  // {permissions} are the new permissions' labels, joined by "; ".
+  "settings.plugins.updatedNewPermissions":
+    "Updated “{name}”. It now also asks for: {permissions}. It is off until you enable it.",
   "settings.plugins.installFailed": "Install failed: {error}",
   "settings.plugins.enableFailed": "Could not enable: {error}",
   "settings.plugins.disableFailed": "Could not disable: {error}",

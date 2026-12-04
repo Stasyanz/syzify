@@ -271,6 +271,10 @@ pub struct PluginInfo {
     pub key_fingerprint: Option<String>,
     pub source: String,
     pub installed_at: String,
+    /// What an update just added to the permissions — it is turned off until
+    /// the user turns it on (#336). Empty everywhere but in the answer
+    /// to an install.
+    pub new_permissions: Vec<String>,
 }
 
 #[cfg(test)]

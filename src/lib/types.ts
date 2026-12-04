@@ -813,6 +813,9 @@ export interface PluginInfo {
   key_fingerprint: string | null;
   source: string;
   installed_at: string;
+  /** What an update just added to the permissions; the plugin is off until
+   * the user turns it on (#336). Empty but in an install's answer. */
+  new_permissions: string[];
 }
 
 export interface PluginEndpoint {

@@ -26,6 +26,12 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   sync can now skip the days it already has, and tell the user to sync again
   after waking.
 
+### Security
+- Updating a plugin to a version that asks for more permissions now turns it
+  off. A message names the new permissions, and the Plugins screen marks them
+  until you turn it on (#336). Until now an enabled plugin got them without
+  asking. An update that asks for the same permissions or fewer stays on.
+
 ## [0.14.1] - 2026-12-02
 
 ### Fixed

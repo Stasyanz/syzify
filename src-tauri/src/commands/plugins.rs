@@ -34,7 +34,13 @@ fn plugin_to_info(p: &Plugin) -> PluginInfo {
         key_fingerprint,
         source: p.source.clone(),
         installed_at: p.installed_at.clone(),
+        new_permissions: Vec::new(),
     }
+}
+
+/// The answer to an install: the plugin, with what an update added.
+fn installed_to_info(installed: install::Installed) -> PluginInfo {
+    PluginInfo { new_permissions: installed.new_permissions, ..plugin_to_info(&installed.plugin) }
 }
 
 #[tauri::command]
@@ -50,7 +56,7 @@ pub fn install_plugin_from_file(
     path: String,
     state: State<AppState>,
 ) -> Result<PluginInfo, CommandError> {
-    Ok(install::from_file(&state, &path).map(|p| plugin_to_info(&p))?)
+    Ok(install::from_file(&state, &path).map(installed_to_info)?)
 }
 
 /// Install (or upgrade) a plugin from a signed `.syzify-ext` package.
@@ -59,7 +65,7 @@ pub fn install_plugin_from_package(
     path: String,
     state: State<AppState>,
 ) -> Result<PluginInfo, CommandError> {
-    Ok(install::from_package(&state, &path).map(|p| plugin_to_info(&p))?)
+    Ok(install::from_package(&state, &path).map(installed_to_info)?)
 }
 
 #[tauri::command]
@@ -265,6 +271,37 @@ mod tests {
         let Err(err) = install_plugin_from_package(missing, app.state()) else { panic!("installed") };
         assert_eq!(err.code, None);
         assert_eq!(uninstall_plugin("../x".into(), app.state()).unwrap_err().code, None);
+    }
+
+    /// The install command's answer carries what an update added, and the
+    /// update that adds something leaves the plugin turned off (#336).
+    #[test]
+    fn an_install_answers_with_the_permissions_an_update_added() {
+        use tauri::Manager;
+        let vault = crate::test_support::ScratchDir::new("plugins_update");
+        let app = crate::test_support::mock_app_at(&vault);
+        let src = vault.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let path = src.join("plugin.json").to_str().unwrap().to_string();
+        let write = |permissions: &str| {
+            std::fs::write(
+                src.join("plugin.json"),
+                format!(r#"{{"id":"com.up","name":"Up","version":"1.0.0","permissions":[{permissions}]}}"#),
+            )
+            .unwrap();
+        };
+
+        write(r#""data:own""#);
+        let fresh = install_plugin_from_file(path.clone(), app.state()).unwrap();
+        assert!(fresh.new_permissions.is_empty() && !fresh.enabled);
+        set_plugin_enabled("com.up".into(), true, app.state()).unwrap();
+
+        write(r#""data:own","read:monitoring""#);
+        let updated = install_plugin_from_file(path, app.state()).unwrap();
+        assert_eq!(updated.new_permissions, ["read:monitoring"]);
+        assert!(!updated.enabled);
+        // Listed again later, the plugin no longer carries the news.
+        assert!(get_plugins(app.state()).unwrap()[0].new_permissions.is_empty());
     }
 
     fn record(manifest: &str) -> Plugin {

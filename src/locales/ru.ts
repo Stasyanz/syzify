@@ -892,6 +892,10 @@ export const ru: Messages = {
   "settings.plugins.secretsUnencrypted":
     "Секреты хранятся незашифрованными, пока не включено шифрование хранилища (Настройки → Хранилище → Шифрование).",
   "settings.plugins.installed": "Плагин «{name}» установлен. Проверьте его доступ, затем включите.",
+  // A mark on a permission an update just added, until the plugin is turned on.
+  "settings.plugins.newPermission": "новое",
+  "settings.plugins.updatedNewPermissions":
+    "Плагин «{name}» обновлён и теперь просит ещё: {permissions}. Он выключен, пока вы его не включите.",
   "settings.plugins.installFailed": "Не удалось установить: {error}",
   "settings.plugins.enableFailed": "Не удалось включить: {error}",
   "settings.plugins.disableFailed": "Не удалось выключить: {error}",

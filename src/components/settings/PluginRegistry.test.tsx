@@ -43,6 +43,7 @@ function plugin(over: Partial<PluginInfo> = {}): PluginInfo {
     network_hosts: ["sso.example.com"],
     signed: false,
     key_fingerprint: null,
+    new_permissions: [],
     ...over,
   } as PluginInfo;
 }
@@ -202,6 +203,50 @@ describe("PluginRegistry", () => {
     expect(screen.getAllByText("v0.1.0")[0].getAttribute("translate")).toBe("no");
   });
 
+  it("marks the permissions an update added until the plugin is turned on", async () => {
+    useToastStore.setState({ toasts: [] });
+    const updated = plugin({ enabled: false, permissions: ["data:secret", " net:host=sso.example.com"] });
+    mocked.getPlugins.mockResolvedValue([updated]);
+    mocked.getEncryptionStatus.mockResolvedValue({
+      enabled: true,
+      locked: false,
+      scopes: { activities: true, database: true, photos: true },
+    });
+    vi.mocked(open).mockResolvedValue("/tmp/plugin.json");
+    mocked.installPluginFromFile.mockResolvedValue({ ...updated, new_permissions: ["net:host=sso.example.com"] });
+    mocked.setPluginEnabled.mockResolvedValue(undefined);
+    renderPage();
+    await screen.findByText("Sync");
+    expect(screen.queryByText("new")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
+    const mark = await screen.findByText("new");
+    expect(mark.parentElement?.textContent).toBe("Network: sso.example.comnew");
+    // The same update again finds nothing new, another adds one more; it is
+    // still off: the earlier mark stays and the new one joins it.
+    mocked.installPluginFromFile.mockResolvedValueOnce({ ...updated, new_permissions: [] });
+    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
+    await waitFor(() => expect(mocked.installPluginFromFile).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((x) => x.type === "success")).toBe(true));
+    expect(screen.getAllByText("new")).toHaveLength(1);
+    mocked.installPluginFromFile.mockResolvedValueOnce({ ...updated, new_permissions: ["data:secret"] });
+    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
+    await waitFor(() => expect(screen.getAllByText("new")).toHaveLength(2));
+
+    // Turning it on fails: nothing was agreed to, the marks stay.
+    mocked.setPluginEnabled.mockRejectedValueOnce("mid-sync");
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((x) => x.message === "Could not enable: mid-sync")).toBe(true));
+    expect(screen.getAllByText("new")).toHaveLength(2);
+    // Turned on: gone. Turned off again later: they do not come back.
+    mocked.getPlugins.mockResolvedValue([{ ...updated, enabled: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    await waitFor(() => expect(screen.queryByText("new")).toBeNull());
+    fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(mocked.setPluginEnabled).toHaveBeenLastCalledWith("com.test.sync", false));
+    expect(screen.queryByText("new")).toBeNull();
+  });
+
   it("says what an install, an uninstall and a refused enable did", async () => {
     useToastStore.setState({ toasts: [] });
     mocked.getPlugins.mockResolvedValue([
@@ -225,6 +270,26 @@ describe("PluginRegistry", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
     await waitFor(() => expect(messages()).toContain("Installed “Route planner”. Review its access, then enable it."));
+    // An update that asks for more says what, in the permissions' own words,
+    // for long enough to read, and marks them on the card until turned on.
+    mocked.installPluginFromFile.mockResolvedValueOnce(
+      plugin({ name: "Route planner", enabled: false, new_permissions: ["read:monitoring", "net:host=b.example.com"] }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts).toContainEqual(
+        expect.objectContaining({
+          type: "warning",
+          duration: 15_000,
+          message:
+            "Updated “Route planner”. It now also asks for: Which days of all-day monitoring are stored, and whether each night is complete; Network: b.example.com. It is off until you enable it.",
+        }),
+      ),
+    );
+    // Just one new permission is news too.
+    mocked.installPluginFromFile.mockResolvedValueOnce(plugin({ name: "Route planner", new_permissions: ["read:hrv"] }));
+    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
+    await waitFor(() => expect(messages()).toContain("Updated “Route planner”. It now also asks for: Read HRV. It is off until you enable it."));
     fireEvent.click(screen.getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(messages()).toContain("Could not enable: manifest changed"));
     fireEvent.click(screen.getByRole("button", { name: "Uninstall" }));
