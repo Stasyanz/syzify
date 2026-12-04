@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-04
+
 ### Fixed
 - A right-click no longer opens the system menu with "Back" and "Reload"
   (#344). "Reload" reloaded the whole app, and could disturb a ride in
