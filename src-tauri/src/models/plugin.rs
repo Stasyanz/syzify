@@ -204,6 +204,27 @@ impl Permission {
             other => Permission::Unknown(other.to_string()),
         }
     }
+
+    /// Whether Syzify knew this permission before 0.15.0 — what a plugin
+    /// turned on before the app kept a record of it is taken to hold
+    /// (`plugins::consent`, #340). No wildcard: a new permission must say,
+    /// and the answer is always `false` — a plugin with no record keeps
+    /// being held against this list for as long as it stays on.
+    pub fn known_before_0_15(&self) -> bool {
+        match self {
+            Permission::ReadActivities
+            | Permission::ReadTrackpoints
+            | Permission::ReadHrv
+            | Permission::ReadLaps
+            | Permission::ReadDashboard
+            | Permission::DataOwn
+            | Permission::DataSecret
+            | Permission::ImportFiles
+            | Permission::GearWrite
+            | Permission::Net { .. } => true,
+            Permission::ReadTimezone | Permission::ReadMonitoring | Permission::Unknown(_) => false,
+        }
+    }
 }
 
 /// Compare two `major.minor.patch` strings; returns true if `have >= want`.
@@ -271,9 +292,9 @@ pub struct PluginInfo {
     pub key_fingerprint: Option<String>,
     pub source: String,
     pub installed_at: String,
-    /// What an update just added to the permissions — it is turned off until
-    /// the user turns it on (#336). Empty everywhere but in the answer
-    /// to an install.
+    /// Permissions the plugin is not turned on with: what an update added
+    /// (#336), or what this version of the app learnt since (#340). It is
+    /// off until the user turns it on, and then this is empty.
     pub new_permissions: Vec<String>,
 }
 
@@ -302,6 +323,18 @@ mod tests {
             Permission::parse("read:future-thing"),
             Permission::Unknown("read:future-thing".to_string())
         );
+    }
+
+    /// What 0.15.0 learnt, and what no app knew, are not taken as agreed to
+    /// for a plugin turned on before the record (#340).
+    #[test]
+    fn only_what_apps_before_0_15_knew_is_known_before_0_15() {
+        for p in ["read:timezone", "read:monitoring", "read:future-thing"] {
+            assert!(!Permission::parse(p).known_before_0_15(), "{p}");
+        }
+        for p in ["read:activities", "data:secret", "import:files", "gear:write", "net:host=a.example.com"] {
+            assert!(Permission::parse(p).known_before_0_15(), "{p}");
+        }
     }
 
     #[test]

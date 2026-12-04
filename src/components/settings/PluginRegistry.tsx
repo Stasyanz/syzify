@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -66,9 +65,6 @@ export function PluginRegistry() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const addToast = useToastStore((s) => s.addToast);
-  // What an update just added, per plugin, marked on its card until the
-  // user turns it on (#336): the toast goes, the card stays.
-  const [newPermissions, setNewPermissions] = useState<Record<string, string[]>>({});
 
   const { data: plugins = [], isLoading } = useQuery({
     queryKey: ["plugins"],
@@ -115,13 +111,8 @@ export function PluginRegistry() {
       ? await api.installPluginFromPackage(path)
       : await api.installPluginFromFile(path);
     await refresh();
-    // While it is off nobody agreed to any of it yet: the marks of earlier
-    // updates stay and the new ones join them (the same update installed
-    // again finds nothing new). On, it is what this install added.
-    setNewPermissions((m) => ({
-      ...m,
-      [info.id]: info.enabled ? info.new_permissions : [...new Set([...(m[info.id] ?? []), ...info.new_permissions])],
-    }));
+    // What this update added (#336). The card's marks — these and any
+    // earlier ones — come with the list.
     if (info.new_permissions.length > 0) {
       const permissions = info.new_permissions.map((p) => permissionLabel(p, t)).join("; ");
       addToast("warning", t("settings.plugins.updatedNewPermissions", { name: info.name, permissions }), 15_000);
@@ -133,7 +124,6 @@ export function PluginRegistry() {
   async function handleToggle(plugin: PluginInfo) {
     try {
       await api.setPluginEnabled(plugin.id, !plugin.enabled);
-      if (!plugin.enabled) setNewPermissions((m) => ({ ...m, [plugin.id]: [] }));
       await refresh();
     } catch (e) {
       addToast(
@@ -288,13 +278,17 @@ export function PluginRegistry() {
                           className="text-[11px] text-muted bg-card border border-border px-1.5 py-0.5 rounded"
                         >
                           {permissionLabel(perm, t)}
-                          {newPermissions[p.id]?.includes(perm.trim()) && (
+                          {p.new_permissions.includes(perm.trim()) && (
                             <span className="ml-1 font-semibold text-accent">{t("settings.plugins.newPermission")}</span>
                           )}
                         </span>
                       ))}
                     </div>
                   </div>
+                )}
+
+                {!p.enabled && p.new_permissions.length > 0 && (
+                  <p className="text-xs text-ink">{t("settings.plugins.awaitingConsent")}</p>
                 )}
 
                 {/* Ink on the warn tint, the colour on the icon: the warn

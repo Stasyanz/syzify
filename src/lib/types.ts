@@ -813,8 +813,9 @@ export interface PluginInfo {
   key_fingerprint: string | null;
   source: string;
   installed_at: string;
-  /** What an update just added to the permissions; the plugin is off until
-   * the user turns it on (#336). Empty but in an install's answer. */
+  /** Permissions the plugin is not turned on with: what an update added
+   * (#336), or what this version of the app learnt since (#340). It stays
+   * off until the user turns it on, and then this is empty. */
   new_permissions: string[];
 }
 

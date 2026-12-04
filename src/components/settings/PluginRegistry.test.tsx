@@ -203,48 +203,51 @@ describe("PluginRegistry", () => {
     expect(screen.getAllByText("v0.1.0")[0].getAttribute("translate")).toBe("no");
   });
 
-  it("marks the permissions an update added until the plugin is turned on", async () => {
+  it("marks the permissions a plugin is not turned on with, as the list says", async () => {
     useToastStore.setState({ toasts: [] });
-    const updated = plugin({ enabled: false, permissions: ["data:secret", " net:host=sso.example.com"] });
-    mocked.getPlugins.mockResolvedValue([updated]);
+    // Off, with a permission it was not turned on with (#336, #340).
+    const off = plugin({
+      enabled: false,
+      permissions: ["data:secret", " net:host=sso.example.com"],
+      new_permissions: ["net:host=sso.example.com"],
+    });
+    mocked.getPlugins.mockResolvedValue([off]);
     mocked.getEncryptionStatus.mockResolvedValue({
       enabled: true,
       locked: false,
       scopes: { activities: true, database: true, photos: true },
     });
-    vi.mocked(open).mockResolvedValue("/tmp/plugin.json");
-    mocked.installPluginFromFile.mockResolvedValue({ ...updated, new_permissions: ["net:host=sso.example.com"] });
-    mocked.setPluginEnabled.mockResolvedValue(undefined);
     renderPage();
-    await screen.findByText("Sync");
-    expect(screen.queryByText("new")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
     const mark = await screen.findByText("new");
     expect(mark.parentElement?.textContent).toBe("Network: sso.example.comnew");
-    // The same update again finds nothing new, another adds one more; it is
-    // still off: the earlier mark stays and the new one joins it.
-    mocked.installPluginFromFile.mockResolvedValueOnce({ ...updated, new_permissions: [] });
-    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
-    await waitFor(() => expect(mocked.installPluginFromFile).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(useToastStore.getState().toasts.some((x) => x.type === "success")).toBe(true));
     expect(screen.getAllByText("new")).toHaveLength(1);
-    mocked.installPluginFromFile.mockResolvedValueOnce({ ...updated, new_permissions: ["data:secret"] });
-    fireEvent.click(screen.getByRole("button", { name: /Install plugin/ }));
-    await waitFor(() => expect(screen.getAllByText("new")).toHaveLength(2));
+    const why = "Off until you enable it: it asks for what is marked “new”, which you have not agreed to.";
+    expect(screen.getByText(why)).toBeTruthy();
 
-    // Turning it on fails: nothing was agreed to, the marks stay.
+    // Turning it on fails: the list is as it was, so are the marks.
     mocked.setPluginEnabled.mockRejectedValueOnce("mid-sync");
     fireEvent.click(screen.getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(useToastStore.getState().toasts.some((x) => x.message === "Could not enable: mid-sync")).toBe(true));
-    expect(screen.getAllByText("new")).toHaveLength(2);
-    // Turned on: gone. Turned off again later: they do not come back.
-    mocked.getPlugins.mockResolvedValue([{ ...updated, enabled: true }]);
+    expect(screen.getAllByText("new")).toHaveLength(1);
+    // Turned on: the list has no marks left.
+    mocked.setPluginEnabled.mockResolvedValue(undefined);
+    mocked.getPlugins.mockResolvedValue([{ ...off, enabled: true, new_permissions: [] }]);
     fireEvent.click(screen.getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(screen.queryByText("new")).toBeNull());
-    fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
-    await waitFor(() => expect(mocked.setPluginEnabled).toHaveBeenLastCalledWith("com.test.sync", false));
-    expect(screen.queryByText("new")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Disable" })).toBeTruthy();
+    expect(screen.queryByText(why)).toBeNull();
+  });
+
+  it("says nothing of consent for a plugin that is off with nothing new", async () => {
+    mocked.getPlugins.mockResolvedValue([plugin({ enabled: false, new_permissions: [] })]);
+    mocked.getEncryptionStatus.mockResolvedValue({
+      enabled: false,
+      locked: false,
+      scopes: { activities: false, database: false, photos: false },
+    });
+    renderPage();
+    await screen.findByText("Sync");
+    expect(screen.queryByText(/Off until you enable it/)).toBeNull();
   });
 
   it("says what an install, an uninstall and a refused enable did", async () => {

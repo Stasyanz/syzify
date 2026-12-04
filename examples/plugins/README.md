@@ -126,6 +126,13 @@ installed version did not (a new `net:host=` counts). Then it is installed turne
 the Plugins screen names the new permissions, and the user turns it on again. Add a
 permission only when the plugin needs it, and say why in your release notes.
 
+The same goes for **a permission the app does not know yet**: the app shows it as the raw
+string and grants nothing; once an update of the app knows it, the plugin is turned off
+until the user enables it again (app 0.15.1). A plugin that needs the functions a
+permission unlocks sets `minAppVersion` to the app that has them anyway, so this is for a
+permission declared ahead of time on purpose — the user is asked again when it starts to
+mean something.
+
 ## Writing a WASM plugin
 
 A plugin is a WASM module that **exports one function per contribution point**

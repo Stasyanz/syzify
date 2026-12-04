@@ -3,14 +3,15 @@ use tauri::{AppHandle, Manager, State};
 use crate::db;
 use crate::error::CommandError;
 use crate::models::plugin::{Plugin, PluginInfo, PluginManifest};
-use crate::plugins::{install, runtime};
+use crate::plugins::{consent, install, runtime};
 use crate::plugins::view::ViewSpec;
 use crate::state::AppState;
 
-/// Build the frontend-facing [`PluginInfo`] from a stored record. If the stored
-/// manifest fails to parse (corrupt/old), degrade gracefully: show the columns
-/// we have and empty capability lists rather than hiding the plugin.
-fn plugin_to_info(p: &Plugin) -> PluginInfo {
+/// Build the frontend-facing [`PluginInfo`] from a stored record and the
+/// permissions marked new on it. If the stored manifest fails to parse
+/// (corrupt/old), degrade gracefully: show the columns we have and empty
+/// capability lists rather than hiding the plugin.
+fn plugin_to_info(p: &Plugin, new_permissions: Vec<String>) -> PluginInfo {
     let manifest = serde_json::from_str::<PluginManifest>(&p.manifest).ok();
     let (contributes, permissions, network_hosts) = match &manifest {
         Some(m) => (m.contributes.clone(), m.permissions.clone(), m.network_hosts()),
@@ -34,20 +35,22 @@ fn plugin_to_info(p: &Plugin) -> PluginInfo {
         key_fingerprint,
         source: p.source.clone(),
         installed_at: p.installed_at.clone(),
-        new_permissions: Vec::new(),
+        new_permissions,
     }
 }
 
-/// The answer to an install: the plugin, with what an update added.
+/// The answer to an install: the plugin, with what this update added — what
+/// the toast names. The card's marks come with the list (`get_plugins`).
 fn installed_to_info(installed: install::Installed) -> PluginInfo {
-    PluginInfo { new_permissions: installed.new_permissions, ..plugin_to_info(&installed.plugin) }
+    plugin_to_info(&installed.plugin, installed.new_permissions)
 }
 
+/// Every plugin with its "new" marks. What this version knows and the user
+/// did not agree to turns a plugin off before it is shown on (#340).
 #[tauri::command]
 pub fn get_plugins(state: State<AppState>) -> Result<Vec<PluginInfo>, CommandError> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let plugins = db::plugins::list_plugins(&conn).map_err(|e| e.to_string())?;
-    Ok(plugins.iter().map(plugin_to_info).collect())
+    Ok(consent::listed(&conn)?.into_iter().map(|(p, marks)| plugin_to_info(&p, marks)).collect())
 }
 
 /// Install (or upgrade) a plugin by sideloading a `plugin.json` the user picked.
@@ -75,7 +78,8 @@ pub fn set_plugin_enabled(
     state: State<AppState>,
 ) -> Result<(), CommandError> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    Ok(db::plugins::set_enabled(&conn, &id, enabled).map_err(|e| e.to_string())?)
+    // Turned on, what it holds is what the user agreed to (#340).
+    Ok(consent::set_enabled(&conn, &id, enabled)?)
 }
 
 #[tauri::command]
@@ -85,7 +89,10 @@ pub fn uninstall_plugin(id: String, state: State<AppState>) -> Result<(), Comman
     crate::models::plugin::validate_id(&id)?;
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        db::plugins::delete_plugin(&conn, &id).map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        db::plugins::delete_plugin(&tx, &id).map_err(|e| e.to_string())?;
+        consent::forget(&tx, &id)?;
+        tx.commit().map_err(|e| e.to_string())?;
     }
     // Best-effort removal of the plugin's vault directory (wasm + manifest copy).
     let _ = std::fs::remove_dir_all(state.vault_path.join("plugins").join(&id));
@@ -106,10 +113,10 @@ pub fn get_plugin_network_endpoints(
     state: State<AppState>,
 ) -> Result<Vec<PluginEndpoint>, CommandError> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let plugins = db::plugins::list_plugins(&conn).map_err(|e| e.to_string())?;
+    let plugins = consent::listed(&conn)?;
 
     let mut endpoints = Vec::new();
-    for p in plugins.iter().filter(|p| p.enabled) {
+    for (p, _) in plugins.iter().filter(|(p, _)| p.enabled) {
         if let Ok(manifest) = serde_json::from_str::<PluginManifest>(&p.manifest) {
             for host in manifest.network_hosts() {
                 endpoints.push(PluginEndpoint {
@@ -137,9 +144,10 @@ pub fn get_plugin_contributions(
     state: State<AppState>,
 ) -> Result<Vec<PluginContribution>, CommandError> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let plugins = db::plugins::list_plugins(&conn).map_err(|e| e.to_string())?;
+    let plugins = consent::listed(&conn)?;
     Ok(plugins
         .iter()
+        .map(|(p, _)| p)
         .filter(|p| p.enabled)
         .filter_map(|p| {
             let manifest = serde_json::from_str::<PluginManifest>(&p.manifest).ok()?;
@@ -152,6 +160,26 @@ pub fn get_plugin_contributions(
             })
         })
         .collect())
+}
+
+/// Refuse to run a plugin that holds what this version knows and the user
+/// did not agree to — and turn it off, saying why (#340). `run_contribution`
+/// checks again, after the lock is let go.
+fn turned_off_for(conn: &rusqlite::Connection, plugin_id: &str) -> Result<(), CommandError> {
+    let Some(mut plugin) = db::plugins::get_plugin(conn, plugin_id).map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let newly = consent::check(conn, &mut plugin)?;
+    if newly.is_empty() {
+        return Ok(());
+    }
+    let permissions = newly.join(", ");
+    Err(CommandError::coded(
+        "plugins.turnedOff",
+        format!("{plugin} was turned off: it now holds {permissions}, which you did not agree to. Enable it again in Settings → Plugins once you do", plugin = plugin.name, permissions = permissions),
+    )
+    .param("plugin", plugin.name)
+    .param("permissions", permissions))
 }
 
 /// Whether the plugin's stored manifest contributes `point` — the same test
@@ -188,17 +216,18 @@ pub async fn render_plugin_view<R: tauri::Runtime>(
     let export = point.replace('.', "_");
     let output = tauri::async_runtime::spawn_blocking({
         let plugin_id = plugin_id.clone();
-        move || {
+        move || -> Result<String, CommandError> {
             // The DB lock waits behind a host call in flight: not on an
             // async worker.
             {
                 let state = app.state::<AppState>();
                 let conn = state.db.lock().map_err(|e| e.to_string())?;
                 if !plugin_contributes(&conn, &plugin_id, &point)? {
-                    return Err(format!("plugin {plugin_id} does not contribute {point}"));
+                    return Err(format!("plugin {plugin_id} does not contribute {point}").into());
                 }
+                turned_off_for(&conn, &plugin_id)?;
             }
-            runtime::run_contribution(&app, &plugin_id, &export, &context)
+            Ok(runtime::run_contribution(&app, &plugin_id, &export, &context)?)
         }
     })
     .await
@@ -297,11 +326,87 @@ mod tests {
         set_plugin_enabled("com.up".into(), true, app.state()).unwrap();
 
         write(r#""data:own","read:monitoring""#);
-        let updated = install_plugin_from_file(path, app.state()).unwrap();
+        let updated = install_plugin_from_file(path.clone(), app.state()).unwrap();
         assert_eq!(updated.new_permissions, ["read:monitoring"]);
         assert!(!updated.enabled);
-        // Listed again later, the plugin no longer carries the news.
+        // The same update again adds nothing: the answer says so, and the
+        // card keeps its mark until the plugin is turned on.
+        let again = install_plugin_from_file(path.clone(), app.state()).unwrap();
+        assert!(again.new_permissions.is_empty());
+        assert_eq!(get_plugins(app.state()).unwrap()[0].new_permissions, ["read:monitoring"]);
+        // Another adds one more: the answer is that one, the card has both.
+        write(r#""data:own","read:monitoring","read:hrv""#);
+        let more = install_plugin_from_file(path.clone(), app.state()).unwrap();
+        assert_eq!(more.new_permissions, ["read:hrv"]);
+        assert_eq!(get_plugins(app.state()).unwrap()[0].new_permissions, ["read:monitoring", "read:hrv"]);
+
+        // Uninstalled while still marked, nothing of it is kept: installed
+        // again it is a fresh plugin, with nothing new.
+        uninstall_plugin("com.up".into(), app.state()).unwrap();
+        let fresh = install_plugin_from_file(path.clone(), app.state()).unwrap();
+        assert!(fresh.new_permissions.is_empty() && !fresh.enabled);
         assert!(get_plugins(app.state()).unwrap()[0].new_permissions.is_empty());
+
+        // Turned on, the marks go.
+        write(r#""data:own","read:monitoring","read:hrv","read:laps""#);
+        set_plugin_enabled("com.up".into(), true, app.state()).unwrap();
+        install_plugin_from_file(path, app.state()).unwrap();
+        set_plugin_enabled("com.up".into(), true, app.state()).unwrap();
+        let on = &get_plugins(app.state()).unwrap()[0];
+        assert!(on.enabled && on.new_permissions.is_empty());
+    }
+
+    /// A widget of a plugin that holds what the user did not agree to is not
+    /// run: the plugin is turned off and the refusal says why, coded (#340).
+    #[test]
+    fn a_view_of_a_plugin_holding_what_was_not_agreed_to_is_refused_coded() {
+        use tauri::Manager;
+        let vault = crate::test_support::ScratchDir::new("plugins_view_off");
+        let app = crate::test_support::mock_app_at(&vault);
+        let manifest = r#"{"id":"com.x","name":"X","version":"1.0.0","entry":"plugin.wasm","contributes":["dashboard.widget"],"permissions":["data:own","read:timezone"]}"#;
+        crate::db::plugins::upsert_plugin(&app.state::<AppState>().db.lock().unwrap(), &record(manifest)).unwrap();
+        let view = render_plugin_view("com.x".into(), "dashboard.widget".into(), "{}".into(), app.handle().clone());
+        let Err(err) = tauri::async_runtime::block_on(view) else { panic!("rendered") };
+        assert_eq!(err.code, Some("plugins.turnedOff"));
+        assert_eq!(err.params.get("plugin"), Some(&serde_json::json!("X")));
+        assert_eq!(err.params.get("permissions"), Some(&serde_json::json!("read:timezone")));
+        assert!(!get_plugins(app.state()).unwrap()[0].enabled);
+
+        // Enabled again, it is agreed to and runs — here into its missing wasm.
+        set_plugin_enabled("com.x".into(), true, app.state()).unwrap();
+        let view = render_plugin_view("com.x".into(), "dashboard.widget".into(), "{}".into(), app.handle().clone());
+        let Err(err) = tauri::async_runtime::block_on(view) else { panic!("rendered") };
+        assert_eq!(err.code, None);
+        // A plugin that is not there is not refused here: there is nothing to turn off.
+        let state = app.state::<AppState>();
+        assert!(turned_off_for(&state.db.lock().unwrap(), "com.none").is_ok());
+    }
+
+    /// What this version learnt since a plugin was turned on (#340) turns it
+    /// off as the list is read, and is marked; the lists of what runs agree.
+    #[test]
+    fn the_lists_turn_off_a_plugin_holding_what_it_was_not_turned_on_with() {
+        use tauri::Manager;
+        let vault = crate::test_support::ScratchDir::new("plugins_learnt");
+        let app = crate::test_support::mock_app_at(&vault);
+        let manifest = r#"{"id":"com.x","name":"X","version":"1.0.0","entry":"plugin.wasm","contributes":["dashboard.widget"],"permissions":["net:host=api.example.com","read:timezone"]}"#;
+        let state = app.state::<AppState>();
+        let reset = || {
+            let conn = state.db.lock().unwrap();
+            crate::db::plugins::upsert_plugin(&conn, &record(manifest)).unwrap();
+            crate::db::plugins::set_enabled(&conn, "com.x", true).unwrap();
+            // Turned on under an app that knew only the host.
+            crate::db::settings::set_setting(&conn, "plugin.agreed.com.x", r#"["net:host=api.example.com"]"#).unwrap();
+        };
+
+        reset();
+        let listed = &get_plugins(app.state()).unwrap()[0];
+        assert!(!listed.enabled);
+        assert_eq!(listed.new_permissions, ["read:timezone"]);
+        reset();
+        assert!(get_plugin_contributions("dashboard.widget".into(), app.state()).unwrap().is_empty());
+        reset();
+        assert!(get_plugin_network_endpoints(app.state()).unwrap().is_empty());
     }
 
     fn record(manifest: &str) -> Plugin {
@@ -327,7 +432,7 @@ mod tests {
                 "contributes":["dashboard.widget"],
                 "permissions":["read:activities","net:host=api.example.com"]}"#,
         );
-        let info = plugin_to_info(&p);
+        let info = plugin_to_info(&p, vec![]);
         assert_eq!(info.contributes, vec!["dashboard.widget"]);
         assert_eq!(info.network_hosts, vec!["api.example.com"]);
     }
@@ -335,7 +440,7 @@ mod tests {
     #[test]
     fn info_degrades_gracefully_on_corrupt_manifest() {
         let p = record("not valid json{");
-        let info = plugin_to_info(&p);
+        let info = plugin_to_info(&p, vec![]);
         // Still surfaces the stored columns, just with empty capability lists.
         assert_eq!(info.name, "X");
         assert_eq!(info.version, "1.0.0");

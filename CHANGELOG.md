@@ -13,6 +13,18 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   the window away from the app. The menu stays where it helps: in text fields
   and on the selected text you click.
 
+### Security
+- A plugin no longer gets a permission you did not agree to when Syzify
+  learns it (#340). A permission an older Syzify did not know was shown as
+  its raw name and granted nothing; once an update knew it, a plugin turned
+  on before held it. Now such a plugin is turned off until you enable it
+  again. This release does it once for plugins turned on before 0.15.0
+  learnt "Local date, time and time zone" and "Which days of all-day
+  monitoring are stored": a plugin that asks for either is off after the
+  update, even if you turned it on under 0.15.0.
+- The permissions a plugin is not turned on with stay marked "new" on the
+  Plugins screen until you enable it, after a restart too (#336, #340).
+
 ## [0.15.0] - 2026-12-04
 
 ### Added

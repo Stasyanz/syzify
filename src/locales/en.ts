@@ -922,11 +922,14 @@ export const en = {
   "settings.plugins.secretsUnencrypted":
     "Secrets are stored unencrypted until vault encryption is on (Settings → Vault → Encryption).",
   "settings.plugins.installed": "Installed “{name}”. Review its access, then enable it.",
-  // A mark on a permission an update just added, until the plugin is turned on.
+  // A mark on a permission the plugin is not turned on with: an update added
+  // it (#336), or this version of the app learnt it since (#340).
   "settings.plugins.newPermission": "new",
   // {permissions} are the new permissions' labels, joined by "; ".
   "settings.plugins.updatedNewPermissions":
     "Updated “{name}”. It now also asks for: {permissions}. It is off until you enable it.",
+  "settings.plugins.awaitingConsent":
+    "Off until you enable it: it asks for what is marked “new”, which you have not agreed to.",
   "settings.plugins.installFailed": "Install failed: {error}",
   "settings.plugins.enableFailed": "Could not enable: {error}",
   "settings.plugins.disableFailed": "Could not disable: {error}",
@@ -1191,6 +1194,10 @@ export const en = {
   "error.activity.ftpNoDuration": "this activity has no recorded duration, so TSS cannot be recomputed",
   "error.backup.createFailed": "Failed to create backup file: {detail}",
   "error.encryption.alreadyEnabled": "Encryption is already enabled",
+  // {plugin} is the plugin's name, {permissions} the permissions as the
+  // plugin writes them ("read:timezone"), joined by ", ".
+  "error.plugins.turnedOff":
+    "{plugin} was turned off: it now holds {permissions}, which you did not agree to. Enable it again in Settings → Plugins once you do",
   "error.encryption.noScope": "Select at least one thing to encrypt",
   "error.encryption.notEnabled": "Encryption is not enabled",
   // {folders} are the pre-restore-* folder names, joined by ", ".

@@ -892,10 +892,13 @@ export const ru: Messages = {
   "settings.plugins.secretsUnencrypted":
     "Секреты хранятся незашифрованными, пока не включено шифрование хранилища (Настройки → Хранилище → Шифрование).",
   "settings.plugins.installed": "Плагин «{name}» установлен. Проверьте его доступ, затем включите.",
-  // A mark on a permission an update just added, until the plugin is turned on.
+  // A mark on a permission the plugin is not turned on with: an update added
+  // it (#336), or this version of the app learnt it since (#340).
   "settings.plugins.newPermission": "новое",
   "settings.plugins.updatedNewPermissions":
     "Плагин «{name}» обновлён и теперь просит ещё: {permissions}. Он выключен, пока вы его не включите.",
+  "settings.plugins.awaitingConsent":
+    "Выключен, пока вы его не включите: он просит то, что помечено «новое», а на это вы ещё не соглашались.",
   "settings.plugins.installFailed": "Не удалось установить: {error}",
   "settings.plugins.enableFailed": "Не удалось включить: {error}",
   "settings.plugins.disableFailed": "Не удалось выключить: {error}",
@@ -1006,6 +1009,8 @@ export const ru: Messages = {
   "error.activity.ftpNoDuration": "У этой тренировки не записана длительность, поэтому TSS нельзя пересчитать",
   "error.backup.createFailed": "Не удалось создать файл резервной копии: {detail}",
   "error.encryption.alreadyEnabled": "Шифрование уже включено",
+  "error.plugins.turnedOff":
+    "Плагин «{plugin}» выключен: теперь у него есть {permissions}, а на это вы не соглашались. Если согласны, включите его снова в Настройки → Плагины",
   "error.encryption.noScope": "Выберите хотя бы что-то одно для шифрования",
   "error.encryption.notEnabled": "Шифрование не включено",
   "error.encryption.preRestoreLeftovers":

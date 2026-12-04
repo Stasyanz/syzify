@@ -829,10 +829,13 @@ export const it: Messages = {
   "settings.plugins.secretsUnencrypted":
     "I segreti sono salvati senza cifratura finché la crittografia dell'archivio non è attiva (Impostazioni → Archivio → Crittografia).",
   "settings.plugins.installed": "\"{name}\" installato. Controlla i suoi accessi, poi attivalo.",
-  // A mark on a permission an update just added, until the plugin is turned on.
+  // A mark on a permission the plugin is not turned on with: an update added
+  // it (#336), or this version of the app learnt it since (#340).
   "settings.plugins.newPermission": "nuovo",
   "settings.plugins.updatedNewPermissions":
     "\"{name}\" aggiornato. Ora chiede anche: {permissions}. Resta disattivato finché non lo attivi.",
+  "settings.plugins.awaitingConsent":
+    "Disattivato finché non lo attivi: chiede ciò che è segnato \"nuovo\", che non hai ancora accettato.",
   "settings.plugins.installFailed": "Installazione non riuscita: {error}",
   "settings.plugins.enableFailed": "Impossibile attivare: {error}",
   "settings.plugins.disableFailed": "Impossibile disattivare: {error}",
@@ -939,6 +942,8 @@ export const it: Messages = {
   "error.activity.ftpNoDuration": "Questa attività non ha una durata registrata, quindi il TSS non si può ricalcolare",
   "error.backup.createFailed": "Impossibile creare il file di backup: {detail}",
   "error.encryption.alreadyEnabled": "La crittografia è già attiva",
+  "error.plugins.turnedOff":
+    "\"{plugin}\" è stato disattivato: ora ha {permissions}, che non hai accettato. Se sei d'accordo, riattivalo in Impostazioni → Plugin",
   "error.encryption.noScope": "Scegli almeno una cosa da cifrare",
   "error.encryption.notEnabled": "La crittografia non è attiva",
   "error.encryption.preRestoreLeftovers":

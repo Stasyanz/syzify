@@ -110,9 +110,13 @@ pub fn run_contribution<R: Runtime>(
     let vault_path = app.state::<AppState>().vault_path.clone();
     let record = {
         let conn = db_handle.lock().map_err(|e| e.to_string())?;
-        db::plugins::get_plugin(&conn, plugin_id)
+        let mut record = db::plugins::get_plugin(&conn, plugin_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("plugin not found: {plugin_id}"))?
+            .ok_or_else(|| format!("plugin not found: {plugin_id}"))?;
+        // A permission this version knows and the user did not agree to turns
+        // the plugin off before it runs with it (#340): `record` too.
+        crate::plugins::consent::check(&conn, &mut record)?;
+        record
     }; // db lock released before running the plugin (host fns lock per call)
 
     if !record.enabled {
@@ -694,7 +698,7 @@ mod tests {
                 },
             )
             .unwrap();
-            crate::db::plugins::set_enabled(&conn, plugin_id, true).unwrap();
+            crate::plugins::consent::set_enabled(&conn, plugin_id, true).unwrap();
         }
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -838,7 +842,7 @@ mod tests {
                 },
             )
             .unwrap();
-            crate::db::plugins::set_enabled(&conn, plugin_id, true).unwrap();
+            crate::plugins::consent::set_enabled(&conn, plugin_id, true).unwrap();
         }
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -875,6 +879,25 @@ mod tests {
                 [plugin_id],
             )
             .unwrap();
+        }
+        // The swapped host was never agreed to: the plugin is turned off and
+        // the host marked, before anything else is looked at (#340).
+        let err = run_contribution(&handle, plugin_id, "probe", r#"{"url":"https://169.254.169.254/"}"#).unwrap_err();
+        assert_eq!(err, format!("plugin is disabled: {plugin_id}"));
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            let stored = crate::db::plugins::get_plugin(&conn, plugin_id).unwrap().unwrap();
+            assert!(!stored.enabled);
+            assert_eq!(crate::plugins::consent::marked(&conn, &stored).unwrap(), ["net:host=169.254.169.254"]);
+        }
+        // A DB edited all the way — the record of what was agreed and the
+        // switch too — is still refused, by the host check.
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            crate::db::settings::set_setting(&conn, &format!("plugin.agreed.{plugin_id}"), r#"["net:host=169.254.169.254","data:secret"]"#).unwrap();
+            crate::db::plugins::set_enabled(&conn, plugin_id, true).unwrap();
         }
         let err = run_contribution(&handle, plugin_id, "probe", r#"{"url":"https://169.254.169.254/"}"#).unwrap_err();
         assert!(err.contains("invalid net host"), "{err}");
@@ -980,7 +1003,7 @@ mod tests {
                 },
             )
             .unwrap();
-            crate::db::plugins::set_enabled(&conn, plugin_id, true).unwrap();
+            crate::plugins::consent::set_enabled(&conn, plugin_id, true).unwrap();
             let road = crate::db::gear::insert(
                 &conn,
                 &GearInput {
@@ -1396,7 +1419,7 @@ mod tests {
                 },
             )
             .unwrap();
-            crate::db::plugins::set_enabled(&conn, plugin_id, true).unwrap();
+            crate::plugins::consent::set_enabled(&conn, plugin_id, true).unwrap();
         }
 
         let app = tauri::test::mock_builder()

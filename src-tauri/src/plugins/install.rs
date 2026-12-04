@@ -143,6 +143,8 @@ fn register(
     db::plugins::upsert_plugin(&conn, &record).map_err(|e| e.to_string())?;
     if !new_permissions.is_empty() {
         db::plugins::set_enabled(&conn, &manifest.id, false).map_err(|e| e.to_string())?;
+        // Marked on the card until it is turned on, with any earlier marks.
+        crate::plugins::consent::mark(&conn, &manifest.id, &new_permissions)?;
     }
     // Tokens do not survive a build the user cannot tell from a stranger's
     // (an unsigned reinstall: anyone can sideload under the same id), nor a
