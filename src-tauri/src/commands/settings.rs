@@ -686,7 +686,8 @@ fn resume_file_encryption(
     let mut photos = Ok(0);
     if lock.scopes.photos {
         photos = reconcile_photo_paths(&conn, &state.vault_path).and_then(|_| {
-            crypto::encrypt_all_photos(key, &state.vault_path, &mut |old, new| {
+            let known = known_photos(&conn)?;
+            crypto::encrypt_all_photos(key, &state.vault_path, &|rel| known.contains(rel), &mut |old, new| {
                 db::photos::update_path(&conn, old, new)
                     .map_err(|e| format!("Failed to update photo path: {}", e))
             })
@@ -938,7 +939,8 @@ fn enable_encryption_core(
         }
         if scopes.photos {
             if let Err(e) = reconcile_photo_paths(&conn, &state.vault_path).and_then(|_| {
-                crypto::encrypt_all_photos(&key, &state.vault_path, &mut |old, new| {
+                let known = known_photos(&conn)?;
+                crypto::encrypt_all_photos(&key, &state.vault_path, &|rel| known.contains(rel), &mut |old, new| {
                     db::photos::update_path(&conn, old, new)
                         .map_err(|e| format!("Failed to update photo path: {}", e))
                 })
@@ -1183,8 +1185,17 @@ fn settle_after_failed_decrypt(
         best_effort("raw files", crypto::encrypt_all_raw_files(key, &state.vault_path, &mut no_rows));
     }
     if scopes.photos {
-        best_effort("photos", crypto::encrypt_all_photos(key, &state.vault_path, &mut no_rows));
+        // No database to tell the vault's photos behind a link from anything
+        // else there: those wait for the unlock's resume, which has one.
+        best_effort("photos", crypto::encrypt_all_photos(key, &state.vault_path, &|_| false, &mut no_rows));
     }
+}
+
+/// The vault's photo files, full size and thumbnails, by the paths their
+/// rows give — what the photo sweep may encrypt behind a link (#353).
+fn known_photos(conn: &rusqlite::Connection) -> Result<std::collections::HashSet<String>, String> {
+    let paths = db::photos::all_paths(conn).map_err(|e| format!("Failed to read photo paths: {e}"))?;
+    Ok(paths.into_iter().collect())
 }
 
 /// How many unreadable files the refusal names; the rest are a "+N".
@@ -2857,6 +2868,62 @@ mod tests {
         lock.disabling = Some(scopes);
         assert!(settle_locked_encrypted(&state, &mut lock, scopes));
         assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().disabling, None);
+    }
+
+    /// Turning encryption on and off with photos behind a link out of the
+    /// vault: the photo its row names is encrypted and its row repointed, a
+    /// file of the user's beside it is not touched (#353).
+    #[cfg(unix)]
+    #[test]
+    fn encryption_behind_a_photos_link_takes_only_the_vaults_photos() {
+        use std::os::unix::fs::symlink;
+        let vault = ScratchDir::new("enc_photos_link");
+        let home = ScratchDir::new("enc_photos_link_home");
+        let state = test_state_with(&vault, crate::init_vault(&vault).unwrap());
+        std::fs::create_dir_all(vault.join("photos")).unwrap();
+        std::fs::write(home.join("p.jpg"), b"pixels").unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join("Documents/thesis.doc"), b"mine").unwrap();
+        symlink(&*home, vault.join("photos/act")).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute("INSERT INTO activity (id, start_time, sport_type) VALUES ('act', '2026-01-01T08:00:00Z', 'run')", []).unwrap();
+            conn.execute(
+                "INSERT INTO photo (id, activity_id, path_in_vault, mime_type, size_bytes, hash_sha256)
+                 VALUES ('p', 'act', 'photos/act/p.jpg', 'image/jpeg', 6, 'h')",
+                [],
+            )
+            .unwrap();
+        }
+        let photo_path = |state: &AppState| -> String {
+            state.db.lock().unwrap().query_row("SELECT path_in_vault FROM photo", [], |r| r.get(0)).unwrap()
+        };
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: true };
+
+        enable_encryption_core("pw", scopes, &state).unwrap();
+        assert!(home.join("p.jpg.enc").exists());
+        assert_eq!(photo_path(&state), "photos/act/p.jpg.enc");
+        assert_eq!(std::fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine");
+
+        // Settling locked after a failed Disable has no rows to go by: it
+        // encrypts nothing behind the link, the user's files least of all.
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        crypto::decrypt_file(&key, &home.join("p.jpg.enc")).unwrap();
+        let mut lock = crypto::read_vault_lock(&vault).unwrap().unwrap();
+        settle_after_failed_decrypt(&state, &key, &mut lock, scopes);
+        assert!(home.join("p.jpg").exists(), "left for the unlock's resume");
+        assert_eq!(std::fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine");
+        // The unlock, with rows, puts it back.
+        *state.db.lock().unwrap() = crate::init_vault(&vault).unwrap();
+        *state.db_locked.lock().unwrap() = false;
+        unlock_vault_core("pw", &state).unwrap();
+        assert!(home.join("p.jpg.enc").exists());
+        assert_eq!(std::fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine");
+
+        disable_encryption_core("pw", &state).unwrap();
+        assert_eq!(std::fs::read(home.join("p.jpg")).unwrap(), b"pixels");
+        assert_eq!(photo_path(&state), "photos/act/p.jpg");
+        assert_eq!(std::fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine");
     }
 
     /// A vault with a plugin secret and one raw file, encrypted in `scopes`.

@@ -268,7 +268,7 @@ fn encrypt_or_keep(key: &[u8; 32], path: &Path) -> Result<(), String> {
 pub fn unreadable_files(key: &[u8; 32], vault_path: &Path) -> Vec<String> {
     let mut unreadable = Vec::new();
     for subdir in ["raw", "photos"] {
-        let Walk { files, unseen } = vault_files(vault_path, subdir);
+        let Walk { files, unseen, .. } = vault_files(vault_path, subdir);
         let mut found: Vec<String> = unseen.into_iter().map(|(rel, _)| rel).collect();
         for (abs, rel) in files {
             let damaged = || rel.ends_with(".enc") && decrypt_file_to_memory(key, &abs).is_err();
@@ -295,7 +295,7 @@ pub fn encrypt_all_raw_files(
     vault_path: &Path,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    encrypt_tree(key, vault_path, "raw", on_file)
+    encrypt_tree(key, vault_path, "raw", &|_| true, on_file)
 }
 
 /// Decrypt every `.enc` file under `raw/`; same per-file pairing contract as
@@ -308,13 +308,17 @@ pub fn decrypt_all_raw_files(
     decrypt_tree(key, vault_path, "raw", on_file)
 }
 
-/// [`encrypt_all_raw_files`] for `photos/`.
+/// [`encrypt_all_raw_files`] for `photos/`. Links there are followed, and
+/// what a link leads to may be the user's own files (a link to the home
+/// folder): behind one, only the files `known` names — the vault's photos and
+/// thumbnails, by their rows — are encrypted (#353).
 pub fn encrypt_all_photos(
     key: &[u8; 32],
     vault_path: &Path,
+    known: &dyn Fn(&str) -> bool,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    encrypt_tree(key, vault_path, "photos", on_file)
+    encrypt_tree(key, vault_path, "photos", known, on_file)
 }
 
 /// [`decrypt_all_raw_files`] for `photos/`.
@@ -326,19 +330,25 @@ pub fn decrypt_all_photos(
     decrypt_tree(key, vault_path, "photos", on_file)
 }
 
+/// Encrypt the files under `subdir`; of those reached through a link, only
+/// the ones `known` names.
 fn encrypt_tree(
     key: &[u8; 32],
     vault_path: &Path,
     subdir: &str,
+    known: &dyn Fn(&str) -> bool,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let Walk { files, unseen } = vault_files(vault_path, subdir);
+    let Walk { files, unseen, linked } = vault_files(vault_path, subdir);
     let mut failed = unseen.first().map(|(rel, e)| format!("{rel}: {e}"));
     let mut count = 0;
     for (abs, rel) in files {
         // `.x.icloud` stands for a file that is not downloaded: encrypting it
         // would save the placeholder and delete it.
-        if rel.ends_with(".enc") || rel.ends_with(".icloud") {
+        // Known by either name: a row already says `.enc` when a decrypt
+        // stopped half-way and left the plain copy beside it.
+        let known = || known(&rel) || known(&format!("{rel}.enc"));
+        if rel.ends_with(".enc") || rel.ends_with(".icloud") || (linked.contains(&rel) && !known()) {
             continue;
         }
         if let Err(e) = encrypt_or_keep(key, &abs) {
@@ -357,8 +367,9 @@ fn decrypt_tree(
     subdir: &str,
     on_file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    // The key goes after this: decrypt nothing unless all of it was seen.
-    let Walk { files, unseen } = vault_files(vault_path, subdir);
+    // The key goes after this: decrypt nothing unless all of it was seen —
+    // behind links too, whatever is there (INV-1).
+    let Walk { files, unseen, .. } = vault_files(vault_path, subdir);
     if let Some((rel, e)) = unseen.first() {
         return Err(format!("{rel}: {e}"));
     }
@@ -388,6 +399,10 @@ pub fn holds_ciphertext(vault_path: &Path) -> bool {
 struct Walk {
     /// Every file, as (absolute, vault-relative).
     files: Vec<(PathBuf, String)>,
+    /// The files reached through a link (vault-relative): in a folder a link
+    /// led to, or a link to a file itself. What is there may not be the
+    /// vault's (#353).
+    linked: std::collections::HashSet<String>,
     /// What could not be looked into (vault-relative), and why. There may be
     /// ciphertext behind it, so Disable refuses; encrypting goes on without it.
     unseen: Vec<(String, String)>,
@@ -419,18 +434,22 @@ fn vault_files(vault_path: &Path, subdir: &str) -> Walk {
 /// link to it, or to a folder above it, must not lead a photos sweep to
 /// `vault.lock`, whose salt is the only way into the vault.
 fn walk(vault_path: &Path, subdir: &str) -> Walk {
+    let root = fs::canonicalize(vault_path).unwrap_or_else(|_| vault_path.to_path_buf());
     let mut walker = Walker {
         vault_path,
         follow: subdir != "raw",
         walk: Walk::default(),
-        entered: std::collections::HashSet::from([
-            fs::canonicalize(vault_path).unwrap_or_else(|_| vault_path.to_path_buf())
-        ]),
+        entered: std::collections::HashSet::from([root.clone()]),
         links: std::collections::VecDeque::new(),
+        root,
+        // Where the walked trees really are: photos/ may be a link to
+        // another drive.
+        trees: ["raw", "photos"].iter().filter_map(|t| fs::canonicalize(vault_path.join(t)).ok()).collect(),
     };
-    walker.collect(&vault_path.join(subdir));
+    // The folder itself, a link to another drive or not, is the vault's own.
+    walker.collect(&vault_path.join(subdir), false);
     while let Some(link) = walker.links.pop_front() {
-        walker.collect(&link);
+        walker.collect(&link, true);
     }
     walker.walk
 }
@@ -445,6 +464,10 @@ struct Walker<'a> {
     entered: std::collections::HashSet<PathBuf>,
     /// Links to folders, for after the folders themselves.
     links: std::collections::VecDeque<PathBuf>,
+    /// The vault's folder, as the system resolves it.
+    root: PathBuf,
+    /// raw/ and photos/, as the system resolves them.
+    trees: Vec<PathBuf>,
 }
 
 impl Walker<'_> {
@@ -464,7 +487,30 @@ impl Walker<'_> {
         }
     }
 
-    fn collect(&mut self, dir: &Path) {
+    /// Whether `link` is another name for something the sweeps reach by its
+    /// own path, or must not touch (#353):
+    /// - anything in raw/ or photos/, where they really are: a link to a file
+    ///   there, encrypted by its own path, would be left dangling and stop
+    ///   Disable;
+    /// - a file elsewhere in the vault (`vault.lock`): no photo is there.
+    ///
+    /// A folder elsewhere in the vault is not: it is walked as behind a link,
+    /// so an older version's ciphertext there is still decrypted (INV-1).
+    /// Where a link leads is resolved without following it to the end, so
+    /// one that dangles counts too.
+    fn is_alias(&self, link: &Path) -> bool {
+        let Ok(target) = fs::read_link(link) else { return false };
+        let target = link.parent().map_or(target.clone(), |dir| dir.join(&target));
+        let resolved = match (target.parent().map(fs::canonicalize), target.file_name()) {
+            (Some(Ok(dir)), Some(name)) => dir.join(name),
+            _ => fs::canonicalize(&target).unwrap_or(target),
+        };
+        self.trees.iter().any(|tree| resolved.starts_with(tree))
+            || (resolved.starts_with(&self.root) && !fs::metadata(link).is_ok_and(|m| m.is_dir()))
+    }
+
+    /// Collect `dir`, which a link led to when `linked`.
+    fn collect(&mut self, dir: &Path, linked: bool) {
         let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
         // Once each. A folder that does not resolve is let through: reading
         // it fails below, and says why.
@@ -486,17 +532,23 @@ impl Walker<'_> {
         let mut paths: Vec<PathBuf> = entries.filter_map(|entry| self.entry_path(dir, entry)).collect();
         paths.sort();
         for path in paths {
+            if is_link(&path) && self.is_alias(&path) {
+                continue;
+            }
             let rel = self.rel_of(&path);
             match fs::metadata(&path) {
                 Ok(m) if m.is_dir() => {
                     if !is_link(&path) {
-                        self.collect(&path);
+                        self.collect(&path, linked);
                     } else if self.follow {
                         self.links.push_back(path);
                     }
                 }
                 // A `.enc` that cannot be looked at is listed: it will not open.
                 found if found.as_ref().map_or(rel.ends_with(".enc"), |m| m.is_file()) => {
+                    if linked || is_link(&path) {
+                        self.walk.linked.insert(rel.clone());
+                    }
                     self.walk.files.push((path, rel))
                 }
                 // Deleted since it was listed, or (raw/) a dangling link, which
@@ -797,7 +849,7 @@ mod tests {
         assert!(holds_ciphertext(&tmp));
         fs::remove_file(tmp.join("raw/b.fit.enc")).unwrap();
         // A drive that is not there may hold some.
-        symlink(tmp.join("gone"), tmp.join("photos/drive")).unwrap();
+        symlink(Path::new("/nonexistent-syzify-drive/gone"), tmp.join("photos/drive")).unwrap();
         assert!(holds_ciphertext(&tmp));
         fs::remove_file(tmp.join("photos/drive")).unwrap();
         fs::create_dir(tmp.join("raw/closed")).unwrap();
@@ -950,14 +1002,14 @@ mod tests {
         fs::write(&plain, b"whole").unwrap();
         fs::set_permissions(&enc, fs::Permissions::from_mode(0o000)).unwrap();
 
-        let err = encrypt_all_photos(&key, &tmp, &mut |_, _| Ok(())).unwrap_err();
+        let err = encrypt_all_photos(&key, &tmp, &|_| true, &mut |_, _| Ok(())).unwrap_err();
         fs::set_permissions(&enc, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(err.starts_with("photos/act/p.jpg: "), "{err}");
         assert_eq!(fs::read(&plain).unwrap(), b"whole");
         assert_eq!(decrypt_file_to_memory(&key, &enc).unwrap(), b"whole photo");
 
         // Readable again, the whole one stays and the cut one goes.
-        encrypt_all_photos(&key, &tmp, &mut |_, _| Ok(())).unwrap();
+        encrypt_all_photos(&key, &tmp, &|_| true, &mut |_, _| Ok(())).unwrap();
         assert!(!plain.exists());
         assert_eq!(decrypt_file_to_memory(&key, &enc).unwrap(), b"whole photo");
     }
@@ -977,7 +1029,7 @@ mod tests {
         }
         let mut none = |_: &str, _: &str| Ok(());
         assert_eq!(encrypt_all_raw_files(&key, &tmp, &mut none).unwrap(), 0);
-        assert_eq!(encrypt_all_photos(&key, &tmp, &mut none).unwrap(), 0);
+        assert_eq!(encrypt_all_photos(&key, &tmp, &|_| true, &mut none).unwrap(), 0);
         for dir in ["raw", "photos"] {
             for name in names {
                 assert_eq!(fs::read(tmp.join(dir).join(name)).unwrap(), b"stub", "{dir}/{name}");
@@ -1010,8 +1062,8 @@ mod tests {
         let raw_dir = tmp.join("raw");
         assert!(unreadable_files(&key, &tmp).is_empty(), "no folders yet");
         fs::create_dir_all(&raw_dir).unwrap();
-        symlink(tmp.join("gone"), raw_dir.join("a.fit.enc")).unwrap();
-        symlink(tmp.join("gone"), raw_dir.join("b.fit")).unwrap();
+        symlink(Path::new("/nonexistent-syzify-drive/gone"), raw_dir.join("a.fit.enc")).unwrap();
+        symlink(Path::new("/nonexistent-syzify-drive/gone"), raw_dir.join("b.fit")).unwrap();
         assert_eq!(unreadable_files(&key, &tmp), ["raw/a.fit.enc"]);
         assert_eq!(encrypt_all_raw_files(&key, &tmp, &mut |_, _| Ok(())).unwrap(), 0);
 
@@ -1068,7 +1120,7 @@ mod tests {
             fs::write(drive.join("p.jpg"), b"pixels").unwrap();
             symlink(&drive, vault.join(link)).unwrap();
             let mut none = |_: &str, _: &str| Ok(());
-            assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 1, "{link}");
+            assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 1, "{link}");
             assert!(drive.join("p.jpg.enc").exists(), "{link}");
 
             fs::rename(&drive, &away).unwrap();
@@ -1109,7 +1161,7 @@ mod tests {
         assert_eq!(rels, ["photos/x/t/p.jpg", "photos/y/t/q.jpg"]);
         assert!(unreadable_files(&key, &vault).is_empty());
         let mut none = |_: &str, _: &str| Ok(());
-        assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
+        assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 2);
         assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
         assert_eq!(fs::read(vault.join("photos/y/t/q.jpg")).unwrap(), b"pixels");
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
@@ -1125,6 +1177,8 @@ mod tests {
             walk: Walk::default(),
             entered: std::collections::HashSet::new(),
             links: std::collections::VecDeque::new(),
+            root: vault.to_path_buf(),
+            trees: Vec::new(),
         };
         let entry = Err(std::io::Error::other("bad sector"));
         assert_eq!(walker.entry_path(&vault.join("photos/a"), entry), None);
@@ -1150,8 +1204,142 @@ mod tests {
         let rels: Vec<String> = vault_files(&vault, "photos").files.into_iter().map(|(_, rel)| rel).collect();
         assert_eq!(rels, ["photos/act/p.jpg"]);
         let mut none = |_: &str, _: &str| Ok(());
-        assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 1);
+        assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 1);
         assert_eq!(fs::read(vault.join("vault.lock")).unwrap(), b"{}");
+    }
+
+    /// Behind a link out of the vault, only the vault's own photos are
+    /// encrypted (#353): the user's files there, and a link to a file, are
+    /// left as they are. Decrypting still takes every `.enc`, wherever.
+    #[cfg(unix)]
+    #[test]
+    fn a_photos_link_out_of_the_vault_encrypts_only_the_vaults_photos() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_out");
+        let (vault, home, elsewhere) = (tmp.join("vault"), tmp.join("home"), tmp.join("elsewhere"));
+        for dir in [vault.join("photos/act"), home.clone(), elsewhere.clone()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(vault.join("photos/act/p.jpg"), b"own").unwrap();
+        fs::write(home.join("q.jpg"), b"vault photo on the drive").unwrap();
+        fs::create_dir_all(home.join("Documents")).unwrap();
+        fs::write(home.join("Documents/thesis.doc"), b"mine").unwrap();
+        fs::write(elsewhere.join("f.jpg"), b"linked file").unwrap();
+        symlink(&home, vault.join("photos/home")).unwrap();
+        symlink(elsewhere.join("f.jpg"), vault.join("photos/act/f.jpg")).unwrap();
+
+        let known = |rel: &str| rel == "photos/home/q.jpg";
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &known, &mut none).unwrap(), 2);
+        assert!(vault.join("photos/act/p.jpg.enc").exists(), "its own tree, as before");
+        assert!(home.join("q.jpg.enc").exists(), "a photo its rows name");
+        assert_eq!(fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine", "below the link too");
+        assert!(fs::symlink_metadata(vault.join("photos/act/f.jpg")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(elsewhere.join("f.jpg")).unwrap(), b"linked file");
+        assert!(unreadable_files(&key, &vault).is_empty(), "nothing dangles");
+
+        assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
+        assert_eq!(fs::read(home.join("q.jpg")).unwrap(), b"vault photo on the drive");
+        assert_eq!(fs::read(home.join("Documents/thesis.doc")).unwrap(), b"mine");
+
+        // A decrypt that stopped half-way: the row already says `.enc`, the
+        // plain copy is beside it. Known by that name, the copy goes.
+        encrypt_file(&key, &home.join("q.jpg")).unwrap();
+        fs::write(home.join("q.jpg"), b"vault photo on the drive").unwrap();
+        let known = |rel: &str| rel == "photos/home/q.jpg.enc";
+        encrypt_all_photos(&key, &vault, &known, &mut none).unwrap();
+        assert!(!home.join("q.jpg").exists() && home.join("q.jpg.enc").exists());
+    }
+
+    /// A folder elsewhere in the vault, reached by a link from photos/, is
+    /// walked as behind a link: an older version's ciphertext there is still
+    /// decrypted, nothing else of it is encrypted. A link to a file elsewhere
+    /// in the vault — vault.lock — is not listed at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_elsewhere_in_the_vault() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_elsewhere");
+        let vault = tmp.join("vault");
+        fs::create_dir_all(vault.join("photos")).unwrap();
+        fs::create_dir_all(vault.join("extra/act")).unwrap();
+        fs::write(vault.join("extra/act/p.jpg"), b"pixels").unwrap();
+        encrypt_file(&key, &vault.join("extra/act/p.jpg")).unwrap();
+        fs::write(vault.join("extra/act/notes.txt"), b"mine").unwrap();
+        fs::write(vault.join("vault.lock"), b"{}").unwrap();
+        symlink(vault.join("extra/act"), vault.join("photos/act")).unwrap();
+        symlink(vault.join("vault.lock"), vault.join("photos/lock")).unwrap();
+
+        assert!(unreadable_files(&key, &vault).is_empty());
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 1, "notes.txt, as told");
+        assert_eq!(fs::read(vault.join("vault.lock")).unwrap(), b"{}");
+        assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
+        assert_eq!(fs::read(vault.join("extra/act/p.jpg")).unwrap(), b"pixels", "the old ciphertext");
+        assert!(!holds_ciphertext(&vault));
+    }
+
+    /// photos/ moved whole to a drive: a link there to a photo beside it is
+    /// another name for it too.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_photo_in_photos_moved_to_a_drive_is_left_out() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_drive_alias");
+        let (vault, drive) = (tmp.join("vault"), tmp.join("drive"));
+        fs::create_dir_all(drive.join("act")).unwrap();
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(drive.join("act/p.jpg"), b"pixels").unwrap();
+        symlink("p.jpg", drive.join("act/z.jpg")).unwrap();
+        symlink(&drive, vault.join("photos")).unwrap();
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 1);
+        assert!(unreadable_files(&key, &vault).is_empty());
+    }
+
+    /// A link to a file inside the vault is another name for it: not listed,
+    /// so encrypting the file by its own path leaves nothing dangling and
+    /// Disable goes through — whichever name sorts first, the link dangling
+    /// or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_in_the_vault_is_left_out() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        for (link, target) in [("photos/act/a.jpg", "photos/act/p.jpg"), ("photos/act/z.jpg", "photos/act/p.jpg")] {
+            let tmp = ScratchDir::new("crypto_link_inside");
+            let vault = tmp.join("vault");
+            fs::create_dir_all(vault.join("photos/act")).unwrap();
+            fs::write(vault.join(target), b"pixels").unwrap();
+            symlink("p.jpg", vault.join(link)).unwrap();
+            let mut none = |_: &str, _: &str| Ok(());
+            assert_eq!(encrypt_all_photos(&key, &vault, &|_| true, &mut none).unwrap(), 1, "{link}");
+            assert!(vault.join("photos/act/p.jpg.enc").exists());
+            assert!(unreadable_files(&key, &vault).is_empty(), "{link} dangles, but is not the vault's");
+            assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 1, "{link}");
+            assert_eq!(fs::read(vault.join(link)).unwrap(), b"pixels", "{link} leads to it again");
+        }
+    }
+
+    /// photos/ itself as a link to another drive is the vault's own folder:
+    /// everything in it is encrypted, named in the rows or not.
+    #[cfg(unix)]
+    #[test]
+    fn photos_moved_to_a_drive_whole_is_the_vaults_own() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_root");
+        let (vault, drive) = (tmp.join("vault"), tmp.join("drive"));
+        fs::create_dir_all(drive.join("act")).unwrap();
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(drive.join("act/p.jpg"), b"pixels").unwrap();
+        symlink(&drive, vault.join("photos")).unwrap();
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &|_| false, &mut none).unwrap(), 1);
+        assert!(drive.join("act/p.jpg.enc").exists());
     }
 
     /// A folder outside the vault reached by several links is named by the
@@ -1181,9 +1369,16 @@ mod tests {
         let tmp = ScratchDir::new("crypto_link_self");
         let vault = tmp.join("vault");
         fs::create_dir_all(vault.join("photos")).unwrap();
-        // A link to itself: it resolves to nothing, a folder or a file.
+        // A link to itself leads into the vault, to nothing: no ciphertext
+        // can be there, so it does not stop Disable (#353).
         symlink(vault.join("photos/self"), vault.join("photos/self")).unwrap();
-        assert_eq!(unreadable_files(&[7u8; 32], &vault), ["photos/self"]);
+        assert!(unreadable_files(&[7u8; 32], &vault).is_empty());
+        // One that leads out to itself is told of by its own name, not by a
+        // path of repeated folders.
+        let away = tmp.join("away");
+        symlink(&away, &away).unwrap();
+        symlink(&away, vault.join("photos/out")).unwrap();
+        assert_eq!(unreadable_files(&[7u8; 32], &vault), ["photos/out"]);
     }
 
     /// A closed folder or file does not keep the rest in plaintext: it is
