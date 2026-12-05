@@ -714,6 +714,9 @@ export const it: Messages = {
   "settings.vault.decrypting": "Decifratura…",
   "settings.vault.disableEncryption": "Disattiva la crittografia",
   "settings.vault.decryptFailed": "Impossibile disattivare la crittografia: {error}",
+  "settings.vault.copyUnreadable": { one: "Copia l'elenco ({count} percorso)", other: "Copia l'elenco ({count} percorsi)" },
+  "settings.vault.unreadableCopied": "Elenco copiato",
+  "settings.vault.copyUnreadableFailed": "Impossibile copiare l'elenco",
   "settings.vault.backupRestore": "Backup e ripristino",
   "settings.vault.backupRestoreHint": "Fai il backup dell'intero archivio o ripristinalo",
   "settings.vault.backup": "Crea backup",
@@ -953,7 +956,7 @@ export const it: Messages = {
   "error.encryption.pluginSecrets":
     "Impossibile decifrare il segreto «{name}» del plugin {plugin}. Esci dall'account di quel plugin o disinstallalo, poi riprova",
   "error.encryption.unreadableFiles":
-    "Non è cambiato nulla. Non è stato possibile aprire questi file dell'archivio: {files}. Verifica che siano scaricati e leggibili, o sostituisci solo questi file con copie integre, poi riprova. Puoi anche spostarli fuori dall'archivio. Conserva insieme a loro una copia di vault.lock e ricorda la password: servono entrambe per decifrarli. Non rimettere quel vault.lock in questo archivio dopo aver disattivato la crittografia",
+    "Non è cambiato nulla. Non è stato possibile aprire questi file o cartelle dell'archivio: {files}. Verifica che siano scaricati e leggibili e che il disco su cui si trovano sia collegato, o sostituisci solo questi con copie integre, poi riprova. Puoi anche spostarli fuori dall'archivio. Conserva insieme a loro una copia di vault.lock e ricorda la password: servono entrambe per decifrarli. Non rimettere quel vault.lock in questo archivio dopo aver disattivato la crittografia",
   "error.export.createDirFailed": "Impossibile creare la cartella: {detail}",
   "error.export.writeGpxFailed": "Impossibile scrivere il file GPX: {detail}",
   "error.gear.brandTooLong": { one: "La marca supera {count} carattere", other: "La marca supera i {count} caratteri" },

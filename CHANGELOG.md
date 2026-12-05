@@ -14,6 +14,10 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   Each folder is now walked once. A link from the photos folder to the vault
   itself, or to a folder above it, no longer leads encryption to the vault's
   own lock file, without which the vault could not be opened again.
+- When turning encryption off is refused because something in the vault
+  does not open, the message now speaks of folders as well as files, and
+  says to connect the drive they are on (#331). It names ten of them; a
+  "Copy the list" button under it copies every one, a path a line.
 
 ### Security
 - A crash while turning encryption off no longer leaves files unencrypted in

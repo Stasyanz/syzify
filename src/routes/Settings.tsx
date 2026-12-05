@@ -52,7 +52,8 @@ import {
   type SettingsTab,
 } from "../lib/settingsTabs";
 import { CONTACT_EMAIL, GITHUB_ISSUES_URL } from "../lib/contact";
-import { errorCode, errorText } from "../lib/errors";
+import { errorCode, errorList, errorText } from "../lib/errors";
+import { copyText } from "../lib/clipboard";
 import { unencryptedParts } from "../lib/encryptionScopes";
 
 const THEME_MODES = [
@@ -204,6 +205,9 @@ export function SettingsPage() {
   const [decError, setDecError] = useState<string | null>(null);
   // Unfinished indoor rides hold up the change: offer the way to them.
   const [ridesLeft, setRidesLeft] = useState(false);
+  // Every file and folder Disable could not open; the text names ten (#331).
+  // Offered only beside the refusal, and each failure writes it anew.
+  const [unreadable, setUnreadable] = useState<string[] | null>(null);
   // What a vault encrypted before #209 left out; changing scopes in place is
   // a separate op, so the row can only say how to cover the rest.
   const leftReadable = encryptionStatus?.enabled ? unencryptedParts(encryptionStatus.scopes, t) : [];
@@ -385,6 +389,13 @@ export function SettingsPage() {
     }
   }
 
+  /** The whole list of what Disable could not open, one path a line —
+   * through `copyText`, which falls back where a webview has no Clipboard API. */
+  async function copyUnreadable(paths: string[]) {
+    if (await copyText(paths.join("\n"))) addToast("success", t("settings.vault.unreadableCopied"));
+    else addToast("error", t("settings.vault.copyUnreadableFailed"));
+  }
+
   async function handleDisableEncryption() {
     setDecError(null);
     const ops = useBusyStore.getState();
@@ -395,6 +406,7 @@ export function SettingsPage() {
       setDecPassword("");
     } catch (e) {
       setRidesLeft(errorCode(e) === "training.pendingRides");
+      setUnreadable(errorCode(e) === "encryption.unreadableFiles" ? errorList(e, "all") : null);
       // A wrong password says so alone; anything else is not about the password (#211).
       setDecError(
         errorCode(e) === "vault.wrongPassword"
@@ -693,6 +705,15 @@ export function SettingsPage() {
                 />
                 {decError && <p className="text-xs text-red-500">{decError}</p>}
                 {decError && ridesLeft && <PendingRidesLink />}
+                {decError && unreadable && unreadable.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void copyUnreadable(unreadable)}
+                    className="text-xs text-accent hover:underline"
+                  >
+                    {t("settings.vault.copyUnreadable", { count: unreadable.length })}
+                  </button>
+                )}
                 <div className="flex gap-2">
                   <button
                     onClick={handleDisableEncryption}

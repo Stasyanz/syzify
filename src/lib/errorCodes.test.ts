@@ -204,11 +204,16 @@ describe("backend error codes", () => {
   });
 
   it("send the params their English fills, by name", () => {
+    // Params a screen uses beyond the text, by code: no message fills them.
+    const forTheScreen: Record<string, string[]> = {
+      // The whole list of what Disable could not open, to copy (#331).
+      "encryption.unreadableFiles": ["all"],
+    };
     const wrong = SITES.filter((s) => !s.inTest && english(s.code) !== undefined)
       .filter((s) => {
         const message = ENGLISH[`error.${s.code}`];
         const forms = typeof message === "string" ? [message] : Object.values(message);
-        const wanted = [...new Set(forms.flatMap(placeholders))].sort();
+        const wanted = [...new Set([...forms.flatMap(placeholders), ...(forTheScreen[s.code] ?? [])])].sort();
         return wanted.join() !== [...s.params].sort().join();
       })
       .map((s) => `${s.where} ${s.code}: ${s.params.join(",")}`);

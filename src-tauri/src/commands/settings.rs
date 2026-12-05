@@ -1155,7 +1155,9 @@ fn settle_after_failed_decrypt(
 /// How many unreadable files the refusal names; the rest are a "+N".
 const UNREADABLE_NAMED: usize = 10;
 
-/// Why Disable refused to start: the files that do not open, by name.
+/// Why Disable refused to start: the files and folders that do not open, by
+/// name — the first ones in the text, every one in `all` (#331), for the
+/// screen to hand over whole.
 fn unreadable_refusal(unreadable: &[String]) -> CommandError {
     let mut files = unreadable[..unreadable.len().min(UNREADABLE_NAMED)].join(", ");
     if unreadable.len() > UNREADABLE_NAMED {
@@ -1164,10 +1166,11 @@ fn unreadable_refusal(unreadable: &[String]) -> CommandError {
     CommandError::coded(
         "encryption.unreadableFiles",
         format!(
-            "Nothing was changed. These files in the vault could not be opened: {files}. Make sure they are downloaded and readable, or put good copies of just these files in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off"
+            "Nothing was changed. These files or folders in the vault could not be opened: {files}. Make sure they are downloaded and readable, and that the drive they are on is connected, or put good copies of just these in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off"
         ),
     )
     .param("files", files)
+    .param("all", unreadable.to_vec())
 }
 
 #[tauri::command]
@@ -2870,7 +2873,8 @@ mod tests {
         assert!(!vault.join("raw/sub/n.fit.enc").exists());
     }
 
-    /// The refusal names ten files at most and counts the rest.
+    /// The refusal names ten files at most and counts the rest; every one
+    /// is in `all`, for the screen to hand over whole (#331).
     #[test]
     fn the_unreadable_refusal_names_ten_files() {
         let files: Vec<String> = (1..=12).map(|i| format!("f{i}")).collect();
@@ -2878,6 +2882,9 @@ mod tests {
         assert_eq!(named(2), "f1, f2");
         assert_eq!(named(10), "f1, f2, f3, f4, f5, f6, f7, f8, f9, f10");
         assert_eq!(named(12), "f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, … (+2)");
+        assert_eq!(unreadable_refusal(&files).params["all"], serde_json::json!(files));
+        let text = unreadable_refusal(&files).to_string();
+        assert!(text.contains("files or folders") && text.contains("drive they are on is connected"), "{text}");
     }
 
     /// What a crash left half-written goes at the next unlock.

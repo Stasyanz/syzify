@@ -791,6 +791,10 @@ export const en = {
   "settings.vault.decrypting": "Decrypting…",
   "settings.vault.disableEncryption": "Disable Encryption",
   "settings.vault.decryptFailed": "Disabling encryption failed: {error}",
+  // Under the refusal that names the files and folders that do not open (#331).
+  "settings.vault.copyUnreadable": { one: "Copy the list ({count} path)", other: "Copy the list ({count} paths)" },
+  "settings.vault.unreadableCopied": "List copied",
+  "settings.vault.copyUnreadableFailed": "Could not copy the list",
   // Settings → Vault: backup and restore.
   "settings.vault.backupRestore": "Backup & Restore",
   "settings.vault.backupRestoreHint": "Back up or restore your entire vault",
@@ -1210,9 +1214,11 @@ export const en = {
   // {name} is the secret's name, {plugin} the plugin's id ("com.example.sync").
   "error.encryption.pluginSecrets":
     "Plugin secrets could not be decrypted — secret \"{name}\" of plugin {plugin}. Sign out of that plugin or uninstall it, then try again",
-  // {files} are paths inside the vault, joined by ", "; past ten, "… (+3)".
+  // {files} are paths inside the vault — files, folders, or links that lead
+  // nowhere (a drive that is not connected) — joined by ", "; past ten,
+  // "… (+3)". The screen offers the whole list to copy.
   "error.encryption.unreadableFiles":
-    "Nothing was changed. These files in the vault could not be opened: {files}. Make sure they are downloaded and readable, or put good copies of just these files in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off",
+    "Nothing was changed. These files or folders in the vault could not be opened: {files}. Make sure they are downloaded and readable, and that the drive they are on is connected, or put good copies of just these in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off",
   "error.export.createDirFailed": "Failed to create directory: {detail}",
   "error.export.writeGpxFailed": "Failed to write GPX file: {detail}",
   // {count} is the limit in characters: 60, or 2000 for the notes.

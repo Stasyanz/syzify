@@ -1,7 +1,20 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { errorCode, errorText } from "./errors";
+import { errorCode, errorList, errorText } from "./errors";
 import { useLanguageStore } from "./i18n";
 import { commandError } from "../test/commandError";
+
+describe("errorList", () => {
+  it("reads a list a coded refusal carries, and nothing else", () => {
+    const refusal = commandError("encryption.unreadableFiles", "x", { files: "a", all: ["a", "b"] });
+    expect(errorList(refusal, "all")).toEqual(["a", "b"]);
+    expect(errorList(refusal, "files")).toBeNull();
+    expect(errorList(refusal, "none")).toBeNull();
+    expect(errorList({ code: "x", params: null }, "all")).toBeNull();
+    expect(errorList({ code: "x" }, "all")).toBeNull();
+    expect(errorList("plain", "all")).toBeNull();
+    expect(errorList(null, "all")).toBeNull();
+  });
+});
 
 describe("errorText", () => {
   afterEach(() => useLanguageStore.getState().setPref("system"));

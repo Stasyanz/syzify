@@ -28,6 +28,16 @@ export function errorText(e: unknown): string {
   return String(e);
 }
 
+/** A list a coded refusal carries in `params[name]`, for a screen that does
+ * more with it than say it; null when there is none. */
+export function errorList(e: unknown, name: string): string[] | null {
+  if (typeof e !== "object" || e === null || !("params" in e)) return null;
+  const params = e.params;
+  if (typeof params !== "object" || params === null) return null;
+  const value = (params as Record<string, unknown>)[name];
+  return Array.isArray(value) ? value.map(String) : null;
+}
+
 /** The code a command refused with, for a screen that words one refusal
  * its own way; null for anything else. Compare codes, never texts. */
 export function errorCode(e: unknown): string | null {

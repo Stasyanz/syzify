@@ -41,6 +41,7 @@ vi.mock("../stores/toastStore", () => {
   return { useToastStore };
 });
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "9.9.9") }));
+vi.mock("../lib/clipboard", () => ({ copyText: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -67,6 +68,7 @@ import { useFeedbackStore } from "../stores/feedbackStore";
 import { useBusyStore } from "../stores/busyStore";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
+import { copyText } from "../lib/clipboard";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 /** Every row label on the open tab, in order — a row that drifts to another
@@ -919,8 +921,26 @@ describe("SettingsPage tabs", () => {
       commandError("encryption.unreadableFiles", "fallback", { files: "raw/b.fit.enc" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
-    expect(await screen.findByText(/^Disabling encryption failed: .*could not be opened: raw\/b\.fit\.enc\./)).toBeTruthy();
+    expect(
+      await screen.findByText(/^Disabling encryption failed: .*files or folders in the vault could not be opened: raw\/b\.fit\.enc\./),
+    ).toBeTruthy();
     expect(screen.queryByText(/Wrong password/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy the list/ })).toBeNull();
+    // Past ten, the whole list is there to copy, a path a line (#331).
+    const all = Array.from({ length: 12 }, (_, i) => `photos/f${i + 1}`);
+    vi.mocked(api.disableEncryption).mockRejectedValue(
+      commandError("encryption.unreadableFiles", "fallback", { files: "photos/f1, … (+11)", all }),
+    );
+    vi.mocked(copyText).mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy the list (12 paths)" }));
+    expect(copyText).toHaveBeenCalledWith(all.join("\n"));
+    await waitFor(() => expect(useToastStore.getState().addToast).toHaveBeenCalledWith("success", "List copied"));
+    // Neither the Clipboard API nor the fallback could: said, not swallowed.
+    vi.mocked(copyText).mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "Copy the list (12 paths)" }));
+    await waitFor(() => expect(useToastStore.getState().addToast).toHaveBeenCalledWith("error", "Could not copy the list"));
+    vi.mocked(useToastStore.getState().addToast).mockClear();
     // Unfinished indoor rides hold it up: the way to them is offered (#273).
     vi.mocked(api.disableEncryption).mockRejectedValue(
       commandError("training.pendingRides", "Finish or discard the unfinished indoor rides first"),
@@ -929,6 +949,30 @@ describe("SettingsPage tabs", () => {
     expect(await screen.findByText("Open the unfinished rides")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByPlaceholderText("Current password")).toBeNull();
+  });
+
+  it("closes the disable dialog when encryption is off, with nothing left to copy", async () => {
+    vi.mocked(api.getEncryptionStatus).mockResolvedValue({
+      enabled: true,
+      locked: false,
+      scopes: { activities: true, database: false, photos: false },
+    });
+    vi.mocked(api.disableEncryption).mockRejectedValueOnce(
+      commandError("encryption.unreadableFiles", "fallback", { files: "photos/a", all: ["photos/a"] }),
+    );
+    renderAt("/settings?tab=vault");
+    await waitFor(() => expect(screen.getByLabelText("Disable encryption")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Disable encryption"));
+    fireEvent.change(screen.getByPlaceholderText("Current password"), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
+    expect(await screen.findByRole("button", { name: "Copy the list (1 path)" })).toBeTruthy();
+
+    vi.mocked(api.disableEncryption).mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Disable Encryption" }));
+    await waitFor(() => expect(screen.queryByPlaceholderText("Current password")).toBeNull());
+    // Opened again, the old list is not offered.
+    fireEvent.click(screen.getByLabelText("Disable encryption"));
+    expect(screen.queryByRole("button", { name: /Copy the list/ })).toBeNull();
   });
 
   it("counts the backup's megabytes in the interface language (#232)", async () => {

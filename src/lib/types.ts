@@ -4,7 +4,9 @@ import { t, type Translator } from "./i18n";
  * DTO's field: said through `errorText`, never read by its fields. */
 export interface CommandError {
   code: string | null;
-  params: Record<string, string | number>;
+  /** What the translation fills in; a list for a screen that offers it
+   * whole (`encryption.unreadableFiles`'s `all`). */
+  params: Record<string, string | number | string[]>;
   message: string;
 }
 

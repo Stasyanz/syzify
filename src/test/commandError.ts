@@ -9,7 +9,7 @@ import type { CommandError } from "../lib/types";
 export function commandError(
   code: string | null,
   message: string,
-  params: Record<string, string | number> = {},
+  params: Record<string, string | number | string[]> = {},
 ): CommandError {
   return { code, params, message };
 }
