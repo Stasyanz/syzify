@@ -6,6 +6,7 @@ import { errorText } from "../lib/errors";
 import { isVaultTooNew } from "../lib/vaultError";
 import { UpdateCheck } from "./settings/UpdateCheck";
 import { useT } from "../lib/i18n";
+import { useToastStore } from "../stores/toastStore";
 
 interface Props {
   onUnlocked: () => void;
@@ -28,6 +29,18 @@ export function UnlockModal({ onUnlocked }: Props) {
     try {
       await api.unlockVault(password);
       onUnlocked();
+      // Unlocked and no longer encrypted: turning encryption off had been
+      // cut short with only the lock left, and this unlock finished it
+      // (#351). Asked after the app is let in, so a slow answer holds
+      // nothing up; the toast is app-wide.
+      void api
+        .getEncryptionStatus()
+        .then((status) => {
+          if (!status.enabled) useToastStore.getState().addToast("info", t("unlock.disableFinished"), 15_000);
+        })
+        .catch(() => {
+          // A courtesy: the unlock has succeeded either way.
+        });
     } catch (e) {
       setError(e);
     } finally {

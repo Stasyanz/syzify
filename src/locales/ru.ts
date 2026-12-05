@@ -229,6 +229,8 @@ export const ru: Messages = {
   "unlock.prompt": "Хранилище зашифровано. Введите пароль, чтобы открыть его.",
   "unlock.password": "Пароль",
   "unlock.unlocking": "Открытие…",
+  "unlock.disableFinished":
+    "Выключение шифрования было прервано. Теперь оно завершено: хранилище больше не зашифровано.",
   "unlock.unlock": "Открыть",
   "onboarding.label": "Начало работы",
   "onboarding.title": "Импортируйте первую тренировку",

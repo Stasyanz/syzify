@@ -27,6 +27,10 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   imports were written in plaintext too. Now the next unlock encrypts them
   again, and a second attempt to turn encryption off that fails does the same.
   A database the crash had already decrypted stays decrypted.
+- A crash while turning encryption off that came after everything had been
+  decrypted, with only the last step left, is finished at the next unlock,
+  and a notice says so (#351). Before, the files were encrypted again while
+  the database stayed decrypted, a mix nobody asked for.
 
 ## [0.15.1] - 2026-12-04
 

@@ -530,7 +530,10 @@ fn unlock_vault_blocking(password: &str, app: &AppHandle) -> Result<(), CommandE
 }
 
 /// The AppHandle-free part of unlock, testable against a bare [`AppState`].
-fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandError> {
+/// True when it finished a Disable that had only the lock left to remove
+/// (#351): the vault is not encrypted any more. The frontend reads that from
+/// the status after the unlock.
+fn unlock_vault_core(password: &str, state: &AppState) -> Result<bool, CommandError> {
     // A failed Disable is locked before it has encrypted its files again:
     // unlocking then would run a second sweep over the same files.
     let _flight = state.vault_flight.try_begin().ok_or_else(|| vault_busy_in(&state.vault_flight))?;
@@ -541,13 +544,28 @@ fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandErro
 
     let key = derive_and_verify(password, &lock)?;
 
-    // A Disable that did not finish (a crash): the file scopes it turned off
-    // come back, before anything reads them, and the resume below encrypts
-    // again what it decrypted (#329). Not the database scope: Disable wrote
-    // it off, and the block below turns it on again if the file is still
-    // encrypted — "on" over a database already decrypted would never open.
+    // A Disable that did not finish (a crash).
     if let Some(before) = lock.disabling.take() {
-        lock.scopes = crypto::EncryptionScopes { database: false, ..before };
+        // The database scope goes by the file, not by what it was: "on" over
+        // a database already decrypted would never open.
+        let database = db::dbcrypt::is_encrypted(&state.vault_path.join("vault.db"))?;
+        // Plain, and no ciphertext left in the files: all it had left was to
+        // remove the lock. The user asked for it and gave the password, so
+        // it is done now (#351).
+        if !database && disable_has_only_the_lock_left(state, &key)? {
+            // A plain vault is not unlocked again: what a crash left
+            // half-written goes now.
+            {
+                let _conn = state.db.lock().map_err(|e| e.to_string())?;
+                crypto::remove_parts(&state.vault_path);
+            }
+            crypto::remove_vault_lock(&state.vault_path)?;
+            return Ok(true);
+        }
+        // Otherwise the file scopes it turned off come back, before anything
+        // reads them, and the resume below encrypts again what it decrypted
+        // (#329).
+        lock.scopes = crypto::EncryptionScopes { database, ..before };
         crypto::write_vault_lock(&state.vault_path, &lock)?;
     }
 
@@ -614,7 +632,24 @@ fn unlock_vault_core(password: &str, state: &AppState) -> Result<(), CommandErro
         eprintln!("unlock: plugin secrets resume incomplete (will retry): {e}");
     }
 
-    Ok(())
+    Ok(false)
+}
+
+/// Whether a Disable under way, over a plain database, had done all but
+/// remove the lock — nothing left under the key, so the salt guards nothing
+/// any more (INV-1). What Disable itself makes sure of, made sure of again:
+/// the database is open, the files hold no ciphertext, no ride's journal is
+/// left, and the plugin secrets open. Those are decrypted here, last, as
+/// Disable does: one that does not open keeps the lock.
+fn disable_has_only_the_lock_left(state: &AppState, key: &[u8; 32]) -> Result<bool, String> {
+    if *state.db_locked.lock().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    if crypto::holds_ciphertext(&state.vault_path) || !crate::trainer::journal::pending(&state.vault_path).is_empty() {
+        return Ok(false);
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(crate::plugins::secrets::decrypt_all(&conn, key).is_ok())
 }
 
 /// Seal every plaintext plugin secret under the vault key (idempotent:
@@ -2559,7 +2594,7 @@ mod tests {
         *state.encryption_key.lock().unwrap() = None;
         std::fs::write(vault.join("raw/late.fit"), b"late").unwrap();
 
-        unlock_vault_core("pw", &state).unwrap();
+        assert_eq!(unlock_vault_core("pw", &state).unwrap(), false);
 
         let lock = crypto::read_vault_lock(&vault).unwrap().unwrap();
         assert_eq!(lock.scopes, scopes);
@@ -2581,13 +2616,172 @@ mod tests {
         crash_mid_disable(&vault, crypto::EncryptionScopes { database: true, ..scopes });
         *state.encryption_key.lock().unwrap() = None;
 
-        unlock_vault_core("pw", &state).unwrap();
+        // The files are still ciphertext: not finished, encrypted again.
+        assert_eq!(unlock_vault_core("pw", &state).unwrap(), false);
 
         let lock = crypto::read_vault_lock(&vault).unwrap().unwrap();
         assert_eq!(lock.scopes, scopes);
         assert_eq!(lock.disabling, None);
         assert!(crate::plaintext_db_readable(&vault));
         assert!(db_usable(&state));
+    }
+
+    /// The case #351 is about: a Disable crashed with everything decrypted
+    /// and only the lock left. The unlock finishes it, and says so.
+    #[test]
+    fn unlock_finishes_a_disable_that_had_only_the_lock_left() {
+        let vault = ScratchDir::new("disable_finish");
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: true };
+        let state = vault_with_two_raw_files(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        decrypt_database_in_place(&state, &key).unwrap();
+        // The reboot: a plain database opens at boot; no key.
+        *state.encryption_key.lock().unwrap() = None;
+
+        // A wrong password finishes nothing.
+        assert_eq!(unlock_vault_core("nope", &state).unwrap_err().code, Some("vault.wrongPassword"));
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_some());
+
+        assert_eq!(unlock_vault_core("pw", &state).unwrap(), true);
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+        assert!(state.encryption_key.lock().unwrap().is_none());
+        assert!(crate::plaintext_db_readable(&vault));
+        assert_eq!(raw_paths(&state), ["raw/a.fit", "raw/b.fit"]);
+        assert!(state.encryption_key_for(|s| s.activities).unwrap().is_none(), "imports are plain");
+    }
+
+    /// Unlocked a second time in the session, over a database still
+    /// encrypted: the Disable got nowhere near the end, so it is not finished.
+    #[test]
+    fn unlock_does_not_finish_a_disable_over_an_encrypted_database() {
+        let vault = ScratchDir::new("disable_finish_db_encrypted");
+        let scopes = crypto::EncryptionScopes { activities: true, database: true, photos: false };
+        let state = vault_with_two_raw_files(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        assert!(!*state.db_locked.lock().unwrap(), "open, and encrypted");
+
+        assert_eq!(unlock_vault_core("pw", &state).unwrap(), false);
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().scopes, scopes);
+        assert_eq!(raw_paths(&state), ["raw/a.fit.enc", "raw/b.fit.enc"]);
+    }
+
+    /// A ride's journal or a plugin secret sealed under the key keeps the
+    /// lock: removing it would lose them (INV-1). A secret that opens is
+    /// decrypted, as Disable would, and the Disable is finished.
+    #[test]
+    fn unlock_finishes_a_disable_only_with_nothing_left_under_the_key() {
+        let vault = ScratchDir::new("disable_finish_secrets");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        let state = vault_with_two_raw_files(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::plugins::upsert_plugin(&conn, &test_plugin("com.test.sync")).unwrap();
+            crate::plugins::secrets::set(&conn, Some(&key), "com.test.sync", "token", "t").unwrap();
+        }
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        *state.encryption_key.lock().unwrap() = None;
+
+        // A ride left unfinished: not finished, the encryption comes back.
+        std::fs::create_dir_all(vault.join("rides")).unwrap();
+        std::fs::write(vault.join("rides/1700000000.journal"), b"sealed").unwrap();
+        assert!(!unlock_vault_core("pw", &state).unwrap());
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_some());
+        std::fs::remove_file(vault.join("rides/1700000000.journal")).unwrap();
+
+        // Crashed again, with a secret that does not open under this key.
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+            crate::plugins::secrets::set(&conn, Some(&[9u8; 32]), "com.test.sync", "stranger", "x").unwrap();
+        }
+        *state.encryption_key.lock().unwrap() = None;
+        assert!(!unlock_vault_core("pw", &state).unwrap());
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_some());
+
+        // Without it, finished: the secret that opens is plain.
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute("DELETE FROM plugin_secret WHERE key = 'stranger'", []).unwrap();
+        }
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        *state.encryption_key.lock().unwrap() = None;
+        std::fs::write(vault.join("raw/half.fit.syzify-part"), b"half").unwrap();
+        assert!(unlock_vault_core("pw", &state).unwrap());
+        assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
+        assert_eq!(plain_secrets(&state), 1);
+        assert!(!vault.join("raw/half.fit.syzify-part").exists(), "a half-written file goes");
+    }
+
+    /// A plain database the boot could not read for a moment is held locked:
+    /// finishing then would leave the placeholder in its place. The unlock
+    /// opens it and puts the encryption back instead.
+    #[test]
+    fn unlock_does_not_finish_a_disable_over_a_database_held_locked() {
+        let vault = ScratchDir::new("disable_finish_db_held");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: false };
+        let state = vault_with_two_raw_files(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        *state.db.lock().unwrap() = rusqlite::Connection::open_in_memory().unwrap();
+        *state.db_locked.lock().unwrap() = true;
+        *state.encryption_key.lock().unwrap() = None;
+
+        assert!(!unlock_vault_core("pw", &state).unwrap());
+        assert!(db_usable(&state));
+        assert_eq!(crypto::read_vault_lock(&vault).unwrap().unwrap().scopes, scopes);
+        assert_eq!(raw_paths(&state), ["raw/a.fit.enc", "raw/b.fit.enc"]);
+    }
+
+    /// Something in the files that cannot be looked into may be ciphertext:
+    /// the Disable is not finished, the encryption comes back.
+    #[cfg(unix)]
+    #[test]
+    fn unlock_does_not_finish_a_disable_past_what_it_cannot_see() {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = ScratchDir::new("disable_finish_unseen");
+        let scopes = crypto::EncryptionScopes { activities: true, database: false, photos: true };
+        let state = vault_with_two_raw_files(&vault, scopes);
+        let key = state.encryption_key.lock().unwrap().unwrap();
+        crash_mid_disable(&vault, scopes);
+        {
+            let conn = state.db.lock().unwrap();
+            decrypt_all_vault_files(&conn, &vault, &key).unwrap();
+        }
+        *state.encryption_key.lock().unwrap() = None;
+        std::fs::create_dir_all(vault.join("photos/closed")).unwrap();
+        let closed = |mode| std::fs::set_permissions(vault.join("photos/closed"), std::fs::Permissions::from_mode(mode)).unwrap();
+        closed(0o000);
+
+        let unlocked = unlock_vault_core("pw", &state);
+        closed(0o755);
+        assert_eq!(unlocked.unwrap(), false);
+        let lock = crypto::read_vault_lock(&vault).unwrap().unwrap();
+        assert_eq!((lock.scopes, lock.disabling), (scopes, None));
+        assert_eq!(raw_paths(&state), ["raw/a.fit.enc", "raw/b.fit.enc"]);
     }
 
     /// A second Disable after such a crash that fails too goes back to the

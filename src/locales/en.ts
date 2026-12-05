@@ -255,6 +255,8 @@ export const en = {
   "unlock.prompt": "Your vault is encrypted. Enter your password to unlock.",
   "unlock.password": "Password",
   "unlock.unlocking": "Unlocking…",
+  "unlock.disableFinished":
+    "Turning encryption off had been interrupted. It is finished now: the vault is no longer encrypted.",
   "unlock.unlock": "Unlock",
   "onboarding.label": "Getting started",
   "onboarding.title": "Import your first workout",

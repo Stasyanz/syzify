@@ -5,8 +5,14 @@ import { api } from "../lib/tauri";
 import { UnlockModal } from "./UnlockModal";
 import { useLanguageStore } from "../lib/i18n";
 import { commandError } from "../test/commandError";
+import { useToastStore } from "../stores/toastStore";
 
-vi.mock("../lib/tauri", () => ({ api: { unlockVault: vi.fn() } }));
+vi.mock("../lib/tauri", () => ({
+  api: {
+    unlockVault: vi.fn(),
+    getEncryptionStatus: vi.fn(async () => ({ enabled: true, locked: false, scopes: { activities: true, database: true, photos: true } })),
+  },
+}));
 // The updater has its own tests and its own IPC; here only whether it shows.
 vi.mock("./settings/UpdateCheck", () => ({ UpdateCheck: () => <div>UPDATE CHECK</div> }));
 
@@ -33,6 +39,38 @@ describe("UnlockModal", () => {
       expect(onUnlocked).not.toHaveBeenCalled();
     });
   }
+
+  it("says when the unlock finished an interrupted Disable, and only then (#351)", async () => {
+    useToastStore.setState({ toasts: [] });
+    const status = (enabled: boolean) => ({ enabled, locked: false, scopes: { activities: enabled, database: enabled, photos: enabled } });
+    // Still encrypted, then a status that fails, then no longer encrypted.
+    const answers = [
+      () => Promise.resolve(status(true)),
+      () => Promise.reject(new Error("gone")),
+      () => Promise.resolve(status(false)),
+    ];
+    for (const answer of answers) {
+      vi.mocked(api.unlockVault).mockResolvedValueOnce(undefined);
+      vi.mocked(api.getEncryptionStatus).mockImplementationOnce(answer);
+      const onUnlocked = vi.fn();
+      render(<UnlockModal onUnlocked={onUnlocked} />);
+      const input = screen.getByPlaceholderText("Password");
+      fireEvent.change(input, { target: { value: "pw" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(api.getEncryptionStatus).toHaveBeenCalled());
+      await act(async () => {});
+      vi.mocked(api.getEncryptionStatus).mockClear();
+      cleanup();
+    }
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatchObject({
+      type: "info",
+      duration: 15_000,
+      message: "Turning encryption off had been interrupted. It is finished now: the vault is no longer encrypted.",
+    });
+  });
 
   it("sends one unlock however often Enter is pressed while it runs", async () => {
     vi.mocked(api.unlockVault).mockClear();

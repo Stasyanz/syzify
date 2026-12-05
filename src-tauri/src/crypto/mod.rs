@@ -373,6 +373,16 @@ fn decrypt_tree(
     Ok(count)
 }
 
+/// Whether the vault's file scopes may still hold ciphertext: a `.enc` in
+/// `raw/` or `photos/`, or anything there that could not be looked into.
+/// While they may, the lock and its salt must stay (INV-1).
+pub fn holds_ciphertext(vault_path: &Path) -> bool {
+    ["raw", "photos"].iter().any(|subdir| {
+        let walk = vault_files(vault_path, subdir);
+        !walk.unseen.is_empty() || walk.files.iter().any(|(_, rel)| rel.ends_with(".enc"))
+    })
+}
+
 /// What a walk of a vault subtree found.
 #[derive(Default)]
 struct Walk {
@@ -765,6 +775,36 @@ mod tests {
         assert!(decrypt_file_to_memory(&key, &enc_path)
             .unwrap_err()
             .contains("too short"));
+    }
+
+    /// What may still be ciphertext keeps the salt (#351): a `.enc` in raw/
+    /// or photos/, or something there that cannot be looked into.
+    #[cfg(unix)]
+    #[test]
+    fn holds_ciphertext_while_a_file_may_be_one() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = ScratchDir::new("crypto_holds");
+        assert!(!holds_ciphertext(&tmp), "no folders");
+        fs::create_dir_all(tmp.join("raw")).unwrap();
+        fs::create_dir_all(tmp.join("photos/act")).unwrap();
+        fs::write(tmp.join("raw/a.fit"), b"plain").unwrap();
+        fs::write(tmp.join("photos/act/p.jpg"), b"plain").unwrap();
+        assert!(!holds_ciphertext(&tmp));
+        fs::write(tmp.join("photos/act/q.jpg.enc"), b"cipher").unwrap();
+        assert!(holds_ciphertext(&tmp));
+        fs::remove_file(tmp.join("photos/act/q.jpg.enc")).unwrap();
+        fs::write(tmp.join("raw/b.fit.enc"), b"cipher").unwrap();
+        assert!(holds_ciphertext(&tmp));
+        fs::remove_file(tmp.join("raw/b.fit.enc")).unwrap();
+        // A drive that is not there may hold some.
+        symlink(tmp.join("gone"), tmp.join("photos/drive")).unwrap();
+        assert!(holds_ciphertext(&tmp));
+        fs::remove_file(tmp.join("photos/drive")).unwrap();
+        fs::create_dir(tmp.join("raw/closed")).unwrap();
+        fs::set_permissions(tmp.join("raw/closed"), fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = holds_ciphertext(&tmp);
+        fs::set_permissions(tmp.join("raw/closed"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(closed);
     }
 
     /// The scopes a Disable keeps beside the lock (#329): an older lock reads

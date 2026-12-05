@@ -231,6 +231,8 @@ export const it: Messages = {
   "unlock.prompt": "L'archivio è cifrato. Inserisci la password per sbloccarlo.",
   "unlock.password": "Password",
   "unlock.unlocking": "Sblocco…",
+  "unlock.disableFinished":
+    "La disattivazione della crittografia era stata interrotta. Ora è completata: l'archivio non è più cifrato.",
   "unlock.unlock": "Sblocca",
   "onboarding.label": "Primi passi",
   "onboarding.title": "Importa la tua prima attività",
