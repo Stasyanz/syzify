@@ -400,45 +400,102 @@ fn vault_files(vault_path: &Path, subdir: &str) -> Walk {
 /// `photos/` links always were followed, so there may be ciphertext behind
 /// one; they still are, and one that leads nowhere (a drive that is not
 /// connected) is `unseen`.
+///
+/// A folder is entered once (#330): a link that leads back (`photos/loop` →
+/// `photos/`) would go round until the system gave up, and two such links
+/// multiply. The links are followed after the folders themselves, so a
+/// folder reached both ways is listed by its own path — the one its photos'
+/// rows name. The vault's own folder counts as entered from the start: a
+/// link to it, or to a folder above it, must not lead a photos sweep to
+/// `vault.lock`, whose salt is the only way into the vault.
 fn walk(vault_path: &Path, subdir: &str) -> Walk {
-    let mut walk = Walk::default();
-    collect_files(&vault_path.join(subdir), vault_path, subdir != "raw", &mut walk);
-    walk
+    let mut walker = Walker {
+        vault_path,
+        follow: subdir != "raw",
+        walk: Walk::default(),
+        entered: std::collections::HashSet::from([
+            fs::canonicalize(vault_path).unwrap_or_else(|_| vault_path.to_path_buf())
+        ]),
+        links: std::collections::VecDeque::new(),
+    };
+    walker.collect(&vault_path.join(subdir));
+    while let Some(link) = walker.links.pop_front() {
+        walker.collect(&link);
+    }
+    walker.walk
 }
 
-fn collect_files(dir: &Path, vault_path: &Path, follow: bool, walk: &mut Walk) {
-    let rel_of = |p: &Path| {
-        p.strip_prefix(vault_path).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default()
-    };
-    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            // No such folder is nothing to see; a link to a missing one is not.
-            if e.kind() != ErrorKind::NotFound || is_link(dir) {
-                walk.unseen.push((rel_of(dir), e.to_string()));
+/// A [`walk`] under way.
+struct Walker<'a> {
+    vault_path: &'a Path,
+    /// Whether links to folders are followed (`photos/`, not `raw/`).
+    follow: bool,
+    walk: Walk,
+    /// The folders entered, as the system resolves them.
+    entered: std::collections::HashSet<PathBuf>,
+    /// Links to folders, for after the folders themselves.
+    links: std::collections::VecDeque<PathBuf>,
+}
+
+impl Walker<'_> {
+    fn rel_of(&self, p: &Path) -> String {
+        p.strip_prefix(self.vault_path).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+    }
+
+    /// An entry's path. One that cannot be read is unseen, by its folder:
+    /// there may be ciphertext there too.
+    fn entry_path(&mut self, dir: &Path, entry: std::io::Result<fs::DirEntry>) -> Option<PathBuf> {
+        match entry {
+            Ok(e) => Some(e.path()),
+            Err(e) => {
+                self.walk.unseen.push((self.rel_of(dir), e.to_string()));
+                None
             }
+        }
+    }
+
+    fn collect(&mut self, dir: &Path) {
+        let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+        // Once each. A folder that does not resolve is let through: reading
+        // it fails below, and says why.
+        if !self.entered.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
             return;
         }
-    };
-    for entry in entries {
-        let path = entry.map(|e| e.path()).map_err(|e| walk.unseen.push((rel_of(dir), e.to_string())));
-        let Ok(path) = path else { continue };
-        let rel = rel_of(&path);
-        match fs::metadata(&path) {
-            Ok(m) if m.is_dir() => {
-                if follow || !is_link(&path) {
-                    collect_files(&path, vault_path, follow, walk);
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                // No such folder is nothing to see; a link to a missing one is not.
+                if e.kind() != ErrorKind::NotFound || is_link(dir) {
+                    self.walk.unseen.push((self.rel_of(dir), e.to_string()));
                 }
+                return;
             }
-            // A `.enc` that cannot be looked at is listed: it will not open.
-            found if found.as_ref().map_or(rel.ends_with(".enc"), |m| m.is_file()) => walk.files.push((path, rel)),
-            // Deleted since it was listed, or (raw/) a dangling link, which
-            // would not be followed anyway: nothing to see.
-            Err(e) if e.kind() != ErrorKind::NotFound || (follow && is_link(&path)) => {
-                walk.unseen.push((rel, e.to_string()));
+        };
+        // In order: which of two links to one folder names it is then the
+        // same on every machine.
+        let mut paths: Vec<PathBuf> = entries.filter_map(|entry| self.entry_path(dir, entry)).collect();
+        paths.sort();
+        for path in paths {
+            let rel = self.rel_of(&path);
+            match fs::metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    if !is_link(&path) {
+                        self.collect(&path);
+                    } else if self.follow {
+                        self.links.push_back(path);
+                    }
+                }
+                // A `.enc` that cannot be looked at is listed: it will not open.
+                found if found.as_ref().map_or(rel.ends_with(".enc"), |m| m.is_file()) => {
+                    self.walk.files.push((path, rel))
+                }
+                // Deleted since it was listed, or (raw/) a dangling link, which
+                // would not be followed anyway: nothing to see.
+                Err(e) if e.kind() != ErrorKind::NotFound || (self.follow && is_link(&path)) => {
+                    self.walk.unseen.push((rel, e.to_string()));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
@@ -983,6 +1040,110 @@ mod tests {
             assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 1, "{link}");
             assert_eq!(fs::read(drive.join("p.jpg")).unwrap(), b"pixels", "{link}");
         }
+    }
+
+    /// A link in photos/ that leads back does not send the walk round (#330):
+    /// with one loop or two, each photo is seen once, nothing is unseen, and
+    /// a folder reached both ways is listed by its own path.
+    #[cfg(unix)]
+    #[test]
+    fn a_photos_link_loop_is_walked_once() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_loop");
+        let vault = tmp.join("vault");
+        for dir in ["photos/x/t", "photos/y/t"] {
+            fs::create_dir_all(vault.join(dir)).unwrap();
+        }
+        fs::write(vault.join("photos/x/t/p.jpg"), b"pixels").unwrap();
+        fs::write(vault.join("photos/y/t/q.jpg"), b"pixels").unwrap();
+        symlink(vault.join("photos"), vault.join("photos/loop")).unwrap();
+        symlink(vault.join("photos"), vault.join("photos/x/back")).unwrap();
+        // Crossed: whichever of x and y is walked first, its link leads into
+        // the other before that one's own folder — unless links wait.
+        symlink(vault.join("photos/y/t"), vault.join("photos/x/l")).unwrap();
+        symlink(vault.join("photos/x/t"), vault.join("photos/y/l")).unwrap();
+
+        let started = std::time::Instant::now();
+        let rels: Vec<String> = vault_files(&vault, "photos").files.into_iter().map(|(_, rel)| rel).collect();
+        assert_eq!(rels, ["photos/x/t/p.jpg", "photos/y/t/q.jpg"]);
+        assert!(unreadable_files(&key, &vault).is_empty());
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
+        assert_eq!(decrypt_all_photos(&key, &vault, &mut none).unwrap(), 2);
+        assert_eq!(fs::read(vault.join("photos/y/t/q.jpg")).unwrap(), b"pixels");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    /// An entry the system cannot read is unseen, by its folder.
+    #[test]
+    fn an_entry_that_cannot_be_read_is_unseen() {
+        let vault = Path::new("/v");
+        let mut walker = Walker {
+            vault_path: vault,
+            follow: true,
+            walk: Walk::default(),
+            entered: std::collections::HashSet::new(),
+            links: std::collections::VecDeque::new(),
+        };
+        let entry = Err(std::io::Error::other("bad sector"));
+        assert_eq!(walker.entry_path(&vault.join("photos/a"), entry), None);
+        assert_eq!(walker.walk.unseen, [("photos/a".to_string(), "bad sector".to_string())]);
+    }
+
+    /// A link from photos/ to the vault, or to a folder above it, does not
+    /// lead a photos sweep to vault.lock: encrypted, its salt would be lost,
+    /// and the vault with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_photos_link_to_the_vault_leaves_the_lock_alone() {
+        use std::os::unix::fs::symlink;
+        let key = [7u8; 32];
+        let tmp = ScratchDir::new("crypto_link_vault");
+        let vault = tmp.join("vault");
+        fs::create_dir_all(vault.join("photos/act")).unwrap();
+        fs::write(vault.join("photos/act/p.jpg"), b"pixels").unwrap();
+        fs::write(vault.join("vault.lock"), b"{}").unwrap();
+        symlink(&vault, vault.join("photos/up")).unwrap();
+        symlink(&tmp, vault.join("photos/above")).unwrap();
+
+        let rels: Vec<String> = vault_files(&vault, "photos").files.into_iter().map(|(_, rel)| rel).collect();
+        assert_eq!(rels, ["photos/act/p.jpg"]);
+        let mut none = |_: &str, _: &str| Ok(());
+        assert_eq!(encrypt_all_photos(&key, &vault, &mut none).unwrap(), 1);
+        assert_eq!(fs::read(vault.join("vault.lock")).unwrap(), b"{}");
+    }
+
+    /// A folder outside the vault reached by several links is named by the
+    /// first of them in order, on every machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_behind_several_links_is_named_by_the_first() {
+        use std::os::unix::fs::symlink;
+        let tmp = ScratchDir::new("crypto_link_order");
+        let (vault, drive) = (tmp.join("vault"), tmp.join("drive"));
+        fs::create_dir_all(vault.join("photos")).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        fs::write(drive.join("p.jpg"), b"pixels").unwrap();
+        for link in ["zz", "aa", "mm"] {
+            symlink(&drive, vault.join("photos").join(link)).unwrap();
+        }
+        let rels: Vec<String> = vault_files(&vault, "photos").files.into_iter().map(|(_, rel)| rel).collect();
+        assert_eq!(rels, ["photos/aa/p.jpg"]);
+    }
+
+    /// A link to itself is told of by its own name, not by a path of
+    /// repeated folders.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_itself_is_told_of_by_its_name() {
+        use std::os::unix::fs::symlink;
+        let tmp = ScratchDir::new("crypto_link_self");
+        let vault = tmp.join("vault");
+        fs::create_dir_all(vault.join("photos")).unwrap();
+        // A link to itself: it resolves to nothing, a folder or a file.
+        symlink(vault.join("photos/self"), vault.join("photos/self")).unwrap();
+        assert_eq!(unreadable_files(&[7u8; 32], &vault), ["photos/self"]);
     }
 
     /// A closed folder or file does not keep the rest in plaintext: it is

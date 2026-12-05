@@ -6,6 +6,15 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Fixed
+- A link inside the vault's photos folder that leads back into it no longer
+  slows down every unlock (#330). The walk went round the loop until the
+  system gave up, taking seconds for one such link and far longer for two,
+  and turning encryption off then refused, naming a path of repeated folders.
+  Each folder is now walked once. A link from the photos folder to the vault
+  itself, or to a folder above it, no longer leads encryption to the vault's
+  own lock file, without which the vault could not be opened again.
+
 ### Security
 - A crash while turning encryption off no longer leaves files unencrypted in
   a vault that still asks for its password (#329). Turning it off marks the
