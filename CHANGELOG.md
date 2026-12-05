@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-05
+
 ### Fixed
 - A link inside the vault's photos folder that leads back into it no longer
   slows down every unlock (#330). The walk went round the loop until the
@@ -33,7 +35,6 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   the activity files and photos it had decrypted stayed in plaintext, and new
   imports were written in plaintext too. Now the next unlock encrypts them
   again, and a second attempt to turn encryption off that fails does the same.
-  A database the crash had already decrypted stays decrypted.
 - A crash while turning encryption off that came after everything had been
   decrypted, with only the last step left, is finished at the next unlock,
   and a notice says so (#351). Before, the files were encrypted again while

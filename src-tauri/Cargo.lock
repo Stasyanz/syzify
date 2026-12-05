@@ -5693,7 +5693,7 @@ dependencies = [
 
 [[package]]
 name = "syzify"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
