@@ -6,6 +6,15 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Security
+- A crash while turning encryption off no longer leaves files unencrypted in
+  a vault that still asks for its password (#329). Turning it off marks the
+  vault as unencrypted before it decrypts the files; after a crash in between,
+  the activity files and photos it had decrypted stayed in plaintext, and new
+  imports were written in plaintext too. Now the next unlock encrypts them
+  again, and a second attempt to turn encryption off that fails does the same.
+  A database the crash had already decrypted stays decrypted.
+
 ## [0.15.1] - 2026-12-04
 
 ### Fixed

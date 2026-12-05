@@ -149,6 +149,7 @@ mod tests {
             nonce: String::new(),
             created_at: String::new(),
             scopes: crate::crypto::EncryptionScopes { activities, database: false, photos },
+            disabling: None,
         }
     }
 

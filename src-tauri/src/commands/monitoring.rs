@@ -369,6 +369,7 @@ mod tests {
                 database: false,
                 photos: false,
             },
+            disabling: None,
         };
         crate::crypto::write_vault_lock(&vault, &lock).unwrap();
         let err = delete_monitoring_range_core(&state, "2026-09-05", "2026-09-05").unwrap_err();

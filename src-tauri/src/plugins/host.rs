@@ -1122,6 +1122,7 @@ mod tests {
                 nonce: String::new(),
                 created_at: String::new(),
                 scopes: crate::crypto::EncryptionScopes { activities: false, database: false, photos: true },
+                disabling: None,
             },
         )
         .unwrap();
@@ -1392,6 +1393,7 @@ mod tests {
             nonce: String::new(),
             created_at: String::new(),
             scopes: crate::crypto::EncryptionScopes { activities: true, database: false, photos: false },
+            disabling: None,
         };
         crate::crypto::write_vault_lock(&vault, &lock).unwrap();
         let err = import_file(&mut ctx, "run.gpx", GPX.as_bytes()).unwrap_err();
@@ -1415,6 +1417,7 @@ mod tests {
             nonce: String::new(),
             created_at: String::new(),
             scopes: crate::crypto::EncryptionScopes { activities, database: false, photos: !activities },
+            disabling: None,
         };
 
         let vault = fresh_vault("enc");

@@ -620,6 +620,7 @@ mod tests {
             nonce: String::new(),
             created_at: String::new(),
             scopes: EncryptionScopes { activities, database: false, photos: !activities },
+            disabling: None,
         }
     }
 

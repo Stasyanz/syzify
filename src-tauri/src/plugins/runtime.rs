@@ -527,6 +527,7 @@ mod tests {
                 nonce: String::new(),
                 created_at: String::new(),
                 scopes: crate::crypto::EncryptionScopes { activities: true, database: false, photos: false },
+                disabling: None,
             },
         )
         .unwrap();

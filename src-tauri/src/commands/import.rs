@@ -192,6 +192,7 @@ mod tests {
                 database: false,
                 photos: false,
             },
+            disabling: None,
         };
         crate::crypto::write_vault_lock(&vault, &lock).unwrap();
         let err = ensure_vault_unlocked(&test_state(&vault, None)).unwrap_err();

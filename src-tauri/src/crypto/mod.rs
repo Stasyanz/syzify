@@ -50,6 +50,13 @@ pub struct VaultLock {
     /// Missing in locks written before multi-scope support → activities-only.
     #[serde(default)]
     pub scopes: EncryptionScopes,
+    /// The scopes the vault had when a Disable began; there only while one
+    /// is under way (#329). Disable turns `scopes` off before it decrypts, so
+    /// a crash in between would lose them: unlock puts the file scopes back
+    /// from here and encrypts again what was decrypted. Written only when
+    /// set, so a lock without a Disable under way is as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabling: Option<EncryptionScopes>,
 }
 
 pub fn derive_key(password: &str, salt: &[u8; 32]) -> [u8; 32] {
@@ -703,6 +710,25 @@ mod tests {
             .contains("too short"));
     }
 
+    /// The scopes a Disable keeps beside the lock (#329): an older lock reads
+    /// as none, and the field is written only while one is under way.
+    #[test]
+    fn vault_lock_disabling_is_written_only_when_set() {
+        let tmp = ScratchDir::new("lock_disabling");
+        // A lock from before #329 reads as no Disable under way.
+        let older = r#"{"salt":"00","verifier":"00","nonce":"00","created_at":"x","scopes":{"activities":true,"database":false,"photos":true}}"#;
+        fs::write(tmp.join("vault.lock"), older).unwrap();
+        let mut lock = read_vault_lock(&tmp).unwrap().unwrap();
+        assert_eq!(lock.disabling, None);
+        write_vault_lock(&tmp, &lock).unwrap();
+        assert!(!fs::read_to_string(tmp.join("vault.lock")).unwrap().contains("disabling"));
+
+        lock.disabling = Some(lock.scopes);
+        write_vault_lock(&tmp, &lock).unwrap();
+        let back = read_vault_lock(&tmp).unwrap().unwrap();
+        assert_eq!(back.disabling, Some(EncryptionScopes { activities: true, database: false, photos: true }));
+    }
+
     /// A vault.lock written before scopes existed (no `scopes` field) must
     /// still load, defaulting to activities-only — no silent data exposure.
     #[test]
@@ -1040,6 +1066,7 @@ mod tests {
             nonce: "112233".to_string(),
             created_at: "2025-06-01T00:00:00Z".to_string(),
             scopes: EncryptionScopes::activities_only(),
+            disabling: None,
         };
 
         write_vault_lock(&tmp, &lock).unwrap();
