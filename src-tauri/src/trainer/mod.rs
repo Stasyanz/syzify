@@ -20,6 +20,7 @@ pub mod fit;
 pub mod journal;
 pub mod library;
 pub mod pedals;
+pub mod physics;
 pub mod link;
 pub mod power_match;
 pub mod workouts;
