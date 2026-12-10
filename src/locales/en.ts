@@ -1260,6 +1260,13 @@ export const en = {
   "error.gear.distanceLimit": "Distance limit must be more than zero",
   // {min} and {max} are kg.
   "error.gear.weightRange": "Bike weight must be between {min} and {max} kg",
+  // A SIM course (#364); {min} is metres.
+  "error.course.noTrack": "This has no track to ride",
+  "error.course.tooShort": "A course must be at least {min} m long",
+  // {max} is kilometres.
+  "error.course.tooLong": "A course can be at most {max} km long",
+  "error.course.jumps": "This ride jumps along its track, so it cannot be a course",
+  "error.course.window": "The finish must be at least {min} m after the start, both on the course",
   "error.gear.purchaseDate": "Purchase date must be YYYY-MM-DD",
   // {sport} is a sport's id as the app stores it ("ride").
   "error.gear.unknownSport": "Unknown sport: {sport}",

@@ -11,6 +11,7 @@
 
 pub mod ant;
 pub mod awake;
+pub mod course;
 pub mod ble;
 pub mod erg;
 #[cfg(test)]

@@ -7,7 +7,7 @@ use crate::parser::ParsedActivity;
 /// rejects the whole file. Trackpoint/metadata `<time>` (followed by `</trkpt>`
 /// / `</metadata>` etc.) is left untouched, and the start time is anyway derived
 /// from the first trackpoint.
-fn strip_track_level_time(xml: &str) -> String {
+pub(crate) fn strip_track_level_time(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(open) = rest.find("<time") {
