@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-10
+
 ### Added
 - A Profile tab in Settings, between Vault and Garage, keeps your weight and
   height (#360). They are shown and typed in your units (kg and cm, or lb and
