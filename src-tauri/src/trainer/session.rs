@@ -152,6 +152,8 @@ pub struct Session {
     profile: Option<&'static TrainerProfile>,
     /// What the trainer said of holding a target power.
     target_power: Option<bool>,
+    /// What the trainer said of simulating a road.
+    simulation: Option<bool>,
     /// Readings by the second they fall in, until it closes.
     buckets: BTreeMap<u32, Vec<(Source, Reading)>>,
     /// The first second not closed yet.
@@ -213,6 +215,7 @@ impl Session {
             devices: [None, None, None],
             profile: None,
             target_power: None,
+            simulation: None,
             buckets: BTreeMap::new(),
             next_second: 0,
             for_controllers: Vec::new(),
@@ -265,6 +268,11 @@ impl Session {
     /// Whether the trainer said it can hold a target power (None: not said).
     pub fn target_power(&self) -> Option<bool> {
         self.target_power
+    }
+
+    /// Whether the trainer said it can simulate a road, SIM (None: not said).
+    pub fn simulation(&self) -> Option<bool> {
+        self.simulation
     }
 
     /// The devices this session has: the trainer, then pedals and strap if
@@ -431,6 +439,7 @@ impl Session {
         let unnamed = identity.transport == Transport::Ant && (identity.ant_manufacturer.is_none() || identity.ant_model.is_none());
         if source == Source::Trainer {
             self.target_power = identity.target_power;
+            self.simulation = identity.simulation;
         }
         if source == Source::Trainer && !unnamed {
             let profile = profile_for(identity);

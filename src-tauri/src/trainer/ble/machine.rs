@@ -202,7 +202,8 @@ impl Step {
     fn op(self) -> u8 {
         match self {
             Step::Handshake(op) => op,
-            Step::User(_, control) => gatt::control_write(control)[0],
+            // A weight is refused before it could be a step.
+            Step::User(_, control) => gatt::control_write(control, gatt::Road::DEFAULT).first().copied().unwrap_or_default(),
         }
     }
 }
@@ -246,6 +247,8 @@ pub struct Machine {
     /// otherwise be asked in a loop).
     retake_not_before: Duration,
     queue: VecDeque<(ControlId, Control)>,
+    /// The road last written: a SIM write sends all of it.
+    road: gatt::Road,
     in_flight: Option<(Step, Duration)>,
     /// A write that timed out: its late answer may still come until then,
     /// and nothing else is written meanwhile.
@@ -275,6 +278,7 @@ impl Machine {
             need_control: false,
             retake_not_before: Duration::ZERO,
             queue: VecDeque::new(),
+            road: gatt::Road::DEFAULT,
             in_flight: None,
             stale: None,
             cadence: CrankCadence::default(),
@@ -398,7 +402,8 @@ impl Machine {
     /// queued one of the same kind (a release, every queued one): only the
     /// latest target matters.
     pub fn send(&mut self, at: Duration, id: ControlId, control: Control) -> Vec<Action> {
-        if !(self.ready() && self.has_control_point) {
+        // FTMS carries no weight: the trainer keeps what it holds.
+        if !(self.ready() && self.has_control_point) || matches!(control, Control::Weight { .. }) {
             self.events.push(LinkEvent::Control { id, at, control, outcome: ControlOutcome::Refused });
             return Vec::new();
         }
@@ -558,9 +563,9 @@ impl Machine {
 
     fn read(&mut self, at: Duration, characteristic: u16, value: &[u8]) {
         if characteristic == gatt::FTMS_FEATURE {
-            let said = gatt::parse_target_power_supported(value);
-            if said.is_some() && said != self.identity.target_power {
-                self.identity.target_power = said;
+            let said = (gatt::parse_target_power_supported(value), gatt::parse_simulation_supported(value));
+            if said.0.is_some() && said != (self.identity.target_power, self.identity.simulation) {
+                (self.identity.target_power, self.identity.simulation) = said;
                 if self.identified {
                     self.events.push(LinkEvent::Identified { at, identity: self.identity.clone() });
                 }
@@ -684,7 +689,11 @@ impl Machine {
             (Step::Handshake(op), vec![op])
         } else if !self.need_control {
             match self.queue.pop_front() {
-                Some((id, control)) => (Step::User(id, control), gatt::control_write(control)),
+                Some((id, control)) => {
+                    let bytes = gatt::control_write(control, self.road);
+                    self.road = self.road.with(control);
+                    (Step::User(id, control), bytes)
+                }
                 None => return Vec::new(),
             }
         } else {
@@ -867,16 +876,22 @@ mod tests {
         m.take_events();
         let c = conn(&m);
         // Machine features, then target setting features (bit 3: power).
+        // Then bit 13 of the settings: simulation.
         let feature = |settings: u8| vec![0x83, 0x14, 0, 0, settings, 0x20, 0, 0];
-        for (at, value) in [(3.0, vec![1, 2, 3]), (3.1, feature(0x0C)), (3.2, feature(0x0C)), (3.3, feature(0x04))] {
+        let no_road = vec![0x83, 0x14, 0, 0, 0x04, 0x00, 0, 0];
+        for (at, value) in [(3.0, vec![1, 2, 3]), (3.1, feature(0x0C)), (3.2, feature(0x0C)), (3.3, feature(0x04)), (3.4, no_road)] {
             m.handle(s(at), Input::Read { conn: c, characteristic: gatt::FTMS_FEATURE, value });
         }
-        let said: Vec<Option<bool>> = m
+        let said: Vec<(Option<bool>, Option<bool>)> = m
             .take_events()
             .iter()
-            .filter_map(|e| if let LinkEvent::Identified { identity, .. } = e { Some(identity.target_power) } else { None })
+            .filter_map(|e| if let LinkEvent::Identified { identity, .. } = e { Some((identity.target_power, identity.simulation)) } else { None })
             .collect();
-        assert_eq!(said, [Some(true), Some(false)], "too short says nothing, a repeat nothing new");
+        assert_eq!(
+            said,
+            [(Some(true), Some(true)), (Some(false), Some(true)), (Some(false), Some(false))],
+            "too short says nothing, a repeat nothing new, a road alone is news"
+        );
     }
 
     /// Pedals offering the same characteristic are not asked: it is a
@@ -1289,6 +1304,40 @@ mod tests {
         );
     }
 
+    /// SIM over FTMS: one 0x11 carries the whole road, so a grade keeps the
+    /// air drag last sent and the air drag the grade; a weight has nowhere
+    /// to go and is refused at once, without a write.
+    #[test]
+    fn sim_writes_the_whole_road_and_refuses_a_weight() {
+        let mut m = ready_trainer();
+        m.take_events();
+        let grade = Control::Grade { hundredths: 500, crr_e5: 400 };
+        assert_eq!(m.send(s(3.0), ControlId(1), grade), vec![write(&[0x11, 0, 0, 0xF4, 0x01, 40, 51])]);
+        assert!(m.send(s(3.1), ControlId(2), Control::Wind { cw_hundredths: 30 }).is_empty(), "one in flight");
+        assert_eq!(m.handle(s(3.2), ok(&m, gatt::OP_SET_SIMULATION)), vec![write(&[0x11, 0, 0, 0xF4, 0x01, 40, 30])]);
+        assert!(m.handle(s(3.3), ok(&m, gatt::OP_SET_SIMULATION)).is_empty());
+        let down = Control::Grade { hundredths: -300, crr_e5: 400 };
+        assert_eq!(m.send(s(3.4), ControlId(3), down), vec![write(&[0x11, 0, 0, 0xD4, 0xFE, 40, 30])], "the wind stays");
+        m.handle(s(3.5), ok(&m, gatt::OP_SET_SIMULATION));
+
+        assert!(m.send(s(4.0), ControlId(4), Control::Weight { rider_g: 80_000, bike_g: 9_000 }).is_empty(), "no write");
+        assert_eq!(
+            controls(&m.take_events()),
+            vec![
+                (ControlId(1), ControlOutcome::Acknowledged),
+                (ControlId(2), ControlOutcome::Acknowledged),
+                (ControlId(3), ControlOutcome::Acknowledged),
+                (ControlId(4), ControlOutcome::Refused),
+            ]
+        );
+        // A newer grade replaces a queued one, not a queued wind.
+        m.send(s(5.0), ControlId(5), grade);
+        m.send(s(5.1), ControlId(6), Control::Wind { cw_hundredths: 40 });
+        m.send(s(5.2), ControlId(7), down);
+        m.send(s(5.3), ControlId(8), grade);
+        assert_eq!(controls(&m.take_events()), vec![(ControlId(7), ControlOutcome::Refused)]);
+    }
+
     #[test]
     fn a_newer_target_replaces_the_queued_one() {
         let mut m = ready_trainer();
@@ -1343,6 +1392,9 @@ mod tests {
             control_answer_timeout: Duration::from_secs(5),
             link_drops_routine: true,
             release_budget: Duration::from_secs(15),
+            sim_resend: None,
+            takes_weight: true,
+            descent_floor: None,
         };
         let mut m = ready_trainer();
         m.use_profile(&PATIENT);
@@ -1436,6 +1488,9 @@ mod tests {
         control_answer_timeout: Duration::from_secs(3),
         link_drops_routine: true,
         release_budget: Duration::from_secs(15),
+        sim_resend: None,
+        takes_weight: true,
+        descent_floor: None,
     };
 
     /// Answers every control point write at once: request control ok,
@@ -1540,6 +1595,9 @@ mod tests {
             control_answer_timeout: Duration::from_secs(3),
             link_drops_routine: true,
             release_budget: Duration::from_secs(15),
+            sim_resend: None,
+            takes_weight: true,
+            descent_floor: None,
         };
         let mut m = ready_trainer();
         m.use_profile(&STRICT);

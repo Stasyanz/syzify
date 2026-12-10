@@ -388,8 +388,8 @@ impl Machine {
                 // Whether it holds watts is said at once, maker known or
                 // not: it answers in a quarter second, names itself every
                 // ~16 s, and ERG must not send it targets meanwhile.
-                let said = identity.target_power;
-                if pages::absorb(identity, c.kind, &p.page) || identity.target_power != said {
+                let said = (identity.target_power, identity.simulation);
+                if pages::absorb(identity, c.kind, &p.page) || (identity.target_power, identity.simulation) != said {
                     let maker = identity.manufacturer.clone().unwrap_or_else(|| "ANT+".into());
                     identity.name = identity.ant_device_number.map(|n| format!("{maker} {n}"));
                     c.events.push(LinkEvent::Identified { at: now, identity: identity.clone() });

@@ -280,7 +280,7 @@ fn kind(c: Control) -> Kind {
     match c {
         Control::TargetPower(_) => Kind::Hold,
         Control::Release => Kind::Release,
-        Control::Resistance(_) => Kind::Other,
+        Control::Resistance(_) | Control::Grade { .. } | Control::Wind { .. } | Control::Weight { .. } => Kind::Other,
     }
 }
 

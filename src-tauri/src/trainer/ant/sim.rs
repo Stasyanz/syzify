@@ -59,7 +59,17 @@ impl Stick {
                 }
             }
             MSG_ACKNOWLEDGED => {
-                let control = match (m.data[1], m.data[8]) {
+                let p = &m.data[1..9];
+                let control = match (p[0], p[7]) {
+                    (0x33, crr) => Control::Grade {
+                        hundredths: (i32::from(u16::from_le_bytes([p[5], p[6]])) - 20_000) as i16,
+                        crr_e5: u16::from(crr) * 5,
+                    },
+                    (0x32, _) => Control::Wind { cw_hundredths: p[5] },
+                    (0x37, _) => Control::Weight {
+                        rider_g: u32::from(u16::from_le_bytes([p[1], p[2]])) * 10,
+                        bike_g: (u32::from(p[4] >> 4) | u32::from(p[5]) << 4) * 50,
+                    },
                     (0x31, _) => Control::TargetPower(u16::from_le_bytes([m.data[7], m.data[8]]) / 4),
                     (_, 0) => Control::Release,
                     (_, half) => Control::Resistance(half / 2),
@@ -262,6 +272,7 @@ mod tests {
         };
         let (session, state, asked, _) = ride_saying(Some(0x07));
         assert_eq!((state, asked, session.target_power()), (Some(ErgState::Holding), 1, Some(true)));
+        assert_eq!(session.simulation(), Some(true), "and simulates a road");
         assert!(held(&session, 15, 60, 180));
 
         let (session, state, asked, taken) = ride_saying(Some(0x05));
@@ -270,6 +281,10 @@ mod tests {
 
         let (session, state, asked, _) = ride_saying(None);
         assert_eq!((state, asked, session.target_power()), (Some(ErgState::Holding), 6, None));
+        assert_eq!(session.simulation(), None);
+
+        let (session, ..) = ride_saying(Some(0x03));
+        assert_eq!((session.target_power(), session.simulation()), (Some(true), Some(false)), "watts but no road");
 
         // What it can do is taken at once, its profile once it is named.
         let link = AntSim::new(FakeTrainer::new(FakeConfig::elite_avanti(85))).naming_after(63);
@@ -329,5 +344,39 @@ mod tests {
             outcomes,
             vec![(Control::TargetPower(200), Acknowledged), (Control::Resistance(30), NotAcknowledged), (Control::Release, Acknowledged)]
         );
+    }
+
+    /// SIM through the stick: each control goes as its own FE-C page, and
+    /// the trainer reads back the very values that were sent.
+    #[test]
+    fn sim_controls_reach_the_trainer_through_the_stick() {
+        let mut link = AntSim::new(FakeTrainer::new(FakeConfig::elite_avanti(85)));
+        let log = link.log();
+        let mut q = 0u64;
+        let mut ride = |link: &mut AntSim, secs: u64| {
+            let mut out = Vec::new();
+            for _ in 0..secs * 4 {
+                q += 1;
+                out.extend(link.poll(Duration::from_millis(q * 250)));
+            }
+            out
+        };
+        ride(&mut link, 3);
+        let sent = [
+            Control::Weight { rider_g: 80_000, bike_g: 9_000 },
+            Control::Wind { cw_hundredths: 51 },
+            Control::Grade { hundredths: 500, crr_e5: 400 },
+            Control::Grade { hundredths: -300, crr_e5: 400 },
+        ];
+        let mut outcomes = Vec::new();
+        for control in sent {
+            link.send(control);
+            outcomes.extend(ride(&mut link, 2).into_iter().filter_map(|e| match e {
+                LinkEvent::Control { control, outcome, .. } => Some((control, outcome)),
+                _ => None,
+            }));
+        }
+        assert_eq!(log.lock().unwrap().taken, sent);
+        assert_eq!(outcomes, sent.map(|c| (c, ControlOutcome::Acknowledged)));
     }
 }

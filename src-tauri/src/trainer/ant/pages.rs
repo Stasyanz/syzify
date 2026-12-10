@@ -248,8 +248,12 @@ pub fn absorb(identity: &mut Identity, kind: u8, p: &[u8; 8]) -> bool {
             identity.ant_model = Some(u16::from_le_bytes([p[6], p[7]]));
         }
         (_, _, 0x51) => identity.firmware = Some(firmware(p[2], p[3])),
-        // FE-C capabilities: byte 7 bit 1, target power (ERG).
-        (KIND_FEC, _, PAGE_CAPABILITIES) => identity.target_power = Some(p[7] & 0x02 != 0),
+        // FE-C capabilities: byte 7 bit 1, target power (ERG); bit 2,
+        // simulation (SIM).
+        (KIND_FEC, _, PAGE_CAPABILITIES) => {
+            identity.target_power = Some(p[7] & 0x02 != 0);
+            identity.simulation = Some(p[7] & 0x04 != 0);
+        }
         _ => {}
     }
     if let (Some(maker), None) = (identity.ant_manufacturer, &identity.manufacturer) {
@@ -285,9 +289,24 @@ pub fn maker_name(id: u16) -> Option<&'static str> {
 }
 
 /// The FE-C page a control goes as: 0x31 target power (0.25 W), 0x30
-/// basic resistance (0.5 %); letting go is 0 % resistance.
+/// basic resistance (0.5 %); letting go is 0 % resistance. SIM: 0x33 track
+/// resistance (grade in 0.01 % offset by 200 %, Crr in 5·10⁻⁵), 0x32 wind
+/// resistance (Cw in 0.01 kg/m, no wind, no drafting), 0x37 user
+/// configuration (rider in 0.01 kg, bike in 0.05 kg over 12 bits, a 700c
+/// wheel, no gear ratio). 0xFF and 0xFFF mean "invalid" there, so values
+/// stop one short.
 pub fn control_page(control: Control) -> [u8; 8] {
     match control {
+        Control::Grade { hundredths, crr_e5 } => {
+            let [lo, hi] = ((i32::from(hundredths) + 20_000).clamp(0, 40_000) as u16).to_le_bytes();
+            [0x33, 0xFF, 0xFF, 0xFF, 0xFF, lo, hi, ((u32::from(crr_e5) + 2) / 5).min(254) as u8]
+        }
+        Control::Wind { cw_hundredths } => [0x32, 0xFF, 0xFF, 0xFF, 0xFF, cw_hundredths.min(254), 127, 100],
+        Control::Weight { rider_g, bike_g } => {
+            let [wlo, whi] = ((rider_g.saturating_add(5) / 10).min(0xFFFE) as u16).to_le_bytes();
+            let b = (bike_g.saturating_add(25) / 50).min(0xFFE);
+            [0x37, wlo, whi, 0xFF, ((b & 0x0F) << 4) as u8, (b >> 4) as u8, 70, 0x00]
+        }
         Control::TargetPower(w) => {
             let [lo, hi] = ((u32::from(w) * 4).min(0xFFFF) as u16).to_le_bytes();
             [0x31, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, lo, hi]
@@ -573,9 +592,11 @@ mod tests {
         assert_eq!(avanti.firmware.as_deref(), Some("3.705"));
         // 0x36 as the Avanti sends it: basic, target power, simulation.
         assert!(absorb(&mut avanti, KIND_FEC, &[0x36, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x07]), "it can hold watts");
-        assert_eq!(avanti.target_power, Some(true));
+        assert_eq!((avanti.target_power, avanti.simulation), (Some(true), Some(true)));
         assert!(absorb(&mut avanti, KIND_FEC, &[0x36, 0xFF, 0xFF, 0xFF, 0xFF, 0xD0, 0x07, 0x05]), "it cannot");
-        assert_eq!(avanti.target_power, Some(false));
+        assert_eq!((avanti.target_power, avanti.simulation), (Some(false), Some(true)));
+        assert!(absorb(&mut avanti, KIND_FEC, &[0x36, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x03]), "no road");
+        assert_eq!((avanti.target_power, avanti.simulation), (Some(true), Some(false)));
         let mut pedals = identity_of(Sender { number: 2, kind: KIND_POWER });
         absorb(&mut pedals, KIND_POWER, &[0x36, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x07]);
         assert_eq!(pedals.target_power, None, "0x36 is a trainer's page only");
@@ -601,6 +622,20 @@ mod tests {
         assert_eq!(control_page(Control::Resistance(40))[7], 80);
         assert_eq!(control_page(Control::Resistance(250))[7], 200, "above 100 counts as 100");
         assert_eq!(control_page(Control::Release), [0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+        // SIM, as the spike sent them to the Avanti: +5.00 % → 20500 =
+        // 0x5014, Crr 0.004 → 80.
+        assert_eq!(control_page(Control::Grade { hundredths: 500, crr_e5: 400 }), [0x33, 0xFF, 0xFF, 0xFF, 0xFF, 0x14, 0x50, 80]);
+        assert_eq!(control_page(Control::Grade { hundredths: -300, crr_e5: 400 })[5..7], 19_700u16.to_le_bytes());
+        assert_eq!(control_page(Control::Grade { hundredths: i16::MIN, crr_e5: 0 })[5..], [0, 0, 0], "−200 % at most");
+        assert_eq!(control_page(Control::Grade { hundredths: i16::MAX, crr_e5: u16::MAX })[5..], [0x40, 0x9C, 254], "+200 %, Crr short of invalid");
+        assert_eq!(control_page(Control::Grade { hundredths: 0, crr_e5: 403 })[7], 81, "Crr to the nearest step, not down");
+        assert_eq!(control_page(Control::Wind { cw_hundredths: 51 }), [0x32, 0xFF, 0xFF, 0xFF, 0xFF, 51, 127, 100]);
+        assert_eq!(control_page(Control::Wind { cw_hundredths: 255 })[5], 254);
+        // 80 kg → 8000 = 0x1F40; 9 kg bike → 180 = 0x0B4: nibble 4 in byte
+        // 4, 0x0B in byte 5.
+        assert_eq!(control_page(Control::Weight { rider_g: 80_000, bike_g: 9_000 }), [0x37, 0x40, 0x1F, 0xFF, 0x40, 0x0B, 70, 0]);
+        assert_eq!(control_page(Control::Weight { rider_g: 72_505, bike_g: 8_226 })[1..6], [0x53, 0x1C, 0xFF, 0x50, 0x0A], "rounded: 7251, 165");
+        assert_eq!(control_page(Control::Weight { rider_g: u32::MAX, bike_g: u32::MAX })[1..6], [0xFE, 0xFF, 0xFF, 0xE0, 0xFF], "short of invalid");
         assert_eq!(request_page(PAGE_CAPABILITIES), [0x46, 0xFF, 0xFF, 0xFF, 0xFF, 0x04, 0x36, 0x01]);
         assert_eq!((period(KIND_FEC), period(KIND_POWER), period(KIND_HEART)), (8192, 8182, 8070));
     }

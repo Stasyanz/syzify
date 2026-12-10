@@ -109,6 +109,7 @@ impl FakeConfig {
                 firmware: Some("3.7".into()),
                 // Its 0x36: basic resistance, target power, simulation.
                 target_power: Some(true),
+                simulation: Some(true),
                 ..Identity::new(Transport::Ant)
             },
             control_timeout: Some(Duration::from_secs(18)),
@@ -150,7 +151,23 @@ enum Mode {
     Free,
     Erg(u16),
     Resistance(u8),
+    /// SIM on this grade, in 0.01 %.
+    Sim(i16),
 }
+
+/// What the fake was told of the road it simulates (SIM).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FakeRoad {
+    pub grade_hundredths: Option<i16>,
+    pub crr_e5: Option<u16>,
+    pub cw_hundredths: Option<u8>,
+    /// Rider and bike, grams.
+    pub weight_g: Option<(u32, u32)>,
+}
+
+/// The least a SIM grade resists, as a share of riding free: the
+/// flywheel's own drag.
+const SIM_FLOOR: f32 = 0.45;
 
 /// An outcome to report at `due`; `went_out` tells what a failure makes of it.
 struct Owed {
@@ -177,6 +194,7 @@ pub struct FakeTrainer {
     claimed_target: Option<u16>,
     /// Brake torque, watts per rpm.
     torque: f32,
+    road: FakeRoad,
     next_id: u64,
     queued: Vec<(ControlId, Control)>,
     owed: Vec<Owed>,
@@ -199,6 +217,11 @@ impl FakeTrainer {
         FakePedals { tap, drops, mutes, connected: false, lost_at: None }
     }
 
+    /// What it was told of the road so far (SIM).
+    pub fn road(&self) -> FakeRoad {
+        self.road
+    }
+
     pub fn new(mut cfg: FakeConfig) -> FakeTrainer {
         assert!(cfg.period > Duration::ZERO, "a zero period never reaches `now`");
         cfg.cadence.sort_by_key(|&(t, _)| t);
@@ -216,6 +239,7 @@ impl FakeTrainer {
             last_control_at: None,
             claimed_target: None,
             torque,
+            road: FakeRoad::default(),
             next_id: 0,
             queued: Vec::new(),
             owed: Vec::new(),
@@ -300,6 +324,9 @@ impl FakeTrainer {
             Mode::Erg(_) => self.torque,
             // 50 % ≈ riding free; 0 % (a release) is lighter.
             Mode::Resistance(pct) => self.cfg.free_ride_k * cadence * (0.4 + 1.2 * pct as f32 / 100.0),
+            // Flat ≈ riding free, 15 % more per percent of grade; downhill
+            // it bottoms out at the flywheel's drag, as the Avanti does.
+            Mode::Sim(hundredths) => self.cfg.free_ride_k * cadence * (1.0 + 0.15 * hundredths as f32 / 100.0).max(SIM_FLOOR),
         };
         let lag = self.cfg.brake_lag.as_secs_f32();
         let follow = if lag > 0.0 { 1.0 - (-dt / lag).exp() } else { 1.0 };
@@ -360,7 +387,27 @@ impl FakeTrainer {
         self.mode = match control {
             Control::TargetPower(w) => Mode::Erg(w),
             Control::Resistance(pct) => Mode::Resistance(pct.min(100)),
-            Control::Release => Mode::Resistance(0),
+            // A release ends the ride's road, as the BLE link's does: an air
+            // drag after it rides flat, not the old grade.
+            Control::Release => {
+                (self.road.grade_hundredths, self.road.crr_e5) = (None, None);
+                Mode::Resistance(0)
+            }
+            Control::Grade { hundredths, crr_e5 } => {
+                (self.road.grade_hundredths, self.road.crr_e5) = (Some(hundredths), Some(crr_e5));
+                Mode::Sim(hundredths)
+            }
+            // The air drag is SIM too (FE-C 0x32 and FTMS 0x11 put a trainer
+            // in simulation), on the grade it was last told, flat if none.
+            Control::Wind { cw_hundredths } => {
+                self.road.cw_hundredths = Some(cw_hundredths);
+                Mode::Sim(self.road.grade_hundredths.unwrap_or(0))
+            }
+            // The weight changes no mode.
+            Control::Weight { rider_g, bike_g } => {
+                self.road.weight_g = Some((rider_g, bike_g));
+                self.mode
+            }
         };
         let outcome = if nth(self.cfg.lose_every_nth_ack, self.controls_out) {
             owe(t, ControlOutcome::NotAcknowledged, true)
@@ -740,6 +787,9 @@ mod tests {
             control_answer_timeout: timeout,
             link_drops_routine: GENERIC.link_drops_routine,
             release_budget: GENERIC.release_budget,
+            sim_resend: None,
+            takes_weight: true,
+            descent_floor: None,
         }))
     }
 
@@ -919,6 +969,57 @@ mod tests {
         let refused = events.iter().position(|e| matches!(e, LinkEvent::Control { id, .. } if *id == queued));
         assert!(failed.is_some() && failed < refused, "settled after Failed");
         assert_eq!(controls(&events), vec![(queued, secs(10.0), ControlOutcome::Refused)]);
+    }
+
+    /// SIM: a grade sets the brake (harder up, lighter down, never below
+    /// the flywheel), and the fake keeps what it was told of the road.
+    #[test]
+    fn a_grade_sets_the_brake_and_the_road_is_kept() {
+        let watts_after = |controls: &[Control]| {
+            let mut fake = FakeTrainer::new(FakeConfig::steady(80));
+            fake.poll(secs(1.0));
+            for &c in controls {
+                fake.send(c);
+            }
+            let last = fake
+                .poll(secs(20.0))
+                .into_iter()
+                .filter_map(|e| if let LinkEvent::Reading(r) = e { r.watts } else { None })
+                .next_back()
+                .unwrap();
+            (last, fake.road())
+        };
+        let (free, road) = watts_after(&[]);
+        assert_eq!(road, FakeRoad::default());
+        let (up, road) = watts_after(&[Control::Grade { hundredths: 500, crr_e5: 400 }]);
+        assert!(up as f32 > free as f32 * 1.6, "{up} vs {free}");
+        assert_eq!((road.grade_hundredths, road.crr_e5), (Some(500), Some(400)));
+        let (down, _) = watts_after(&[Control::Grade { hundredths: -300, crr_e5: 400 }]);
+        assert!(down < free, "{down} vs {free}");
+        let (steep, _) = watts_after(&[Control::Grade { hundredths: -2_000, crr_e5: 400 }]);
+        assert!((steep as f32 - free as f32 * SIM_FLOOR).abs() <= 2.0, "the floor: {steep} vs {free}");
+
+        // The air drag and the weight are kept; the air drag rides SIM on
+        // the grade it was last told, flat if none.
+        let wind_weight = [Control::Wind { cw_hundredths: 40 }, Control::Weight { rider_g: 80_000, bike_g: 9_000 }];
+        let (same, road) = watts_after(&wind_weight);
+        assert_eq!(same, free);
+        assert_eq!((road.cw_hundredths, road.weight_g), (Some(40), Some((80_000, 9_000))));
+        let (still_up, _) = watts_after(&[Control::Grade { hundredths: 500, crr_e5: 400 }, wind_weight[0], wind_weight[1]]);
+        assert_eq!(still_up, up);
+        // An air drag sent in ERG leaves ERG, as a trainer's would.
+        let (erg, _) = watts_after(&[Control::TargetPower(300)]);
+        assert!(erg > 280, "{erg}");
+        let (left, _) = watts_after(&[Control::TargetPower(300), wind_weight[0]]);
+        assert_eq!(left, free, "SIM on the flat");
+        // The weight alone leaves ERG alone.
+        let (kept, _) = watts_after(&[Control::TargetPower(300), wind_weight[1]]);
+        assert_eq!(kept, erg);
+        // A release forgets the grade: an air drag after it rides flat.
+        let grade_release_wind = [Control::Grade { hundredths: 500, crr_e5: 400 }, Control::Release, wind_weight[0]];
+        let (flat, road) = watts_after(&grade_release_wind);
+        assert_eq!(flat, free);
+        assert_eq!((road.grade_hundredths, road.crr_e5, road.cw_hundredths), (None, None, Some(40)));
     }
 
     #[test]

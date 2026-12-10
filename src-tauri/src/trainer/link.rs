@@ -71,6 +71,9 @@ pub struct Identity {
     /// page 0x36, BLE FTMS Target Setting Features. None until it said — a
     /// trainer that never says is taken at its word when it acknowledges.
     pub target_power: Option<bool>,
+    /// Whether it says it can simulate a road (SIM): FE-C page 0x36 bit 2,
+    /// BLE FTMS Target Setting Features bit 13. None until it said.
+    pub simulation: Option<bool>,
 }
 
 impl Identity {
@@ -86,6 +89,7 @@ impl Identity {
             model: None,
             firmware: None,
             target_power: None,
+            simulation: None,
         }
     }
 }
@@ -125,6 +129,17 @@ pub enum Control {
     /// resistance; BLE FTMS sends Reset, which also hands control back, so
     /// the link takes control again before the next control.
     Release,
+    /// SIM: the road's grade in 0.01 % (−200 % … +200 % on FE-C) and its
+    /// rolling resistance in 10⁻⁵ (asphalt 0.004 = 400). FE-C page 0x33;
+    /// FTMS 0x11, with the last `Wind`.
+    Grade { hundredths: i16, crr_e5: u16 },
+    /// SIM: the air drag the trainer adds, Cw in 0.01 kg/m, with no wind and
+    /// no drafting. FE-C page 0x32; FTMS 0x11, with the last `Grade`.
+    Wind { cw_hundredths: u8 },
+    /// SIM: the rider's and the bike's weight, in grams, for the trainer's
+    /// own sum of a climb. FE-C page 0x37 only: FTMS carries no weight, so a
+    /// BLE link refuses it at once and the trainer keeps whatever it holds.
+    Weight { rider_g: u32, bike_g: u32 },
 }
 
 /// Names one `send`, to match its outcome.
@@ -144,7 +159,8 @@ pub enum ControlOutcome {
     /// It went out and no answer came within the profile's
     /// `control_answer_timeout`. It may still land later.
     TimedOut,
-    /// It never went out: the link was lost, failed, or not yet connected.
+    /// It never went out: the link was lost, failed, or not yet connected,
+    /// or its protocol has no such control (a weight over BLE FTMS).
     Refused,
 }
 

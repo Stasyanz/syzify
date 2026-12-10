@@ -30,6 +30,13 @@ pub fn parse_target_power_supported(value: &[u8]) -> Option<bool> {
     Some(settings[0] & 0x08 != 0)
 }
 
+/// The same value's target setting bit 13, "indoor bike simulation
+/// parameters supported" — SIM. None when too short to say.
+pub fn parse_simulation_supported(value: &[u8]) -> Option<bool> {
+    let settings = value.get(4..8)?;
+    Some(settings[1] & 0x20 != 0)
+}
+
 /// The Bluetooth base UUID with the 16-bit part zeroed.
 const BASE_UUID: u128 = 0x0000_0000_0000_1000_8000_0080_5F9B_34FB;
 const SHORT_MASK: u128 = 0xFFFF_FFFF_u128 << 96;
@@ -183,19 +190,57 @@ pub const OP_RESET: u8 = 0x01;
 pub const OP_SET_TARGET_RESISTANCE: u8 = 0x04;
 pub const OP_SET_TARGET_POWER: u8 = 0x05;
 pub const OP_START: u8 = 0x07;
+pub const OP_SET_SIMULATION: u8 = 0x11;
 const OP_RESPONSE: u8 = 0x80;
 pub const RESULT_SUCCESS: u8 = 0x01;
 /// Another client holds the trainer, or a Reset took our control away.
 pub const RESULT_CONTROL_NOT_PERMITTED: u8 = 0x05;
+
+/// The road FTMS 0x11 carries whole, where FE-C has a page for each part:
+/// a SIM control changes its part and the write sends all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Road {
+    pub hundredths: i16,
+    pub crr_e5: u16,
+    pub cw_hundredths: u8,
+}
+
+impl Road {
+    /// Flat asphalt with FE-C's default air drag (0.51 kg/m), until the
+    /// session says otherwise.
+    pub const DEFAULT: Road = Road { hundredths: 0, crr_e5: 400, cw_hundredths: 51 };
+
+    /// This road with a `Grade` or a `Wind` taken in. A release ends the
+    /// ride's road: the next SIM starts from the default, not from a grade
+    /// of the ride before. Anything else leaves it.
+    pub fn with(self, control: Control) -> Road {
+        match control {
+            Control::Grade { hundredths, crr_e5 } => Road { hundredths, crr_e5, ..self },
+            Control::Wind { cw_hundredths } => Road { cw_hundredths, ..self },
+            Control::Release => Road::DEFAULT,
+            _ => self,
+        }
+    }
+}
 
 /// The control point write for a control: ERG is Set Target Power (W,
 /// SINT16); resistance is Set Target Resistance Level (UINT8, 0.1 per
 /// unit, so 0–100 % reads 0.0–10.0 — trainers scale it their own way, and
 /// the MVP does not use it); letting go is Reset, proven on the Avanti,
 /// which also takes our control away: the link asks for it again before
-/// the next control.
-pub fn control_write(control: Control) -> Vec<u8> {
+/// the next control. SIM is Set Indoor Bike Simulation Parameters with
+/// `road` and the control's part of it: wind speed (none), grade in 0.01 %,
+/// Crr in 10⁻⁴, Cw in 0.01 kg/m. A weight has no write (empty): FTMS
+/// carries none.
+pub fn control_write(control: Control, road: Road) -> Vec<u8> {
     match control {
+        Control::Grade { .. } | Control::Wind { .. } => {
+            let road = road.with(control);
+            let [glo, ghi] = road.hundredths.to_le_bytes();
+            let crr = ((u32::from(road.crr_e5) + 5) / 10).min(255) as u8;
+            vec![OP_SET_SIMULATION, 0x00, 0x00, glo, ghi, crr, road.cw_hundredths]
+        }
+        Control::Weight { .. } => Vec::new(),
         Control::TargetPower(w) => {
             let [lo, hi] = (w.min(i16::MAX as u16) as i16).to_le_bytes();
             vec![OP_SET_TARGET_POWER, lo, hi]
@@ -309,6 +354,10 @@ mod tests {
         assert_eq!(parse_target_power_supported(&[0x83, 0x14, 0, 0, 0x0C, 0x20, 0, 0]), Some(true));
         assert_eq!(parse_target_power_supported(&[0xFF, 0xFF, 0xFF, 0xFF, 0x04, 0, 0, 0]), Some(false), "resistance only");
         assert_eq!(parse_target_power_supported(&[0x83, 0x14, 0, 0, 0x08]), None, "too short");
+        // Bit 13: the Avanti's own value says it simulates.
+        assert_eq!(parse_simulation_supported(&[0x83, 0x14, 0, 0, 0x0C, 0x20, 0, 0]), Some(true));
+        assert_eq!(parse_simulation_supported(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xDF, 0xFF, 0xFF]), Some(false));
+        assert_eq!(parse_simulation_supported(&[0x83, 0x14, 0, 0, 0x0C, 0x20, 0]), None, "too short");
     }
 
     #[test]
@@ -331,10 +380,24 @@ mod tests {
 
     #[test]
     fn control_writes() {
-        assert_eq!(control_write(Control::TargetPower(150)), vec![0x05, 0x96, 0x00]);
-        assert_eq!(control_write(Control::TargetPower(u16::MAX)), vec![0x05, 0xFF, 0x7F], "clamped to SINT16");
-        assert_eq!(control_write(Control::Resistance(250)), vec![0x04, 100]);
-        assert_eq!(control_write(Control::Release), vec![0x01]);
+        let road = Road::DEFAULT;
+        assert_eq!(control_write(Control::TargetPower(150), road), vec![0x05, 0x96, 0x00]);
+        assert_eq!(control_write(Control::TargetPower(u16::MAX), road), vec![0x05, 0xFF, 0x7F], "clamped to SINT16");
+        assert_eq!(control_write(Control::Resistance(250), road), vec![0x04, 100]);
+        assert_eq!(control_write(Control::Release, road), vec![0x01]);
+        // SIM as the spike sent it to the Avanti: +5.00 % = 500, Crr 0.004
+        // = 40, Cw 0.51 = 51.
+        let five = Control::Grade { hundredths: 500, crr_e5: 400 };
+        assert_eq!(control_write(five, road), vec![0x11, 0, 0, 0xF4, 0x01, 40, 51]);
+        assert_eq!(control_write(Control::Grade { hundredths: -300, crr_e5: 405 }, road)[3..6], [0xD4, 0xFE, 41], "−3 %, Crr to the nearest, not down");
+        assert_eq!(control_write(Control::Grade { hundredths: 0, crr_e5: u16::MAX }, road)[5], 255);
+        // The wind keeps the grade it had, and the grade the wind.
+        let windy = road.with(Control::Wind { cw_hundredths: 30 });
+        assert_eq!(control_write(five, windy), vec![0x11, 0, 0, 0xF4, 0x01, 40, 30]);
+        assert_eq!(control_write(Control::Wind { cw_hundredths: 30 }, road.with(five)), vec![0x11, 0, 0, 0xF4, 0x01, 40, 30]);
+        assert_eq!(road.with(five).with(Control::TargetPower(150)), road.with(five), "ERG keeps it");
+        assert_eq!(windy.with(five).with(Control::Release), Road::DEFAULT, "a release forgets it");
+        assert!(control_write(Control::Weight { rider_g: 80_000, bike_g: 9_000 }, road).is_empty(), "FTMS has no weight");
     }
 
     #[test]

@@ -56,6 +56,14 @@ pub enum StartAfterReconnect {
     MayFail,
 }
 
+/// Where a trainer's resistance bottoms out: its flywheel's own drag, which
+/// no downhill grade can take away. Measured at one speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DescentFloor {
+    pub watts: u16,
+    pub kmh: u8,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct TrainerProfile {
     /// Stable id, e.g. "elite-avanti".
@@ -79,6 +87,18 @@ pub struct TrainerProfile {
     pub link_drops_routine: bool,
     /// How long to keep trying to release the brake at the end.
     pub release_budget: Duration,
+    /// SIM: resend the grade this often while it is unchanged; None when
+    /// the trainer holds one grade for good (it is still sent again after a
+    /// drop).
+    pub sim_resend: Option<Duration>,
+    /// SIM: the trainer uses the rider's and bike's weight it is sent on
+    /// FE-C 0x37, so a ride over ANT+ starts by sending them. FTMS has no
+    /// weight: over BLE the link refuses one, so a controller sends it only
+    /// over ANT+ (and never resends a refusal).
+    pub takes_weight: bool,
+    /// SIM: the least the trainer resists on a descent, if measured: below
+    /// it, the speed is the physics model's alone.
+    pub descent_floor: Option<DescentFloor>,
 }
 
 /// The profile for a model nobody characterised. Resends well inside the
@@ -95,6 +115,13 @@ pub static GENERIC: TrainerProfile = TrainerProfile {
     control_answer_timeout: Duration::from_secs(3),
     link_drops_routine: true,
     release_budget: Duration::from_secs(15),
+    // A trainer that let go of a grade would leave the rider riding free:
+    // resend it, as the ERG target, if less often.
+    sim_resend: Some(Duration::from_secs(5)),
+    // FE-C defines the page, and the rider's real weight is harmless where
+    // it is ignored.
+    takes_weight: true,
+    descent_floor: None,
 };
 
 /// Elite Avanti (COG), firmware 3.7, characterised 2026-10-20 … 11-11 with
@@ -120,6 +147,14 @@ pub static ELITE_AVANTI: TrainerProfile = TrainerProfile {
     link_drops_routine: true,
     // The 0 % release needed a second try; three tries once failed.
     release_budget: Duration::from_secs(15),
+    // SIM, firmware 4.2 (2026-12-10): one grade held 75 s without a resend,
+    // over both radios.
+    sim_resend: None,
+    // 0x37 changed the mass it rides: 111–113 kg implied without it, the
+    // 78–79 kg sent with it; it keeps the last one for every app, BLE too.
+    takes_weight: true,
+    // −3 % at 28 km/h still took 93 W: the flywheel's drag.
+    descent_floor: Some(DescentFloor { watts: 93, kmh: 28 }),
 };
 
 /// Every characterised model, searched in order.
@@ -184,6 +219,9 @@ mod tests {
         assert_eq!(p.control_answer_timeout, Duration::from_secs(5));
         assert!(p.link_drops_routine);
         assert_eq!(p.release_budget, Duration::from_secs(15));
+        assert_eq!(p.sim_resend, None, "holds a grade");
+        assert!(p.takes_weight);
+        assert_eq!(p.descent_floor, Some(DescentFloor { watts: 93, kmh: 28 }));
     }
 
     #[test]
@@ -195,6 +233,9 @@ mod tests {
         assert!(p.control_answer_timeout <= Duration::from_secs(3), "never hang on an answer");
         assert!(p.link_drops_routine);
         assert!(p.release_budget >= Duration::from_secs(15));
+        assert!(p.sim_resend.is_some_and(|r| r <= Duration::from_secs(5)), "a grade it may let go is resent");
+        assert!(p.takes_weight, "sending the real weight costs nothing");
+        assert_eq!(p.descent_floor, None, "not measured");
         assert!(p.matches.is_empty(), "picked only when nothing else is");
     }
 
