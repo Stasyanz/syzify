@@ -6,6 +6,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Added
+- A Profile tab in Settings, between Vault and Garage, keeps your weight and
+  height (#360). They are shown and typed in your units (kg and cm, or lb and
+  inches) and stored in your vault, encrypted with it when the database is.
+  Riding a route on a smart trainer, the next step of indoor training, uses
+  them: the weight for climbs and the trainer, the height for air drag.
+
 ## [0.15.2] - 2026-12-05
 
 ### Fixed

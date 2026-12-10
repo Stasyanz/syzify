@@ -11,6 +11,11 @@ import {
   toWeight,
   weightUnit,
   LB_PER_KG,
+  CM_PER_IN,
+  fromWeight,
+  heightUnit,
+  toHeight,
+  fromHeight,
   M_PER_MILE,
   FT_PER_M,
   unitLabel,
@@ -81,6 +86,18 @@ describe("unit conversions", () => {
     expect(speedUnit()).toBe("km/h");
     expect(toDistance(5000)).toBeCloseTo(5, 9); // metres → km
     expect(toElevation(120)).toBe(120);
+  });
+
+  it("weighs and measures a rider in either system, both ways (#360)", () => {
+    useUnitsStore.setState({ mode: "metric" });
+    expect([weightUnit(), heightUnit()]).toEqual(["kg", "cm"]);
+    expect([toHeight(180), fromHeight(180), fromWeight(72.5)]).toEqual([180, 180, 72.5]);
+    useUnitsStore.setState({ mode: "imperial" });
+    expect(heightUnit()).toBe("in");
+    expect(toHeight(CM_PER_IN * 70)).toBeCloseTo(70, 9);
+    expect(fromHeight(70)).toBeCloseTo(177.8, 9);
+    expect(fromWeight(toWeight(81.3))).toBeCloseTo(81.3, 9);
+    expect(fromHeight(toHeight(183))).toBeCloseTo(183, 9);
   });
 
   it("imperial converts and round-trips without drift", () => {

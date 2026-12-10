@@ -11,6 +11,7 @@ export const M_PER_100YD = 91.44;
 export const FT_PER_M = 3.280839895;
 export const MPH_PER_MPS = 2.2369362921;
 export const LB_PER_KG = 2.2046226218;
+export const CM_PER_IN = 2.54;
 
 /** Read the persisted preference, defaulting to "metric".
  * localStorage is absent in node test environments — fall back quietly. */
@@ -80,6 +81,26 @@ export function toWeight(kg: number): number {
   return isImperial() ? kg * LB_PER_KG : kg;
 }
 
+/** The display weight number (kg or lb) → kilograms. */
+export function fromWeight(shown: number): number {
+  return isImperial() ? shown / LB_PER_KG : shown;
+}
+
+/** A rider's height: centimetres, or inches. */
+export function heightUnit(): "cm" | "in" {
+  return isImperial() ? "in" : "cm";
+}
+
+/** Centimetres → the display height number (cm or in). */
+export function toHeight(cm: number): number {
+  return isImperial() ? cm / CM_PER_IN : cm;
+}
+
+/** The display height number (cm or in) → centimetres. */
+export function fromHeight(shown: number): number {
+  return isImperial() ? shown * CM_PER_IN : shown;
+}
+
 /** The symbols the units above and the formatters speak in. A symbol is
  * what logic compares; `unitLabel` is what the screen shows. Each is the
  * English text but "strokes/min", which English, like steps, writes "spm". */
@@ -88,6 +109,7 @@ export type UnitSymbol =
   | ReturnType<typeof elevationUnit>
   | ReturnType<typeof speedUnit>
   | ReturnType<typeof weightUnit>
+  | ReturnType<typeof heightUnit>
   | "yd" | "bpm" | "W" | "rpm" | "spm" | "strokes/min" | "kcal" | "h" | "min" | "mm";
 
 const UNIT_KEYS: Record<UnitSymbol, Extract<MessageKey, `units.${string}`>> = {
@@ -100,6 +122,8 @@ const UNIT_KEYS: Record<UnitSymbol, Extract<MessageKey, `units.${string}`>> = {
   mph: "units.mph",
   kg: "units.kg",
   lb: "units.lb",
+  cm: "units.cm",
+  in: "units.in",
   bpm: "units.bpm",
   W: "units.w",
   rpm: "units.rpm",

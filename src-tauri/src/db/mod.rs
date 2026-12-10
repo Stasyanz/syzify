@@ -16,6 +16,7 @@ pub mod photos;
 pub mod plugins;
 pub mod power_curve;
 pub mod raw_files;
+pub mod rider;
 pub mod segment_efforts;
 pub mod segments;
 pub mod settings;

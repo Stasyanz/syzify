@@ -48,6 +48,8 @@ export const en = {
   "units.mph": "mph",
   "units.kg": "kg",
   "units.lb": "lb",
+  "units.cm": "cm",
+  "units.in": "in",
   "units.bpm": "bpm",
   "units.w": "W",
   "units.rpm": "rpm",
@@ -680,6 +682,7 @@ export const en = {
   // The Settings tabs (lib/settingsTabs.ts).
   "settings.tab.general": "General",
   "settings.tab.vault": "Vault",
+  "settings.tab.profile": "Profile",
   "settings.tab.garage": "Garage",
   "settings.tab.plugins": "Plugins",
   "settings.tab.about": "About",
@@ -949,6 +952,19 @@ export const en = {
   "settings.plugins.uninstalled": "Uninstalled “{name}”.",
   "settings.plugins.uninstallFailed": "Uninstall failed: {error}",
   // Settings → Garage (components/settings/Garage.tsx).
+  "settings.profile.title": "Rider profile",
+  "settings.profile.hint": "For riding a route on a smart trainer. Kept in your vault, with the rest of your data.",
+  "settings.profile.weight": "Weight",
+  "settings.profile.weightHint": "Makes climbs as hard as they would be, and is sent to the trainer",
+  "settings.profile.height": "Height",
+  "settings.profile.heightHint": "Sets the air drag on flats and descents",
+  "settings.profile.save": "Save",
+  "settings.profile.saved": "Profile saved",
+  "settings.profile.notANumber": "Enter a number, or leave the field empty",
+  // {unit} is the unit symbol shown beside the field (kg or lb, cm or in).
+  "settings.profile.weightRange": "Weight must be between {min} and {max} {unit}",
+  "settings.profile.heightRange": "Height must be between {min} and {max} {unit}",
+  "settings.profile.loadFailed": "Could not read the profile: {error}",
   "settings.garage.title": "Garage",
   "settings.garage.hint": "Your bikes, shoes and other gear, with the mileage their activities add up to",
   "settings.garage.add": "Add gear",
@@ -1206,6 +1222,9 @@ export const en = {
   "error.backup.createFailed": "Failed to create backup file: {detail}",
   "error.encryption.alreadyEnabled": "Encryption is already enabled",
   // {plugin} is the plugin's name.
+  // {min} and {max} are the limits, in kg and in cm.
+  "error.rider.weightOutOfRange": "Weight must be between {min} and {max} kg",
+  "error.rider.heightOutOfRange": "Height must be between {min} and {max} cm",
   "error.plugins.turnedOff":
     "{plugin} was turned off: it now holds what you did not agree to, marked “new” in Settings → Plugins. Enable it again there once you do",
   "error.encryption.noScope": "Select at least one thing to encrypt",

@@ -43,6 +43,7 @@ import { VaultLocation } from "../components/settings/VaultLocation";
 import { MonitoringData } from "../components/settings/MonitoringData";
 import { WatchFolders } from "../components/settings/WatchFolders";
 import { Garage } from "../components/settings/Garage";
+import { RiderProfile } from "../components/settings/RiderProfile";
 import { PluginRegistry } from "../components/settings/PluginRegistry";
 import {
   DEFAULT_SETTINGS_TAB,
@@ -765,6 +766,8 @@ export function SettingsPage() {
             <WatchFolders />
           </section>
         )}
+
+        {tab === "profile" && <RiderProfile />}
 
         {tab === "garage" && (
           <div role="tabpanel" id="settings-panel-garage" aria-labelledby="settings-tab-garage">

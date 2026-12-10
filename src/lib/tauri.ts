@@ -40,6 +40,7 @@ import type {
   PluginEndpoint,
   PluginContribution,
   PluginTurnedOff,
+  RiderProfile,
   ViewSpec,
   MonitoringSummary,
   RecoveryNight,
@@ -236,6 +237,12 @@ export const api = {
     invoke<ScanPreview>("preview_watch_folders"),
 
   // Settings (key-value)
+  getRiderProfile: () =>
+    invoke<RiderProfile>("get_rider_profile"),
+
+  setRiderProfile: (profile: RiderProfile) =>
+    invoke<void>("set_rider_profile", { profile }),
+
   getSetting: (key: string) =>
     invoke<string | null>("get_setting", { key }),
 

@@ -7,6 +7,7 @@ pub mod monitoring;
 pub mod photos;
 pub mod plugins;
 pub mod recovery;
+pub mod rider;
 pub mod segments;
 pub mod settings;
 pub mod tiles;

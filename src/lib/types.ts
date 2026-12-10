@@ -1,5 +1,11 @@
 import { t, type Translator } from "./i18n";
 
+/** The rider's weight and height (#360), stored in kg and cm; null = unset. */
+export interface RiderProfile {
+  weight_kg: number | null;
+  height_cm: number | null;
+}
+
 /** What a command errs with (src-tauri/src/error.rs), as a rejection or in a
  * DTO's field: said through `errorText`, never read by its fields. */
 export interface CommandError {

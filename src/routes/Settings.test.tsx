@@ -22,6 +22,7 @@ vi.mock("../lib/tauri", () => ({
     restoreVault: vi.fn(),
     getVaultError: vi.fn(),
     restartApp: vi.fn(async () => {}),
+    getRiderProfile: vi.fn(async () => ({ weight_kg: 72, height_cm: null })),
   },
 }));
 vi.mock("../stores/confirmStore", () => ({ confirmDialog: vi.fn(async () => true) }));
@@ -135,11 +136,11 @@ describe("SettingsPage tabs", () => {
     useBusyStore.setState({ running: {}, lastError: {} });
   });
 
-  it("opens on General with the five tabs and only that section", async () => {
+  it("opens on General with the six tabs and only that section", async () => {
     renderAt("/settings");
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["General", "Vault", "Garage", "Plugins", "About"]);
-    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["General", "Vault", "Profile", "Garage", "Plugins", "About"]);
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false"]);
     expect(rows()).toEqual([
       "Theme",
       "Language",
@@ -152,13 +153,20 @@ describe("SettingsPage tabs", () => {
     await waitFor(() => expect(screen.getByText(/Cached map tiles on disk: 2 KB/)).toBeTruthy());
     expect(screen.getByRole("button", { name: /Clear Cache/ })).toBeTruthy();
     // Only the open tab is in the Tab order; the panel is tied to its tab.
-    expect(screen.getAllByRole("tab").map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(screen.getAllByRole("tab").map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-controls"))).toEqual([
-      screen.getByRole("tabpanel").id, null, null, null, null,
+      screen.getByRole("tabpanel").id, null, null, null, null, null,
     ]);
     const panel = screen.getByRole("tabpanel");
     expect(panel.getAttribute("aria-labelledby")).toBe(screen.getByRole("tab", { name: "General" }).id);
     expect(screen.queryByText(/Version/)).toBeNull();
+  });
+
+  it("opens the rider profile on its own tab (#360)", async () => {
+    renderAt("/settings?tab=profile");
+    expect(screen.getByRole("tab", { name: "Profile" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(screen.getByRole("tab", { name: "Profile" }).id);
+    await waitFor(() => expect((screen.getByLabelText("Weight") as HTMLInputElement).value).toBe("72"));
   });
 
   it("lists each import data source as a row of General", async () => {
@@ -581,6 +589,7 @@ describe("SettingsPage tabs", () => {
       expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual([
         "Общие",
         "Хранилище",
+        "Профиль",
         "Гараж",
         "Плагины",
         "О программе",

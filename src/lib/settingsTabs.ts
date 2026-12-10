@@ -7,6 +7,7 @@ import type { MessageKey } from "../locales/types";
 export const SETTINGS_TABS = [
   { id: "general", labelKey: "settings.tab.general" },
   { id: "vault", labelKey: "settings.tab.vault" },
+  { id: "profile", labelKey: "settings.tab.profile" },
   { id: "garage", labelKey: "settings.tab.garage" },
   { id: "plugins", labelKey: "settings.tab.plugins" },
   { id: "about", labelKey: "settings.tab.about" },

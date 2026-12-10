@@ -310,7 +310,7 @@ describe("the dictionaries", () => {
     ru: ["training.setup.viaBle"],
     it: [
       "units.km", "units.mi", "units.m", "units.ft", "units.yd", "units.kmh", "units.mph", "units.kg",
-      "units.lb", "units.bpm", "units.w", "units.rpm", "units.kcal", "units.h", "units.min", "units.mm",
+      "units.lb", "units.cm", "units.in", "units.bpm", "units.w", "units.rpm", "units.kcal", "units.h", "units.min", "units.mm",
       "sport.triathlon", "sport.cardio", "sport.yoga", "sport.snowboard", "sport.golf",
       // A merged event's title (#240), the sport's name.
       "title.event.triathlon", "title.event.duathlon",
