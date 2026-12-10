@@ -23,7 +23,7 @@ const road: GearItem = {
   model: "Ultimate",
   purchased_at: null,
   initial_distance_m: 0,
-  distance_limit_m: null,
+  distance_limit_m: null, weight_kg: null,
   retired_at: null,
   notes: null,
   created_at: "2026-10-01T10:00:00",

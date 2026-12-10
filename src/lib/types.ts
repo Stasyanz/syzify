@@ -398,6 +398,8 @@ export interface Gear {
   initial_distance_m: number;
   /** Wear warning threshold; null = none. */
   distance_limit_m: number | null;
+  /** A bike's weight in kg (#361); null = not given, and always for other kinds. */
+  weight_kg: number | null;
   retired_at: string | null;
   notes: string | null;
   created_at: string;
@@ -413,6 +415,8 @@ export interface GearInput {
   purchased_at: string | null;
   initial_distance_m: number;
   distance_limit_m: number | null;
+  /** A bike's weight in kg (#361); null = not given, and always for other kinds. */
+  weight_kg: number | null;
   notes: string | null;
   default_for: SportType[];
   /** What puts an activity on this item at import, before the sport

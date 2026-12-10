@@ -6,8 +6,8 @@ import { api } from "../../lib/tauri";
 import { commandError } from "../../test/commandError";
 import { useToastStore } from "../../stores/toastStore";
 import { useLanguageStore } from "../../lib/i18n";
-import { toHeight, toWeight, useUnitsStore } from "../../lib/units";
-import { HEIGHT_CM, RiderProfile, WEIGHT_KG, parsedValue, shownRange, shownValue } from "./RiderProfile";
+import { shownRange, toHeight, toWeight, useUnitsStore } from "../../lib/units";
+import { HEIGHT_CM, RiderProfile, WEIGHT_KG, parsedValue, shownValue } from "./RiderProfile";
 
 vi.mock("../../lib/tauri", () => ({
   api: { getRiderProfile: vi.fn(), setRiderProfile: vi.fn() },

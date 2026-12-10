@@ -35,7 +35,7 @@ const gearItem = (id: string, name: string, kind: GearItem["kind"], activities: 
   model: null,
   purchased_at: null,
   initial_distance_m: 0,
-  distance_limit_m: null,
+  distance_limit_m: null, weight_kg: null,
   retired_at: retired ? "2026-01-01T00:00:00" : null,
   notes: null,
   created_at: "2026-01-01T00:00:00",

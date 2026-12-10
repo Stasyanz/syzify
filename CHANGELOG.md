@@ -12,6 +12,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   inches) and stored in your vault, encrypted with it when the database is.
   Riding a route on a smart trainer, the next step of indoor training, uses
   them: the weight for climbs and the trainer, the height for air drag.
+- A bike in the Garage can have a weight (#361), in kg or lb, for the same
+  ride: it is added to yours. Other kinds of gear have no weight field.
 
 ## [0.15.2] - 2026-12-05
 

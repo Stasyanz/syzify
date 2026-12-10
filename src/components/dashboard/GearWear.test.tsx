@@ -19,7 +19,7 @@ const shoes = (id: string, name: string, km: number, limitKm: number | null, ret
   model: null,
   purchased_at: null,
   initial_distance_m: 0,
-  distance_limit_m: limitKm == null ? null : limitKm * 1000,
+  distance_limit_m: limitKm == null ? null : limitKm * 1000, weight_kg: null,
   retired_at: retired ? "2026-01-01T00:00:00" : null,
   notes: null,
   created_at: "2026-01-01T00:00:00",

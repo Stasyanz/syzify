@@ -46,6 +46,8 @@ pub struct Gear {
     pub initial_distance_m: f64,
     /// Wear warning threshold; None = no warning.
     pub distance_limit_m: Option<f64>,
+    /// A bike's weight in kg (#361), for SIM; None = not given.
+    pub weight_kg: Option<f64>,
     pub retired_at: Option<String>,
     pub notes: Option<String>,
     pub created_at: String,
@@ -62,6 +64,9 @@ pub struct GearInput {
     pub purchased_at: Option<String>,
     pub initial_distance_m: f64,
     pub distance_limit_m: Option<f64>,
+    /// A bike's weight in kg (#361); ignored for any other kind.
+    #[serde(default)]
+    pub weight_kg: Option<f64>,
     pub notes: Option<String>,
     /// Sport types (the app's snake_case ids) this item is the default
     /// for. Replaces the item's previous defaults; a sport named here is
@@ -137,6 +142,9 @@ pub const MAX_GEAR_NAME_CHARS: usize = 60;
 pub const MAX_GEAR_FIELD_CHARS: usize = 60;
 pub const MAX_GEAR_NOTES_CHARS: usize = 2000;
 
+/// The weights a bike may have, in kg (#361).
+pub const BIKE_WEIGHT_KG: std::ops::RangeInclusive<f64> = 3.0..=50.0;
+
 /// The value, or `Err(max)` when it is longer — the caller names the field.
 fn capped(value: Option<String>, max: usize) -> Result<Option<String>, usize> {
     match value {
@@ -167,6 +175,15 @@ impl GearInput {
             if !limit.is_finite() || limit <= 0.0 {
                 return Err(CommandError::coded("gear.distanceLimit", "Distance limit must be more than zero"));
             }
+        }
+        // Only a bike carries a weight: the field is a bike's, and SIM adds it
+        // to the rider's.
+        let weight_kg = self.weight_kg.filter(|_| self.kind == GearKind::Bike);
+        if weight_kg.is_some_and(|w| !BIKE_WEIGHT_KG.contains(&w)) {
+            let (min, max) = (*BIKE_WEIGHT_KG.start(), *BIKE_WEIGHT_KG.end());
+            return Err(CommandError::coded("gear.weightRange", format!("Bike weight must be between {min} and {max} kg"))
+                .param("min", min)
+                .param("max", max));
         }
         let purchased_at = match blank_to_none(&self.purchased_at) {
             Some(d) => {
@@ -222,6 +239,7 @@ impl GearInput {
             purchased_at,
             initial_distance_m: self.initial_distance_m,
             distance_limit_m: self.distance_limit_m,
+            weight_kg,
             notes: capped(blank_to_none(&self.notes), MAX_GEAR_NOTES_CHARS).map_err(|max| {
                 CommandError::coded("gear.notesTooLong", format!("Notes is longer than {max} characters")).param("count", max)
             })?,
@@ -275,6 +293,40 @@ pub struct GearItem {
 mod tests {
     use super::*;
 
+    fn bike_weighing(kind: GearKind, weight_kg: Option<f64>) -> GearInput {
+        GearInput {
+            kind,
+            name: "Road".into(),
+            brand: None,
+            model: None,
+            purchased_at: None,
+            initial_distance_m: 0.0,
+            distance_limit_m: None,
+            weight_kg,
+            notes: None,
+            default_for: vec![],
+            rules: vec![],
+        }
+    }
+
+    /// A bike's weight is kept inside 3–50 kg and refused, coded, outside;
+    /// any other kind carries none, whatever it was sent (#361).
+    #[test]
+    fn a_bike_weight_is_checked_and_only_a_bike_keeps_one() {
+        assert_eq!(bike_weighing(GearKind::Bike, Some(8.2)).normalized().unwrap().weight_kg, Some(8.2));
+        assert_eq!(bike_weighing(GearKind::Bike, None).normalized().unwrap().weight_kg, None);
+        for w in [3.0, 50.0] {
+            assert!(bike_weighing(GearKind::Bike, Some(w)).normalized().is_ok(), "{w}");
+        }
+        for w in [2.9, 50.1, f64::NAN] {
+            let e = bike_weighing(GearKind::Bike, Some(w)).normalized().unwrap_err();
+            assert_eq!(e.code, Some("gear.weightRange"), "{w}");
+            assert_eq!(e.message, "Bike weight must be between 3 and 50 kg");
+        }
+        assert_eq!(bike_weighing(GearKind::Shoes, Some(0.3)).normalized().unwrap().weight_kg, None);
+        assert_eq!(bike_weighing(GearKind::Other, Some(80.0)).normalized().unwrap().weight_kg, None);
+    }
+
     fn input() -> GearInput {
         GearInput {
             kind: GearKind::Bike,
@@ -284,6 +336,7 @@ mod tests {
             purchased_at: Some(" 2025-03-01 ".into()),
             initial_distance_m: 1200.0,
             distance_limit_m: None,
+            weight_kg: None,
             notes: None,
             default_for: vec![" ride".into(), "ride".into(), "".into(), "mountain_bike".into()],
             rules: vec![

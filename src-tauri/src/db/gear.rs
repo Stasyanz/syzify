@@ -4,7 +4,7 @@ use crate::models::activity::ActivityFilters;
 use crate::models::gear::{Gear, GearInput, GearItem, GearKind, GearStats, GearTargets, MovedFrom};
 
 const GEAR_COLUMNS: &str = "id, kind, name, brand, model, purchased_at, initial_distance_m, \
-    distance_limit_m, retired_at, notes, created_at";
+    distance_limit_m, retired_at, notes, created_at, weight_kg";
 
 fn row_to_gear(row: &rusqlite::Row) -> Result<Gear> {
     let kind: String = row.get(1)?;
@@ -20,6 +20,7 @@ fn row_to_gear(row: &rusqlite::Row) -> Result<Gear> {
         retired_at: row.get(8)?,
         notes: row.get(9)?,
         created_at: row.get(10)?,
+        weight_kg: row.get(11)?,
     })
 }
 
@@ -50,14 +51,16 @@ pub fn list(conn: &Connection) -> Result<Vec<GearItem>> {
             .join(", ")
     );
     let mut stmt = conn.prepare(&sql)?;
+    // The totals follow the item's own columns, however many there are.
+    let n = GEAR_COLUMNS.split(',').count();
     let rows = stmt.query_map([], |row| {
         let gear = row_to_gear(row)?;
         let stats = GearStats {
-            activities: row.get(11)?,
-            distance_m: row.get(12)?,
-            duration_s: row.get(13)?,
-            elev_gain_m: row.get(14)?,
-            last_used: row.get(15)?,
+            activities: row.get(n)?,
+            distance_m: row.get(n + 1)?,
+            duration_s: row.get(n + 2)?,
+            elev_gain_m: row.get(n + 3)?,
+            last_used: row.get(n + 4)?,
         };
         Ok((gear, stats))
     })?;
@@ -109,8 +112,8 @@ pub fn insert(conn: &Connection, input: &GearInput) -> Result<Gear> {
     let id = uuid::Uuid::new_v4().to_string();
     tx.execute(
         "INSERT INTO gear (id, kind, name, brand, model, purchased_at, initial_distance_m, \
-                           distance_limit_m, notes) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                           distance_limit_m, notes, weight_kg) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
             input.kind.as_str(),
@@ -121,6 +124,7 @@ pub fn insert(conn: &Connection, input: &GearInput) -> Result<Gear> {
             input.initial_distance_m,
             input.distance_limit_m,
             input.notes,
+            input.weight_kg,
         ],
     )?;
     set_defaults(&tx, &id, &input.default_for)?;
@@ -141,7 +145,7 @@ pub fn update(conn: &Connection, id: &str, input: &GearInput) -> Result<bool> {
     };
     tx.execute(
         "UPDATE gear SET kind = ?2, name = ?3, brand = ?4, model = ?5, purchased_at = ?6, \
-                         initial_distance_m = ?7, distance_limit_m = ?8, notes = ?9 \
+                         initial_distance_m = ?7, distance_limit_m = ?8, notes = ?9, weight_kg = ?10 \
          WHERE id = ?1",
         params![
             id,
@@ -153,6 +157,7 @@ pub fn update(conn: &Connection, id: &str, input: &GearInput) -> Result<bool> {
             input.initial_distance_m,
             input.distance_limit_m,
             input.notes,
+            input.weight_kg,
         ],
     )?;
     let defaults: &[String] = if retired { &[] } else { &input.default_for };
@@ -381,6 +386,7 @@ mod tests {
             purchased_at: None,
             initial_distance_m: 1000.0,
             distance_limit_m: None,
+            weight_kg: None,
             notes: None,
             default_for: vec!["ride".into()],
             rules: vec![],
@@ -471,6 +477,37 @@ mod tests {
         assert_eq!(got.distance_limit_m, Some(5000.0));
         assert_eq!(got.notes.as_deref(), Some("n"));
         assert_eq!(got.created_at, g.created_at);
+    }
+
+    /// `list` reads the totals after the item's own columns by counting
+    /// `GEAR_COLUMNS`' commas: an expression with a comma in it would
+    /// miscount, so the count is held to what SQLite returns.
+    #[test]
+    fn the_gear_columns_count_as_their_commas_say() {
+        let conn = db::test_db();
+        let stmt = conn.prepare(&format!("SELECT {GEAR_COLUMNS} FROM gear")).unwrap();
+        assert_eq!(stmt.column_count(), GEAR_COLUMNS.split(',').count());
+    }
+
+    /// A bike's weight is stored, listed beside the totals (which still
+    /// read right after the extra column), updated and cleared (#361).
+    #[test]
+    fn a_bike_weight_is_stored_listed_updated_and_cleared() {
+        let conn = db::test_db();
+        let mut road = bike("Road");
+        road.weight_kg = Some(8.2);
+        let g = insert(&conn, &road).unwrap();
+        assert_eq!(g.weight_kg, Some(8.2));
+        activity(&conn, "a1", "2026-09-01T08:00:00+03:00", 1000.0, 60.0, None, Some(&g.id));
+        let listed = list(&conn).unwrap();
+        assert_eq!(listed[0].gear.weight_kg, Some(8.2));
+        assert_eq!((listed[0].stats.activities, listed[0].stats.distance_m), (1, 1000.0));
+        road.weight_kg = Some(7.9);
+        assert!(update(&conn, &g.id, &road).unwrap());
+        assert_eq!(get(&conn, &g.id).unwrap().unwrap().weight_kg, Some(7.9));
+        road.weight_kg = None;
+        assert!(update(&conn, &g.id, &road).unwrap());
+        assert_eq!(get(&conn, &g.id).unwrap().unwrap().weight_kg, None);
     }
 
     #[test]

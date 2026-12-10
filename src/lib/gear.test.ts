@@ -11,7 +11,7 @@ const item = (id: string, kind: GearItem["kind"], retired = false): GearItem => 
   model: null,
   purchased_at: null,
   initial_distance_m: 0,
-  distance_limit_m: null,
+  distance_limit_m: null, weight_kg: null,
   retired_at: retired ? "2026-01-01T00:00:00" : null,
   notes: null,
   created_at: "2026-01-01T00:00:00",
@@ -116,7 +116,7 @@ describe("rule labels", () => {
 describe("wornItems", () => {
   const withWear = (id: string, km: number, limitKm: number | null, retired = false): GearItem => ({
     ...item(id, "shoes", retired),
-    distance_limit_m: limitKm == null ? null : limitKm * 1000,
+    distance_limit_m: limitKm == null ? null : limitKm * 1000, weight_kg: null,
     stats: { activities: 1, distance_m: km * 1000, duration_s: 0, elev_gain_m: 0, last_used: null },
   });
 
@@ -153,7 +153,7 @@ describe("wornItems", () => {
 describe("wearTip in the interface language (#233)", () => {
   const worn = (distance_m: number, limit: number | null): GearItem => ({
     ...item("road", "bike"),
-    distance_limit_m: limit,
+    distance_limit_m: limit, weight_kg: null,
     stats: { activities: 1, distance_m, duration_s: 0, elev_gain_m: 0, last_used: null },
   });
 

@@ -90,7 +90,7 @@ describe("EditActivityModal in Russian (#234)", () => {
     vi.mocked(api.listGear).mockResolvedValue([
       {
         id: "road", kind: "bike", name: "road", brand: null, model: null, purchased_at: null, initial_distance_m: 0,
-        distance_limit_m: null, retired_at: null, notes: null, created_at: "2026-01-01T00:00:00",
+        distance_limit_m: null, weight_kg: null, retired_at: null, notes: null, created_at: "2026-01-01T00:00:00",
         stats: { activities: 0, distance_m: 0, duration_s: 0, elev_gain_m: 0, last_used: null },
         default_for: [], rules: [],
       },
@@ -530,7 +530,7 @@ describe("gear", () => {
     model: null,
     purchased_at: null,
     initial_distance_m: 0,
-    distance_limit_m: null,
+    distance_limit_m: null, weight_kg: null,
     retired_at: retired ? "2026-01-01T00:00:00" : null,
     notes: null,
     created_at: "2026-01-01T00:00:00",
@@ -615,7 +615,7 @@ describe("gear refusals and sport changes", () => {
     model: null,
     purchased_at: null,
     initial_distance_m: 0,
-    distance_limit_m: null,
+    distance_limit_m: null, weight_kg: null,
     retired_at: null,
     notes: null,
     created_at: "2026-01-01T00:00:00",

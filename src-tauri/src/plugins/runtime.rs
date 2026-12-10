@@ -1017,6 +1017,7 @@ mod tests {
                     purchased_at: None,
                     initial_distance_m: 0.0,
                     distance_limit_m: None,
+                    weight_kg: None,
                     notes: None,
                     default_for: vec![],
                     rules: vec![],

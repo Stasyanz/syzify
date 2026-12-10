@@ -15,7 +15,7 @@ import {
 import { kindSports, odometerM, rulesSummary, sensorLabel, wearFraction, wearState, wearTip, WEAR_COLORS } from "../../lib/gear";
 import { invalidateActivityData } from "../../lib/activityInvalidation";
 import { formatDistance, formatDurationHM, formatElevation } from "../../lib/format";
-import { useUnits, isImperial, distanceUnit, unitLabel, M_PER_MILE } from "../../lib/units";
+import { useUnits, isImperial, distanceUnit, unitLabel, M_PER_MILE, fromWeight, shownRange, toWeight, weightUnit } from "../../lib/units";
 import { formatDateTime, formatNumber, useRichT, useT, type Translator } from "../../lib/i18n";
 import type { MessageKey } from "../../locales/types";
 import { useToastStore } from "../../stores/toastStore";
@@ -67,6 +67,37 @@ export function distanceInputValue(meters: number | null): string {
   if (meters == null) return "";
   const v = meters / (isImperial() ? M_PER_MILE : 1000);
   return String(Math.round(v * 100) / 100);
+}
+
+/** A bike's weight limits in kg — the backend's (`BIKE_WEIGHT_KG`). */
+export const BIKE_WEIGHT_KG = { min: 3, max: 50 };
+
+/** What the bike-weight field holds, as `readDistanceField` does for a
+ * distance: text left as it opened gives the stored kg back exactly (and is
+ * not held to the shown limits, a little stricter than the stored ones), an
+ * empty field clears it. Text that is not a number is `invalid`; a number
+ * outside the limits in the shown unit is too, with `range` to say them. */
+export interface WeightField {
+  kg: number | null;
+  invalid: boolean;
+  range: { min: number; max: number } | null;
+}
+export function readWeightField(text: string, untouched: string, original: number | null): WeightField {
+  if (text === untouched) return { kg: original, invalid: false, range: null };
+  const t = text.trim();
+  if (t === "") return { kg: null, invalid: false, range: null };
+  const v = Number(t.replace(",", "."));
+  if (!Number.isFinite(v)) return { kg: null, invalid: true, range: null };
+  const range = shownRange(BIKE_WEIGHT_KG, toWeight);
+  if (v < range.min || v > range.max) return { kg: null, invalid: true, range };
+  return { kg: fromWeight(v), invalid: false, range: null };
+}
+
+/** Kilograms as the number the weight input shows (kg or lb, one decimal
+ * at most, no trailing zero). */
+export function weightInputValue(kg: number | null): string {
+  if (kg == null) return "";
+  return String(Math.round(toWeight(kg) * 10) / 10);
 }
 
 function formatDay(iso: string): string {
@@ -387,6 +418,8 @@ export function GearModal({
   // readDistanceField).
   const [initialText0] = useState(() => distanceInputValue(item?.initial_distance_m ?? null));
   const [limitText0] = useState(() => distanceInputValue(item?.distance_limit_m ?? null));
+  const [weightText0] = useState(() => weightInputValue(item?.weight_kg ?? null));
+  const [weight, setWeight] = useState(weightText0);
   const [initial, setInitial] = useState(initialText0);
   const [limit, setLimit] = useState(limitText0);
   const [notes, setNotes] = useState(item?.notes ?? "");
@@ -401,7 +434,10 @@ export function GearModal({
   const retired = item?.retired_at != null;
   const initialField = readDistanceField(initial, initialText0, item?.initial_distance_m ?? null);
   const limitField = readDistanceField(limit, limitText0, item?.distance_limit_m ?? null);
-  const invalid = initialField.invalid || limitField.invalid;
+  // Only a bike has a weight; the field is hidden for anything else.
+  const weightField: WeightField =
+    kind === "bike" ? readWeightField(weight, weightText0, item?.weight_kg ?? null) : { kg: null, invalid: false, range: null };
+  const invalid = initialField.invalid || limitField.invalid || weightField.invalid;
 
   // The kind decides which sports are offered; a default for a sport the
   // new kind does not offer is dropped with the kind.
@@ -421,6 +457,7 @@ export function GearModal({
         purchased_at: purchasedAt || null,
         initial_distance_m: initialField.meters ?? 0,
         distance_limit_m: limitField.meters,
+        weight_kg: weightField.kg,
         notes: notes || null,
         // A retired item is no default for anything (the field is hidden).
         default_for: retired ? [] : defaultFor,
@@ -542,6 +579,29 @@ export function GearModal({
             />
             {limitField.invalid && <p className="mt-1 text-xs" style={{ color: "var(--danger)" }}>{t("settings.garage.enterNumber")}</p>}
           </div>
+          {kind === "bike" && (
+            <div>
+              <label className="text-xs text-muted block mb-1">
+                {t("settings.garage.weightOptional", { unit: unitLabel(weightUnit()) })}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={weight}
+                onChange={(e) => setWeight(e.target.value)}
+                aria-label={t("settings.garage.weight", { unit: unitLabel(weightUnit()) })}
+                aria-invalid={weightField.invalid || undefined}
+                className="w-full text-sm border border-border rounded px-3 py-2"
+              />
+              {weightField.invalid && (
+                <p className="mt-1 text-xs" style={{ color: "var(--danger)" }}>
+                  {weightField.range
+                    ? t("settings.garage.weightRange", { ...weightField.range, unit: unitLabel(weightUnit()) })
+                    : t("settings.garage.enterNumber")}
+                </p>
+              )}
+            </div>
+          )}
           {retired ? (
             <p className="self-end text-xs text-faint">{t("settings.garage.retiredNoDefault")}</p>
           ) : (

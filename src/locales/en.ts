@@ -1026,6 +1026,10 @@ export const en = {
   "settings.garage.initial": "Mileage before Syzify ({unit})",
   "settings.garage.limitOptional": "Replace at ({unit}, optional)",
   "settings.garage.limit": "Replace at ({unit})",
+  // A bike's weight (#361); {unit} is kg or lb.
+  "settings.garage.weightOptional": "Weight ({unit}, optional)",
+  "settings.garage.weight": "Weight ({unit})",
+  "settings.garage.weightRange": "Between {min} and {max} {unit}",
   "settings.garage.enterNumber": "Enter a number",
   "settings.garage.retiredNoDefault": "Retired gear is no default for any sport. Bring it back first.",
   "settings.garage.defaultForLabel": "Default for",
@@ -1254,6 +1258,8 @@ export const en = {
   "error.gear.nameRequired": "Name is required",
   "error.gear.initialDistance": "Initial distance must be zero or more",
   "error.gear.distanceLimit": "Distance limit must be more than zero",
+  // {min} and {max} are kg.
+  "error.gear.weightRange": "Bike weight must be between {min} and {max} kg",
   "error.gear.purchaseDate": "Purchase date must be YYYY-MM-DD",
   // {sport} is a sport's id as the app stores it ("ride").
   "error.gear.unknownSport": "Unknown sport: {sport}",

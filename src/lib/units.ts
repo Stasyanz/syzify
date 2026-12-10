@@ -101,6 +101,13 @@ export function fromHeight(shown: number): number {
   return isImperial() ? shown * CM_PER_IN : shown;
 }
 
+/** Stored limits (kg, cm, …) in the display unit, rounded inward so a value
+ * inside them is inside the stored ones once converted back: 30–250 kg is
+ * 67–551 lb, 120–230 cm is 48–90 in. */
+export function shownRange(limits: { min: number; max: number }, toDisplay: (v: number) => number) {
+  return { min: Math.ceil(toDisplay(limits.min) - 1e-9), max: Math.floor(toDisplay(limits.max) + 1e-9) };
+}
+
 /** The symbols the units above and the formatters speak in. A symbol is
  * what logic compares; `unitLabel` is what the screen shows. Each is the
  * English text but "strokes/min", which English, like steps, writes "spm". */

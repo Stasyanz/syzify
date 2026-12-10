@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
 import { formatNumber, useT } from "../../lib/i18n";
-import { fromHeight, fromWeight, heightUnit, toHeight, toWeight, unitLabel, useUnits, weightUnit } from "../../lib/units";
+import { fromHeight, fromWeight, heightUnit, shownRange, toHeight, toWeight, unitLabel, useUnits, weightUnit } from "../../lib/units";
 import { useToastStore } from "../../stores/toastStore";
 import type { RiderProfile as RiderProfileData } from "../../lib/types";
 
@@ -22,12 +22,6 @@ export function shownValue(value: number | null, toDisplay: (v: number) => numbe
  * refuses anything else. */
 export const WEIGHT_KG = { min: 30, max: 250 };
 export const HEIGHT_CM = { min: 120, max: 230 };
-
-/** Limits in the display unit, inside the stored ones once converted back:
- * 67–551 lb, 48–90 in. */
-export function shownRange(limits: { min: number; max: number }, toDisplay: (v: number) => number) {
-  return { min: Math.ceil(toDisplay(limits.min) - 1e-9), max: Math.floor(toDisplay(limits.max) + 1e-9) };
-}
 
 /** A field's text as a number: empty is null (cleared), a comma reads as
  * the decimal mark, anything else that is not a number is undefined. */

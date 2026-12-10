@@ -33,6 +33,8 @@ import {
   kindSports,
   odometerM,
   readDistanceField,
+  readWeightField,
+  weightInputValue,
   wearFraction,
   wearTip,
 } from "./Garage";
@@ -50,6 +52,7 @@ const road: GearItem = {
   purchased_at: "2025-03-01",
   initial_distance_m: 1_000_000,
   distance_limit_m: null,
+  weight_kg: null,
   retired_at: null,
   notes: null,
   created_at: "2026-10-01T10:00:00",
@@ -65,7 +68,7 @@ const pegasus: GearItem = {
   model: null,
   purchased_at: null,
   initial_distance_m: 0,
-  distance_limit_m: 800_000,
+  distance_limit_m: 800_000, weight_kg: null,
   retired_at: null,
   notes: null,
   created_at: "2026-10-01T10:00:00",
@@ -78,7 +81,7 @@ const oldShoes: GearItem = {
   id: "g-old",
   name: "Old shoes",
   retired_at: "2026-09-01T00:00:00",
-  distance_limit_m: null,
+  distance_limit_m: null, weight_kg: null,
   initial_distance_m: 300_000,
   stats: { activities: 0, distance_m: 0, duration_s: 0, elev_gain_m: 0, last_used: null },
 };
@@ -130,6 +133,29 @@ describe("Garage helpers", () => {
     expect(readDistanceField("10", "", null).meters).toBeCloseTo(10 * M_PER_MILE);
     expect(distanceInputValue(M_PER_MILE * 3)).toBe("3");
     expect(distanceInputValue(1_000_000)).toBe("621.37");
+  });
+});
+
+describe("the bike weight field (#361)", () => {
+  afterEach(() => useUnitsStore.setState({ mode: "metric" }));
+
+  it("reads kg or lb, hands back untouched kg as they were, and flags junk and numbers out of range", () => {
+    expect(readWeightField("8,4", "", null)).toEqual({ kg: 8.4, invalid: false, range: null });
+    expect(readWeightField(" ", "8.2", 8.2)).toEqual({ kg: null, invalid: false, range: null });
+    expect(readWeightField("8.2", "8.2", 8.23)).toEqual({ kg: 8.23, invalid: false, range: null });
+    expect(readWeightField("heavy", "", null)).toEqual({ kg: null, invalid: true, range: null });
+    expect(readWeightField("0", "", null)).toEqual({ kg: null, invalid: true, range: { min: 3, max: 50 } });
+    expect(readWeightField("51", "", null).range).toEqual({ min: 3, max: 50 });
+    expect(readWeightField("50", "", null)).toEqual({ kg: 50, invalid: false, range: null });
+    expect(weightInputValue(8.23)).toBe("8.2");
+    expect(weightInputValue(null)).toBe("");
+    useUnitsStore.setState({ mode: "imperial" });
+    expect(weightInputValue(8.2)).toBe("18.1");
+    expect(readWeightField("20", "", null).kg).toBeCloseTo(9.0718, 4);
+    expect(readWeightField("6", "", null).range).toEqual({ min: 7, max: 110 });
+    // An untouched weight at the edge is not held to the shown limits:
+    // 3 kg is 6.6 lb, below the shown 7.
+    expect(readWeightField("6.6", "6.6", 3)).toEqual({ kg: 3, invalid: false, range: null });
   });
 });
 
@@ -204,7 +230,7 @@ describe("Garage", () => {
       { ...pegasus, stats: { ...pegasus.stats, distance_m: 800_000 } },
       { ...pegasus, id: "g-mid", stats: { ...pegasus.stats, distance_m: 640_000 } },
       { ...pegasus, id: "g-low", stats: { ...pegasus.stats, distance_m: 100_000 } },
-      { ...pegasus, id: "g-new", name: "Fresh", distance_limit_m: null, stats: { ...pegasus.stats, activities: 0, distance_m: 0 } },
+      { ...pegasus, id: "g-new", name: "Fresh", distance_limit_m: null, weight_kg: null, stats: { ...pegasus.stats, activities: 0, distance_m: 0 } },
     ]);
     renderIt();
     await waitFor(() => expect(screen.getAllByRole("progressbar")).toHaveLength(3));
@@ -268,6 +294,7 @@ describe("Garage", () => {
   });
 
   it("edits an item with its fields prefilled and drops defaults the new kind does not offer", async () => {
+    vi.mocked(api.listGear).mockResolvedValue([{ ...road, weight_kg: 8.2 }, pegasus, oldShoes]);
     vi.mocked(api.updateGear).mockResolvedValue(undefined);
     renderIt();
     await waitFor(() => expect(screen.getAllByTestId("gear-card")).toHaveLength(3));
@@ -276,6 +303,11 @@ describe("Garage", () => {
     expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Road");
     expect((within(dialog).getByLabelText("Mileage before Syzify (km)") as HTMLInputElement).value).toBe("1000");
     expect(within(dialog).getByLabelText("Default for").textContent).toContain("Ride");
+
+    // A weight that is not a number holds Save off — but only while the
+    // item is a bike, whose field it is.
+    fireEvent.change(within(dialog).getByLabelText("Weight (kg)"), { target: { value: "x" } });
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
 
     // Turning the bike into shoes cannot keep "ride" as its default.
     fireEvent.click(within(dialog).getByLabelText("Kind"));
@@ -287,6 +319,50 @@ describe("Garage", () => {
     expect(input.kind).toBe("shoes");
     expect(input.default_for).toEqual([]);
     expect(input.initial_distance_m).toBe(1_000_000);
+    expect(input.weight_kg).toBeNull();
+  });
+
+  it("weighs a bike, and only a bike (#361)", async () => {
+    vi.mocked(api.updateGear).mockResolvedValue(undefined);
+    renderIt();
+    await waitFor(() => expect(screen.getAllByTestId("gear-card")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Road" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit gear" });
+    expect(within(dialog).getByText("Weight (kg, optional)")).toBeTruthy();
+    const weight = within(dialog).getByLabelText("Weight (kg)") as HTMLInputElement;
+    expect(weight.value).toBe("");
+    fireEvent.change(weight, { target: { value: "x" } });
+    expect(within(dialog).getByText("Enter a number")).toBeTruthy();
+    fireEvent.change(weight, { target: { value: "60" } });
+    expect(within(dialog).getByText("Between 3 and 50 kg")).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(weight, { target: { value: "8,4" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateGear).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updateGear).mock.calls[0][1].weight_kg).toBe(8.4);
+    cleanup();
+
+    // Shoes have no weight field.
+    renderIt();
+    await waitFor(() => expect(screen.getAllByTestId("gear-card")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Pegasus" }));
+    expect(within(screen.getByRole("dialog", { name: "Edit gear" })).queryByLabelText("Weight (kg)")).toBeNull();
+  });
+
+  it("keeps a stored bike weight to the gram when only something else changes, in lb too", async () => {
+    useUnitsStore.setState({ mode: "imperial" });
+    vi.mocked(api.listGear).mockResolvedValue([{ ...road, weight_kg: 8.2 }, pegasus, oldShoes]);
+    vi.mocked(api.updateGear).mockResolvedValue(undefined);
+    renderIt();
+    await waitFor(() => expect(screen.getAllByTestId("gear-card")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Road" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit gear" });
+    expect((within(dialog).getByLabelText("Weight (lb)") as HTMLInputElement).value).toBe("18.1");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Road bike" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateGear).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updateGear).mock.calls[0][1].weight_kg).toBe(8.2);
   });
 
   it("keeps the stored meters to the meter when only something else changes, in miles too", async () => {
