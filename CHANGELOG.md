@@ -16,6 +16,9 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   by default) sets how much of each grade the trainer gives you. The course's
   end pauses the ride; saving it is yours. Over ANT+ the trainer is sent your
   weight and your bike's; over Bluetooth it keeps the one it has stored.
+  The ride saves as a new virtual ride (#367) along the route: its track and
+  elevation, your simulated speed and distance, and your watts, cadence and
+  heart rate. The ride the route came from is not changed.
 
 ### Fixed
 - The Save button of Settings → Profile looks like a button now (#379), not

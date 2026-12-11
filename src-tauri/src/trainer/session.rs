@@ -77,6 +77,13 @@ pub trait Controller: Send {
     fn tick(&mut self, moment: &Moment, events: &[LinkEvent], trainer: &mut dyn TrainerLink);
 }
 
+/// Completes each second before it is recorded: SIM puts the rider's place
+/// on the course, the speed and the distance there (#367), so the journal
+/// and the ride hold them, a ride recovered after a crash too.
+pub trait Shaper: Send {
+    fn shape(&mut self, second: &mut Second);
+}
+
 /// What a tick produced.
 #[derive(Debug, Default)]
 pub struct Tick {
@@ -143,6 +150,7 @@ pub struct Session {
     strap: Option<Box<dyn SensorLink>>,
     journal: Option<Journal>,
     controllers: Vec<Box<dyn Controller>>,
+    shaper: Option<Box<dyn Shaper>>,
     seconds: Vec<Second>,
     /// The seconds laps begin at.
     lap_starts: Vec<usize>,
@@ -210,6 +218,7 @@ impl Session {
             strap,
             journal: None,
             controllers: Vec::new(),
+            shaper: None,
             seconds: Vec::new(),
             lap_starts: Vec::new(),
             paused_at: None,
@@ -334,6 +343,11 @@ impl Session {
 
     fn is_paused(&self, s: u32) -> bool {
         self.paused_at.is_some_and(|p| s >= p) || self.pauses.iter().any(|&(a, b)| (a..b).contains(&s))
+    }
+
+    /// Completes every second from now on before it is recorded.
+    pub fn set_shaper(&mut self, shaper: Box<dyn Shaper>) {
+        self.shaper = Some(shaper);
     }
 
     pub fn add_controller(&mut self, controller: Box<dyn Controller>) {
@@ -468,7 +482,10 @@ impl Session {
                 self.buckets.remove(&s);
                 continue;
             }
-            let second = self.merge(s);
+            let mut second = self.merge(s);
+            if let Some(shaper) = self.shaper.as_mut() {
+                shaper.shape(&mut second);
+            }
             self.journal(&Entry::Second(second), &mut out.warnings);
             self.seconds.push(second);
             out.seconds.push(second);
@@ -535,6 +552,7 @@ impl Session {
                 speed_mps,
                 distance_m: Some(self.distance_m),
                 balance_right,
+                ..Sample::default()
             },
             power_from,
             cadence_from,
@@ -564,7 +582,7 @@ impl Session {
         let samples: Vec<Sample> = self.seconds.iter().map(|s| s.sample).collect();
         Ride {
             start_unix: self.start_unix,
-            sub_sport: self.sub_sport,
+            sub_sport: super::fit::sub_sport_of(self.sub_sport, &samples),
             lap_starts: lap_indexes(&samples, &self.lap_starts),
             samples,
             devices: ROLES.iter().filter_map(|&r| self.devices[role_index(r)].clone()).collect(),

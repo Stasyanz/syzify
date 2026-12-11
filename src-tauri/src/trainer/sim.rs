@@ -1,10 +1,13 @@
 //! SIM (#365, epic #341): the rider rides a course, and the trainer makes
 //! its grade felt.
 //!
-//! - **The rider moves by the physics.** Each closed second, the second's
-//!   watts move the rider along the course ([`super::physics`]) on the
-//!   course's own grade at the rider's place. Nothing moves while paused
-//!   (no second closes).
+//! - **The rider moves by the physics.** Each recorded second, the
+//!   second's watts move the rider along the course ([`super::physics`]) on
+//!   the course's own grade at the rider's place, and [`SimShaper`] writes
+//!   the place, the course's elevation, the speed and the distance into the
+//!   second before it is recorded (#367): the ride is a ride along the
+//!   course, a ride recovered after a crash too. Nothing moves while paused
+//!   (no second is recorded).
 //! - **The trainer gets the grade ahead.** The grade `LOOK_AHEAD_S` of
 //!   riding ahead — the time a trainer takes to change its brake — scaled
 //!   by the difficulty (50 % by default: half the grade, as felt; the speed
@@ -31,7 +34,8 @@ use std::time::Duration;
 use super::course::Course;
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, Transport, TrainerLink};
 use super::physics::{air_density, Body};
-use super::session::{Controller, Moment};
+use super::journal::Second;
+use super::session::{Controller, Moment, Shaper};
 use crate::models::training::{SimLive, SimLiveState};
 
 /// The time a trainer takes to change its brake (the Avanti: 5–9 s): the
@@ -113,12 +117,22 @@ impl From<SimView> for SimLive {
     }
 }
 
+/// Where the rider is on the course: moved by the shaper each recorded
+/// second, read by the controller (the grade ahead) and the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Progress {
+    distance_m: f64,
+    speed_mps: f64,
+    /// The course's end reached.
+    finished: bool,
+}
+
 #[derive(Default)]
 struct Shared {
     plan: Option<(u64, Arc<SimPlan>)>,
     difficulty: Option<u8>,
     view: Option<SimView>,
-    finished: bool,
+    progress: Progress,
     /// Without a course, let the brake go (nothing else will).
     let_go: bool,
 }
@@ -133,7 +147,7 @@ impl SimHandle {
         let mut s = self.lock();
         let next = s.plan.as_ref().map_or(1, |(n, _)| n + 1);
         s.plan = Some((next, Arc::new(plan)));
-        s.finished = false;
+        s.progress = Progress::default();
     }
 
     /// No course: the trainer is ERG's or free.
@@ -144,7 +158,7 @@ impl SimHandle {
         let mut s = self.lock();
         s.plan = None;
         s.view = None;
-        s.finished = false;
+        s.progress = Progress::default();
         s.let_go = let_go;
     }
 
@@ -159,7 +173,7 @@ impl SimHandle {
 
     /// Whether the rider reached the course's end.
     pub fn finished(&self) -> bool {
-        self.lock().finished
+        self.lock().progress.finished
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -180,9 +194,6 @@ fn backoff(fails: u32) -> Duration {
 pub struct Sim {
     handle: SimHandle,
     plan: Option<(u64, Arc<SimPlan>)>,
-    distance_m: f64,
-    speed_mps: f64,
-    finished: bool,
     in_flight: Option<ControlId>,
     /// The grade last sent and when, 0.01 %.
     sent_grade: Option<(i16, Duration)>,
@@ -206,9 +217,6 @@ impl Sim {
         Sim {
             handle,
             plan: None,
-            distance_m: 0.0,
-            speed_mps: 0.0,
-            finished: false,
             in_flight: None,
             sent_grade: None,
             sent: None,
@@ -228,9 +236,6 @@ impl Sim {
         let wanted = self.handle.lock().plan.clone();
         if wanted.as_ref().map(|(n, _)| *n) != self.plan.as_ref().map(|(n, _)| *n) {
             self.plan = wanted;
-            self.distance_m = 0.0;
-            self.speed_mps = 0.0;
-            self.finished = false;
             self.weight_done = false;
             self.wind_ok = false;
             self.acked_grade = None;
@@ -287,16 +292,16 @@ impl Sim {
     }
 
     /// The grade the trainer should have, 0.01 %.
-    fn grade_for_trainer(&self, plan: &SimPlan, difficulty: u8) -> i16 {
-        let ahead = (self.speed_mps * LOOK_AHEAD_S).min(MAX_LOOK_AHEAD_M);
-        let grade = plan.course.at(self.distance_m, ahead).grade_pct * f64::from(difficulty) / 100.0;
+    fn grade_for_trainer(plan: &SimPlan, at: Progress, difficulty: u8) -> i16 {
+        let ahead = (at.speed_mps * LOOK_AHEAD_S).min(MAX_LOOK_AHEAD_M);
+        let grade = plan.course.at(at.distance_m, ahead).grade_pct * f64::from(difficulty) / 100.0;
         (grade * 100.0).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
     }
 
     /// The control the trainer needs next, if any.
-    fn wish(&self, moment: &Moment, plan: &SimPlan, difficulty: u8, transport: Option<Transport>) -> Option<Control> {
+    fn wish(&self, moment: &Moment, plan: &SimPlan, at: Progress, difficulty: u8, transport: Option<Transport>) -> Option<Control> {
         let unsupported = moment.simulation == Some(false);
-        if moment.paused || self.finished || unsupported {
+        if moment.paused || at.finished || unsupported {
             return (self.held && !self.released).then_some(Control::Release);
         }
         if !self.weight_done && moment.profile.takes_weight && transport == Some(Transport::Ant) {
@@ -305,7 +310,7 @@ impl Sim {
             }
         }
         let crr_e5 = (plan.body.crr * 1e5).round() as u16;
-        let grade = self.grade_for_trainer(plan, difficulty);
+        let grade = Sim::grade_for_trainer(plan, at, difficulty);
         // A grade goes when none is confirmed (the first, after a drop or a
         // release), when it moved, and every `sim_resend` if the trainer
         // needs it.
@@ -347,10 +352,10 @@ impl Sim {
         }
     }
 
-    fn state(&self, moment: &Moment) -> SimState {
+    fn state(&self, moment: &Moment, at: Progress) -> SimState {
         if moment.simulation == Some(false) {
             SimState::Unsupported
-        } else if self.finished {
+        } else if at.finished {
             SimState::Finished
         } else if moment.paused {
             SimState::Paused
@@ -374,39 +379,29 @@ impl Controller for Sim {
             }
             return;
         };
-        let difficulty = self.handle.lock().difficulty.unwrap_or(DEFAULT_DIFFICULTY);
-
-        for s in moment.closed {
-            if self.finished {
-                break;
+        // The shaper moved the rider with each second recorded; a pause
+        // stops them.
+        let (at, difficulty) = {
+            let mut shared = self.handle.lock();
+            if moment.paused {
+                shared.progress.speed_mps = 0.0;
             }
-            let here = plan.course.at(self.distance_m, 0.0);
-            let watts = s.sample.watts.map_or(0.0, f64::from);
-            let (v, moved) = plan.body.step(self.speed_mps, watts, here.grade_pct, air_density(here.elevation_m), 1.0);
-            self.speed_mps = v;
-            self.distance_m = (self.distance_m + moved).min(plan.course.total_m());
-            if self.distance_m >= plan.course.total_m() {
-                self.finished = true;
-                self.speed_mps = 0.0;
-            }
-        }
-        if moment.paused {
-            self.speed_mps = 0.0;
-        }
+            (shared.progress, shared.difficulty.unwrap_or(DEFAULT_DIFFICULTY))
+        };
 
         let transport = trainer.identity().map(|i| i.transport);
         if self.in_flight.is_none() && moment.now >= self.not_before {
-            if let Some(wish) = self.wish(moment, &plan, difficulty, transport).filter(|&w| self.due(w, moment)) {
+            if let Some(wish) = self.wish(moment, &plan, at, difficulty, transport).filter(|&w| self.due(w, moment)) {
                 self.send(wish, moment, trainer);
             }
         }
 
-        let here = plan.course.at(self.distance_m, 0.0);
+        let here = plan.course.at(at.distance_m, 0.0);
         let view = SimView {
-            state: self.state(moment),
+            state: self.state(moment, at),
             distance_m: here.distance_m,
             distance_left_m: here.distance_left_m,
-            speed_mps: self.speed_mps,
+            speed_mps: at.speed_mps,
             lat: here.lat,
             lon: here.lon,
             elevation_m: here.elevation_m,
@@ -414,9 +409,73 @@ impl Controller for Sim {
             trainer_grade_pct: self.acked_grade.map(|g| f64::from(g) / 100.0),
             difficulty,
         };
+        self.handle.lock().view = Some(view);
+    }
+}
+
+/// Moves the rider along the course with each recorded second and writes
+/// where they are into it (#367). The distance never jumps: a course picked
+/// mid-ride goes on from the distance ridden, and riding on free after the
+/// course's end, or without it, goes on from where it ended.
+pub struct SimShaper {
+    handle: SimHandle,
+    /// The plan this course's distance counts from, and that distance.
+    plan: Option<u64>,
+    base: f64,
+    /// What a second off the course adds to the session's own distance.
+    offset: f64,
+    last_in: f64,
+    last_out: f64,
+    on_course: bool,
+}
+
+impl SimShaper {
+    pub fn new(handle: SimHandle) -> SimShaper {
+        SimShaper { handle, plan: None, base: 0.0, offset: 0.0, last_in: 0.0, last_out: 0.0, on_course: false }
+    }
+}
+
+impl Shaper for SimShaper {
+    fn shape(&mut self, second: &mut Second) {
+        let incoming = f64::from(second.sample.distance_m.unwrap_or_default());
         let mut shared = self.handle.lock();
-        shared.view = Some(view);
-        shared.finished = self.finished;
+        let riding = match &shared.plan {
+            Some((gen, plan)) if !shared.progress.finished => Some((*gen, plan.clone())),
+            _ => None,
+        };
+        let out = match riding {
+            Some((gen, plan)) => {
+                if !self.on_course || self.plan != Some(gen) {
+                    (self.base, self.plan) = (self.last_out, Some(gen));
+                }
+                let at = &mut shared.progress;
+                let here = plan.course.at(at.distance_m, 0.0);
+                let watts = second.sample.watts.map_or(0.0, f64::from);
+                let (v, moved) = plan.body.step(at.speed_mps, watts, here.grade_pct, air_density(here.elevation_m), 1.0);
+                at.distance_m = (at.distance_m + moved).min(plan.course.total_m());
+                at.speed_mps = v;
+                if at.distance_m >= plan.course.total_m() {
+                    at.finished = true;
+                    at.speed_mps = 0.0;
+                }
+                let there = plan.course.at(at.distance_m, 0.0);
+                second.sample.lat = Some(there.lat);
+                second.sample.lon = Some(there.lon);
+                second.sample.altitude_m = plan.course.has_elevation().then_some(there.elevation_m as f32);
+                second.sample.speed_mps = Some(at.speed_mps as f32);
+                self.on_course = true;
+                self.base + at.distance_m
+            }
+            None => {
+                if self.on_course {
+                    self.offset = self.last_out - self.last_in;
+                    self.on_course = false;
+                }
+                incoming + self.offset
+            }
+        };
+        second.sample.distance_m = Some(out as f32);
+        (self.last_in, self.last_out) = (incoming, out);
     }
 }
 
@@ -425,7 +484,7 @@ mod tests {
     use super::*;
     use crate::trainer::course::Fix;
     use crate::trainer::fake::{FakeConfig, FakeTrainer};
-    use crate::trainer::fit::SubSport;
+    use crate::trainer::fit::{Sample, SubSport};
     use crate::trainer::link::{Identity, SensorLink};
     use crate::trainer::profile::TrainerProfile;
     use crate::trainer::session::Session;
@@ -530,6 +589,7 @@ mod tests {
             let sim = SimHandle::default();
             sim.set_plan(plan);
             session.add_controller(Box::new(Sim::new(sim.clone())));
+            session.set_shaper(Box::new(SimShaper::new(sim.clone())));
             Ride { session, sim, log, q: 0 }
         }
 
@@ -847,6 +907,7 @@ mod tests {
         let mut session = Session::new(Duration::ZERO, 0, SubSport::IndoorCycling, Box::new(spy), None, None, None);
         let sim = SimHandle::default();
         session.add_controller(Box::new(Sim::new(sim.clone())));
+        session.set_shaper(Box::new(SimShaper::new(sim.clone())));
         for q in 1..=40 {
             session.tick(ms(q * 250));
         }
@@ -881,6 +942,105 @@ mod tests {
             assert_eq!(live.state, shown);
             assert_eq!((live.speed_kmh, live.trainer_grade_pct, live.difficulty), (36.0, Some(1.5), 50));
         }
+    }
+
+    /// #367: each recorded second carries the rider's place on the course,
+    /// its elevation, the speed and the distance, and the ride is virtual.
+    #[test]
+    fn each_second_records_where_the_rider_is_on_the_course() {
+        let c = course(200.0, 2_000.0, 5.0);
+        let mut r = Ride::on(FakeConfig::steady(85), plan(c.clone(), None));
+        r.to(secs(90));
+        let seconds = r.session.seconds().to_vec();
+        assert!(seconds.len() >= 88);
+        for s in &seconds {
+            let d = f64::from(s.sample.distance_m.unwrap());
+            let at = c.at(d, 0.0);
+            assert!((s.sample.lat.unwrap() - at.lat).abs() < 1e-6, "{d}");
+            assert_eq!(s.sample.lon, Some(at.lon));
+            assert!((f64::from(s.sample.altitude_m.unwrap()) - at.elevation_m).abs() < 0.01);
+        }
+        let last = seconds.last().unwrap().sample;
+        assert!((f64::from(last.distance_m.unwrap()) - r.view().distance_m).abs() < 0.01);
+        assert!((f64::from(last.speed_mps.unwrap()) - r.view().speed_mps).abs() < 1e-3);
+        assert_eq!(r.session.ride().sub_sport, SubSport::VirtualActivity);
+        // A route without elevation records none.
+        let flat = Course::from_fixes(&(0..=400).map(|i| Fix { lat: 45.0 + f64::from(i) * 5.0 / M_PER_DEG, lon: 7.0, elevation_m: None }).collect::<Vec<_>>()).unwrap();
+        let mut r = Ride::on(FakeConfig::steady(85), plan(flat, None));
+        r.to(secs(10));
+        let s = r.session.seconds()[5].sample;
+        assert!(s.lat.is_some() && s.altitude_m.is_none());
+    }
+
+    /// Through a real session and its journal: what the journal holds of a
+    /// SIM ride is what the ride holds — the places, the distance, a virtual
+    /// ride — so a ride recovered after a crash keeps its route (#367).
+    #[test]
+    fn the_journal_holds_the_route_the_ride_holds() {
+        use crate::trainer::journal::{self, fixed, Journal};
+        let vault = crate::test_support::ScratchDir::new("sim_journal");
+        let journal = Journal::create(&vault, 1_794_420_000, SubSport::IndoorCycling, fixed(None)).unwrap();
+        let path = journal.path().to_path_buf();
+        let trainer = FakeTrainer::new(FakeConfig::steady(85));
+        let mut session = Session::new(Duration::ZERO, 1_794_420_000, SubSport::IndoorCycling, Box::new(trainer), None, None, Some(journal));
+        let sim = SimHandle::default();
+        sim.set_plan(plan(course(100.0, 2_000.0, 4.0), None));
+        session.add_controller(Box::new(Sim::new(sim.clone())));
+        session.set_shaper(Box::new(SimShaper::new(sim.clone())));
+        for q in 1..=240 {
+            session.tick(ms(q * 250));
+        }
+        let ride = session.ride();
+        let recovered = journal::read(&path, None).unwrap().ride();
+        assert_eq!(recovered.sub_sport, SubSport::VirtualActivity);
+        assert_eq!(recovered.samples.len(), ride.samples.len());
+        assert!(recovered.samples.iter().all(|s| s.lat.is_some() && s.altitude_m.is_some()));
+        // The same seconds; a place may come back a last digit off (JSON's
+        // float reading: far under a millimetre).
+        for (back, kept) in recovered.samples.iter().zip(&ride.samples) {
+            let near = |a: Option<f64>, b: Option<f64>| (a.unwrap() - b.unwrap()).abs() < 1e-9;
+            assert!(near(back.lat, kept.lat) && near(back.lon, kept.lon), "{back:?} vs {kept:?}");
+            assert_eq!(Sample { lat: None, lon: None, ..*back }, Sample { lat: None, lon: None, ..*kept });
+        }
+    }
+
+    /// A new course over one under way, with no second off a course between
+    /// them, goes on from the distance ridden: never back.
+    #[test]
+    fn a_new_course_mid_course_goes_on_from_the_distance_ridden() {
+        let mut r = Ride::on(FakeConfig::steady(85), plan(course(3_000.0, 0.0, 0.0), None));
+        r.to(secs(30));
+        let before = r.session.seconds().last().unwrap().sample.distance_m.unwrap();
+        r.sim.set_plan(plan(course(3_000.0, 0.0, 0.0), None));
+        r.to(secs(60));
+        let d: Vec<f32> = r.session.seconds().iter().map(|s| s.sample.distance_m.unwrap()).collect();
+        assert!(d.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 25.0), "{d:?}");
+        assert!(*d.last().unwrap() > before + 100.0);
+    }
+
+    /// The distance never jumps: riding free, then a course, then a second
+    /// course, then free past its end, it only grows, a second at a time.
+    #[test]
+    fn the_distance_goes_on_through_a_course_and_after_it() {
+        let mut r = Ride::on(FakeConfig::steady(85), plan(course(300.0, 0.0, 0.0), None));
+        r.sim.clear(false);
+        r.to(secs(20));
+        r.sim.set_plan(plan(course(300.0, 0.0, 0.0), None));
+        r.to(secs(80));
+        assert!(r.sim.finished(), "the first course ridden");
+        r.sim.set_plan(plan(course(250.0, 0.0, 0.0), None));
+        r.to(secs(100));
+        r.sim.clear(false);
+        r.to(secs(130));
+        let seconds = r.session.seconds();
+        let d: Vec<f32> = seconds.iter().map(|s| s.sample.distance_m.unwrap()).collect();
+        assert!(d.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 25.0), "{d:?}");
+        // On a course: places; before and after it: none.
+        assert!(seconds[5].sample.lat.is_none());
+        assert!(seconds[40].sample.lat.is_some());
+        assert!(seconds.last().unwrap().sample.lat.is_none());
+        // The first course's 300 m are in the ride's distance.
+        assert!(d[d.len() - 1] > 300.0, "{}", d[d.len() - 1]);
     }
 
     #[test]

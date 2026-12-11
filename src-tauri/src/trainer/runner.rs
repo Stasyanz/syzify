@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::erg::{Erg, ErgHandle, Workout};
-use super::sim::{Sim, SimHandle, SimPlan};
+use super::sim::{Sim, SimHandle, SimPlan, SimShaper};
 use super::fit::{Ride, SubSport};
 use super::journal::{Journal, Source};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure};
@@ -377,6 +377,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
     session.add_controller(Box::new(Erg::new(erg.clone())));
     let sim = SimHandle::default();
     session.add_controller(Box::new(Sim::new(sim.clone())));
+    session.set_shaper(Box::new(SimShaper::new(sim.clone())));
     let mut view = View::new(&session.roles(), erg.clone(), sim.clone());
     // The course's end pauses the ride once; resuming after it rides on free.
     let mut paused_at_finish = false;

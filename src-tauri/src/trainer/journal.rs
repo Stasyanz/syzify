@@ -169,7 +169,8 @@ impl Recovered {
         let samples: Vec<_> = self.seconds.iter().map(|s| s.sample).collect();
         // The encoder splits laps by place; a lost second shifts the places.
         let lap_starts = lap_indexes(&samples, &self.lap_starts);
-        Ride { start_unix: self.start_unix, sub_sport: self.sub_sport, samples, lap_starts, devices, pauses: self.pauses.clone() }
+        let sub_sport = super::fit::sub_sport_of(self.sub_sport, &samples);
+        Ride { start_unix: self.start_unix, sub_sport, samples, lap_starts, devices, pauses: self.pauses.clone() }
     }
 }
 
@@ -355,6 +356,27 @@ mod tests {
         assert_eq!(back, new);
         // A second with none writes none: a journal line a second, all ride.
         assert!(!serde_json::to_string(&Entry::Second(Second::default())).unwrap().contains("balance_right"));
+    }
+
+    /// A place on a SIM course (#367) is written and read back; a line
+    /// from before it reads with none, and writes none when it has none.
+    #[test]
+    fn a_place_on_a_course_reads_back_and_makes_the_ride_virtual() {
+        let placed = Sample { t: 5, lat: Some(45.1234567), lon: Some(7.7654321), altitude_m: Some(1_234.5), ..Sample::default() };
+        let line = serde_json::to_string(&Entry::Second(Second { sample: placed, ..Second::default() })).unwrap();
+        let Entry::Second(back) = serde_json::from_str::<Entry>(&line).unwrap() else { panic!("not a second") };
+        assert_eq!(back.sample, placed);
+        let plain = serde_json::to_string(&Entry::Second(Second::default())).unwrap();
+        assert!(!plain.contains("lat") && !plain.contains("altitude"));
+
+        let vault = ScratchDir::new("journal_place");
+        let mut j = Journal::create(&vault, START, SubSport::IndoorCycling, fixed(None)).unwrap();
+        j.append(&second(0, 150)).unwrap();
+        j.append(&Entry::Second(Second { sample: placed, ..Second::default() })).unwrap();
+        let ride = read(j.path(), None).unwrap().ride();
+        assert_eq!(ride.sub_sport, SubSport::VirtualActivity, "a recovered ride on a course is virtual too");
+        let plain = ScratchDir::new("journal_place_plain");
+        assert_eq!(read(&write(&plain, None), None).unwrap().ride().sub_sport, SubSport::IndoorCycling);
     }
 
     fn avanti() -> Device {

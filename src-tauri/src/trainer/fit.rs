@@ -23,6 +23,7 @@ const ACTIVITY: u16 = 34;
 // Base types.
 const ENUM: u8 = 0x00;
 const UINT8: u8 = 0x02;
+const SINT32: u8 = 0x85;
 const UINT16: u8 = 0x84;
 const UINT32: u8 = 0x86;
 const UINT32Z: u8 = 0x8C;
@@ -111,6 +112,31 @@ pub struct Sample {
     /// before it has none, and a second with none writes none to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance_right: Option<u8>,
+    /// Where the rider is on a SIM course (#367), degrees; none for a ride
+    /// on no course, and in a journal from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    /// The course's elevation there, m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altitude_m: Option<f32>,
+}
+
+/// A ride with a place on a course is a ride through a virtual route,
+/// whatever it started as (a course may be picked mid-ride): it imports as
+/// a virtual ride, a new activity of its own (#367).
+pub fn sub_sport_of(declared: SubSport, samples: &[Sample]) -> SubSport {
+    if samples.iter().any(|s| s.lat.is_some()) {
+        SubSport::VirtualActivity
+    } else {
+        declared
+    }
+}
+
+/// Degrees as FIT's semicircles (2³¹ to 180°); None out of range.
+fn semicircles(deg: Option<f64>, limit: f64) -> Option<i32> {
+    deg.filter(|d| d.is_finite() && d.abs() <= limit).map(|d| (d * (2f64.powi(31) / 180.0)).round().clamp(-2_147_483_647.0, 2_147_483_646.0) as i32)
 }
 
 /// What the encoder writes.
@@ -163,6 +189,8 @@ fn crc_of(bytes: &[u8]) -> u16 {
 /// A field value; `None` writes the base type's invalid value.
 #[derive(Debug, Clone)]
 enum V {
+    /// sint32: 0x7FFFFFFF is the invalid value.
+    I32(Option<i32>),
     U8(Option<u8>),
     U16(Option<u16>),
     U32(Option<u32>),
@@ -212,6 +240,7 @@ impl Writer {
         self.data.push(local);
         for v in values {
             match v {
+                V::I32(x) => self.data.extend_from_slice(&x.unwrap_or(0x7FFF_FFFF).to_le_bytes()),
                 V::U8(x) => self.data.push(x.unwrap_or(0xFF)),
                 V::U16(x) => self.data.extend_from_slice(&x.unwrap_or(0xFFFF).to_le_bytes()),
                 V::U32(x) => self.data.extend_from_slice(&x.unwrap_or(0xFFFF_FFFF).to_le_bytes()),
@@ -364,7 +393,13 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
     let pauses: Vec<(u32, u32)> = ride.pauses.iter().copied().filter(|&(a, b)| a < b && a > first && b < end).collect();
     let mut pending = pauses.iter().peekable();
 
-    w.define(3, RECORD, &[(253, 4, UINT32), (7, 2, UINT16), (4, 1, UINT8), (3, 1, UINT8), (6, 2, UINT16), (5, 4, UINT32), (30, 1, UINT8)]);
+    // Position (0, 1) and altitude (2) only mean anything on a SIM course;
+    // elsewhere they are FIT's "invalid".
+    w.define(
+        3,
+        RECORD,
+        &[(253, 4, UINT32), (7, 2, UINT16), (4, 1, UINT8), (3, 1, UINT8), (6, 2, UINT16), (5, 4, UINT32), (30, 1, UINT8), (0, 4, SINT32), (1, 4, SINT32), (2, 2, UINT16)],
+    );
     for s in &ride.samples {
         while let Some(&&(stop, start)) = pending.peek() {
             if start > s.t {
@@ -385,6 +420,10 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
                 V::U32(scaled(s.distance_m, 100.0, 0xFFFF_FFFE)),
                 // FIT's `left_right_balance`: the right's share, flagged so.
                 V::U8(s.balance_right.filter(|&b| b <= 100).map(|b| 0x80 | b)),
+                V::I32(semicircles(s.lat, 90.0)),
+                V::I32(semicircles(s.lon, 180.0)),
+                // Altitude: 1/5 m above −500 m.
+                V::U16(s.altitude_m.filter(|a| a.is_finite()).map(|a| ((a + 500.0) * 5.0).round().clamp(0.0, 65_534.0) as u16)),
             ],
         );
     }
@@ -558,6 +597,9 @@ mod tests {
                 speed_mps: Some(8.5),
                 distance_m: Some(8.5 * t as f32),
                 balance_right: None,
+                lat: None,
+                lon: None,
+                altitude_m: None,
             })
             .collect();
         Ride {
@@ -594,10 +636,57 @@ mod tests {
             Value::UInt32(x) => Some(*x as f64),
             // fitparser reads a balance as a signed 64-bit number.
             Value::SInt64(x) => Some(*x as f64),
+            Value::SInt32(x) => Some(*x as f64),
             Value::Float64(x) => Some(*x),
             Value::Float32(x) => Some(*x as f64),
             _ => None,
         }
+    }
+
+    /// A SIM ride (#367): its places on the course and the course's
+    /// elevation go into the records, and it reads back as a virtual ride
+    /// with a track, as the import takes it.
+    #[test]
+    fn a_ride_on_a_course_carries_its_places_and_reads_as_a_virtual_ride() {
+        let mut r = ride(60);
+        for s in &mut r.samples {
+            s.lat = Some(45.0 + f64::from(s.t) * 1e-4);
+            s.lon = Some(7.0);
+            s.altitude_m = Some(1_000.0 + s.t as f32);
+        }
+        r.sub_sport = sub_sport_of(r.sub_sport, &r.samples);
+        assert_eq!(r.sub_sport, SubSport::VirtualActivity);
+        let bytes = encode(&r);
+        let records = fitparser::from_bytes(&bytes).expect("a valid FIT file");
+        let samples = of(&records, MesgNum::Record);
+        let deg = |v: Option<&Value>| number(v).map(|x| x * 180.0 / 2f64.powi(31));
+        assert!((deg(field(samples[10], "position_lat")).unwrap() - 45.001).abs() < 1e-6);
+        assert!((deg(field(samples[10], "position_long")).unwrap() - 7.0).abs() < 1e-6);
+        let alt = number(field(samples[10], "altitude").or(field(samples[10], "enhanced_altitude"))).unwrap();
+        assert!((alt - 1_010.0).abs() < 0.3, "{alt}");
+
+        let parsed = crate::parser::fit::parse_fit_bytes(&bytes, "a").unwrap();
+        let sub = parsed.session_metrics.as_ref().and_then(|m| m.sub_sport.clone());
+        let sport = crate::models::activity::SportType::resolve(parsed.sport_type.as_deref(), sub.as_deref());
+        assert_eq!(sport.as_str(), "virtual_ride");
+        let p = &parsed.trackpoints[10];
+        assert!((p.lat.unwrap() - 45.001).abs() < 1e-6 && (p.lon.unwrap() - 7.0).abs() < 1e-6);
+        assert!((p.altitude_m.unwrap() - 1_010.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn a_ride_on_no_course_has_no_place_and_stays_what_it_was() {
+        let r = ride(10);
+        assert_eq!(sub_sport_of(SubSport::IndoorCycling, &r.samples), SubSport::IndoorCycling);
+        let records = fitparser::from_bytes(&encode(&r)).unwrap();
+        let samples = of(&records, MesgNum::Record);
+        assert_eq!(field(samples[3], "position_lat"), None);
+        assert_eq!(field(samples[3], "altitude").or(field(samples[3], "enhanced_altitude")), None);
+        // Places out of range or not numbers write none.
+        assert_eq!(semicircles(Some(91.0), 90.0), None);
+        assert_eq!(semicircles(Some(f64::NAN), 180.0), None);
+        assert_eq!(semicircles(Some(180.0), 180.0), Some(2_147_483_646));
+        assert_eq!(semicircles(Some(-90.0), 90.0), Some(-1_073_741_824));
     }
 
     #[test]
