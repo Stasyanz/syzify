@@ -608,9 +608,8 @@ const PREVIEW_POINTS: usize = 600;
 pub fn training_course_candidates(query: Option<String>, state: State<'_, AppState>) -> Result<Vec<CourseCandidate>, CommandError> {
     ensure_vault_unlocked(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let rides = crate::models::activity::SportType::family("ride");
-    Ok(crate::db::activities::course_candidates(&conn, rides, query.as_deref().unwrap_or(""), COURSE_CANDIDATES)
-        .map_err(|e| e.to_string())?)
+    let (rides, query) = (crate::models::activity::SportType::family("ride"), query.as_deref().unwrap_or(""));
+    Ok(crate::db::activities::course_candidates(&conn, rides, query, COURSE_CANDIDATES).map_err(|e| e.to_string())?)
 }
 
 /// The course a source gives, and its name.
@@ -658,8 +657,7 @@ pub async fn training_course<R: Runtime>(source: CourseSource, app: AppHandle<R>
         let (course, name) = load_course(&app.state::<AppState>(), &source, MAX_GPX_BYTES)?;
         Ok(preview(&course, name))
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await.map_err(|e| e.to_string())?
 }
 
 fn preview(course: &Course, name: Option<String>) -> CoursePreview {
@@ -685,9 +683,8 @@ pub async fn training_start_course<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     let handle = app.clone();
-    let plan = tauri::async_runtime::spawn_blocking(move || sim_plan(&handle.state::<AppState>(), &source, start_m, finish_m, gear_id.as_deref()))
-        .await
-        .map_err(|e| e.to_string())??;
+    let plan = move || sim_plan(&handle.state::<AppState>(), &source, start_m, finish_m, gear_id.as_deref());
+    let plan = tauri::async_runtime::spawn_blocking(plan).await.map_err(|e| e.to_string())??;
     tell(&app, Order::SetSim(Box::new(plan)))
 }
 
