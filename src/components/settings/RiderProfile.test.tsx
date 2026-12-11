@@ -78,6 +78,8 @@ describe("RiderProfile", () => {
 
     fireEvent.change(field("Height"), { target: { value: "181" } });
     fireEvent.change(field("Weight"), { target: { value: "" } });
+    // The form's main action, as every other form's: the accent button (#379).
+    expect(screen.getByRole("button", { name: "Save" }).className).toBe("btn primary");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setRiderProfile).toHaveBeenCalledWith({ weight_kg: null, height_cm: 181 }));
     await waitFor(() =>

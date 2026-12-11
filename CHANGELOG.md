@@ -17,6 +17,10 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   end pauses the ride; saving it is yours. Over ANT+ the trainer is sent your
   weight and your bike's; over Bluetooth it keeps the one it has stored.
 
+### Fixed
+- The Save button of Settings → Profile looks like a button now (#379), not
+  plain text next to the fields.
+
 ## [0.16.0] - 2026-12-10
 
 ### Added

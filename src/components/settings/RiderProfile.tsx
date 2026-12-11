@@ -143,7 +143,7 @@ export function RiderProfile() {
         <div className="text-xs text-red-500" role="alert">
           {error ?? (loadError ? t("settings.profile.loadFailed", { error: errorText(loadError) }) : null)}
         </div>
-        <button type="button" className="btn" onClick={() => void save()} disabled={!loaded || saving}>
+        <button type="button" className="btn primary" onClick={() => void save()} disabled={!loaded || saving}>
           {t("settings.profile.save")}
         </button>
       </div>
