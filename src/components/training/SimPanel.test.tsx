@@ -34,6 +34,7 @@ function sim(over: Partial<SimLive> = {}): SimLive {
     grade_pct: 5.2,
     trainer_grade_pct: 2.6,
     difficulty: 50,
+    gears: null,
     ...over,
   };
 }

@@ -322,9 +322,23 @@ pub struct SimLive {
     pub elevation_m: f64,
     /// The course's grade at the rider, %.
     pub grade_pct: f64,
-    /// The grade the trainer confirmed, % (the difficulty's share).
+    /// The grade the trainer confirmed, % (the difficulty's share; in a
+    /// virtual gear, the grade that makes it resist as the gear would).
     pub trainer_grade_pct: Option<f64>,
     pub difficulty: u8,
+    /// The virtual gears (#384), None while off.
+    pub gears: Option<SimGearsLive>,
+}
+
+/// The virtual gear a SIM ride is in (#384).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SimGearsLive {
+    /// 1-based; None while the trainer's cog is being measured.
+    pub gear: Option<u8>,
+    /// How many gears there are.
+    pub count: u8,
+    /// The gear's ratio, wheel turns a crank turn.
+    pub ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

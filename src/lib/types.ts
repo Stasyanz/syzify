@@ -1209,6 +1209,18 @@ export interface SimLive {
   trainer_grade_pct: number | null;
   /** The share of the grade the trainer is sent, %. */
   difficulty: number;
+  /** The virtual gears (#384); null while off. */
+  gears: SimGearsLive | null;
+}
+
+/** The virtual gear a SIM ride is in (#384). */
+export interface SimGearsLive {
+  /** 1-based; null while the trainer's cog is being measured. */
+  gear: number | null;
+  /** How many gears there are. */
+  count: number;
+  /** The gear's ratio, wheel turns a crank turn. */
+  ratio: number | null;
 }
 
 /** A ride of the vault that can be a course. */

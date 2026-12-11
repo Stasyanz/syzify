@@ -27,20 +27,30 @@
 //!   saving it is the rider's.
 //! - **A trainer that cannot simulate** (it said so) is sent no grade; the
 //!   rider still moves along the course.
+//! - **Virtual gears** (#384, [`super::gears`]), when the rider turns them
+//!   on: while they pedal in a known gear, the trainer is sent the grade
+//!   that makes it resist as the felt grade would in that gear, by the road
+//!   it confirmed (weight, Cw); freewheeling or with the trainer's speed
+//!   unheard, the grade last sent is held — one that was a climb's stays
+//!   until the rider pedals again. The speed stays the physics model's.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::course::Course;
+use super::ble::gatt::Road;
+use super::gears::{self, Gears, TrainerRoad};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, Transport, TrainerLink};
 use super::physics::{air_density, Body};
 use super::journal::Second;
 use super::session::{Controller, Moment, Shaper};
-use crate::models::training::{SimLive, SimLiveState};
+use crate::models::training::{SimGearsLive, SimLive, SimLiveState};
 
 /// The time a trainer takes to change its brake (the Avanti: 5–9 s): the
 /// grade it is sent is the one this far ahead at the rider's speed.
 pub const LOOK_AHEAD_S: f64 = 5.0;
+/// The trainer's speed is believed this long after it was heard.
+const FLYWHEEL_HOLD: Duration = Duration::from_secs(3);
 /// The look-ahead never reaches further than this, m.
 pub const MAX_LOOK_AHEAD_M: f64 = 50.0;
 /// A grade within this of the last one sent (0.01 %) is not sent again.
@@ -80,6 +90,9 @@ pub struct SimView {
     /// The grade the trainer confirmed, %; None while it has not.
     pub trainer_grade_pct: Option<f64>,
     pub difficulty: u8,
+    /// The virtual gear, None while the gears are off; its inner None while
+    /// the cog is being measured.
+    pub gears: Option<Option<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +126,7 @@ impl From<SimView> for SimLive {
             grade_pct: v.grade_pct,
             trainer_grade_pct: v.trainer_grade_pct,
             difficulty: v.difficulty,
+            gears: v.gears.map(|gear| SimGearsLive { gear, count: gears::GEARS, ratio: gear.map(gears::ratio) }),
         }
     }
 }
@@ -135,6 +149,8 @@ struct Shared {
     progress: Progress,
     /// Without a course, let the brake go (nothing else will).
     let_go: bool,
+    /// The virtual gears, while on.
+    gears: Option<Gears>,
 }
 
 /// What the runner and the screen hold of the controller.
@@ -165,6 +181,19 @@ impl SimHandle {
     /// The share of the course's grade the trainer is sent, 0–100 %.
     pub fn set_difficulty(&self, pct: u8) {
         self.lock().difficulty = Some(pct.min(100));
+    }
+
+    /// Virtual gears on or off; they stay as they are over a new course.
+    pub fn set_gears(&self, on: bool) {
+        let mut s = self.lock();
+        s.gears = on.then(|| s.gears.take().unwrap_or_default());
+    }
+
+    /// `by` gears harder (negative: easier), while the gears are on.
+    pub fn shift(&self, by: i8) {
+        if let Some(g) = self.lock().gears.as_mut() {
+            g.shift(by);
+        }
     }
 
     pub fn view(&self) -> Option<SimView> {
@@ -210,6 +239,8 @@ pub struct Sim {
     fails: u32,
     not_before: Duration,
     force: bool,
+    /// The trainer's speed, m/s, and when it was heard.
+    flywheel: Option<(f64, Duration)>,
 }
 
 impl Sim {
@@ -228,6 +259,7 @@ impl Sim {
             fails: 0,
             not_before: Duration::ZERO,
             force: false,
+            flywheel: None,
         }
     }
 
@@ -285,21 +317,73 @@ impl Sim {
                     self.not_before = Duration::ZERO;
                     self.force = true;
                 }
-                LinkEvent::Lost { .. } => self.acked_grade = None,
+                LinkEvent::Lost { .. } => {
+                    self.acked_grade = None;
+                    self.flywheel = None;
+                }
+                LinkEvent::Reading(r) => {
+                    if let Some(kmh) = r.speed_kmh {
+                        self.flywheel = Some((f64::from(kmh) / 3.6, r.at));
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    /// The grade the trainer should have, 0.01 %.
-    fn grade_for_trainer(plan: &SimPlan, at: Progress, difficulty: u8) -> i16 {
+    /// The grade felt: the course's ahead, the difficulty's share, %.
+    fn felt_pct(plan: &SimPlan, at: Progress, difficulty: u8) -> f64 {
         let ahead = (at.speed_mps * LOOK_AHEAD_S).min(MAX_LOOK_AHEAD_M);
-        let grade = plan.course.at(at.distance_m, ahead).grade_pct * f64::from(difficulty) / 100.0;
-        (grade * 100.0).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+        plan.course.at(at.distance_m, ahead).grade_pct * f64::from(difficulty) / 100.0
+    }
+
+    fn hundredths(pct: f64) -> i16 {
+        (pct * 100.0).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+    }
+
+    /// The grade the trainer should have without gears, 0.01 %.
+    fn grade_for_trainer(plan: &SimPlan, at: Progress, difficulty: u8) -> i16 {
+        Sim::hundredths(Sim::felt_pct(plan, at, difficulty))
+    }
+
+    /// The rolling resistance sent with each grade, 0.00001.
+    fn crr_e5(plan: &SimPlan) -> u16 {
+        (plan.body.crr * 1e5).round() as u16
+    }
+
+    /// The air drag sent, 0.01 kg/m: CdA × ρ at the course's start.
+    fn cw_hundredths(plan: &SimPlan) -> u8 {
+        let start = plan.course.at(0.0, 0.0).elevation_m;
+        (plan.body.cda_m2 * air_density(start) * 100.0).round().clamp(1.0, 254.0) as u8
+    }
+
+    /// The grade the gears want sent, 0.01 %: the equivalent one while the
+    /// rider pedals in a known gear and the trainer's speed is heard, the
+    /// last one sent otherwise; None without gears, or before the gear is
+    /// known (the course's grade then).
+    fn gear_grade(&self, gears: Option<&Gears>, plan: &SimPlan, at: Progress, difficulty: u8, now: Duration) -> Option<i16> {
+        let gears = gears.filter(|g| g.gear().is_some())?;
+        let flywheel = self.flywheel.filter(|&(_, heard)| now.saturating_sub(heard) <= FLYWHEEL_HOLD).map(|(v, _)| v);
+        // The road the trainer computes from: the weight it confirmed (else
+        // the one it holds is not known — over BLE, or before it took ours —
+        // and the rider's own is the best guess), the Crr sent with each
+        // grade, and the Cw it confirmed (else FE-C's and FTMS's own 0.51).
+        let mass_kg = match plan.weight_g {
+            Some((r, b)) if self.weight_done => (f64::from(r) + f64::from(b)) / 1000.0,
+            _ => plan.body.mass_kg,
+        };
+        let cw = if self.wind_ok { Sim::cw_hundredths(plan) } else { Road::DEFAULT.cw_hundredths };
+        let road = TrainerRoad { mass_kg, crr: f64::from(Sim::crr_e5(plan)) / 1e5, cw: f64::from(cw) / 100.0 };
+        let felt = Sim::felt_pct(plan, at, difficulty);
+        let rho = air_density(plan.course.at(at.distance_m, 0.0).elevation_m);
+        match gears.grade_pct(flywheel, road, |v| plan.body.resistance_n(v, felt, rho) * v) {
+            Some(pct) => Some(Sim::hundredths(pct)),
+            None => self.sent_grade.map(|(g, _)| g),
+        }
     }
 
     /// The control the trainer needs next, if any.
-    fn wish(&self, moment: &Moment, plan: &SimPlan, at: Progress, difficulty: u8, transport: Option<Transport>) -> Option<Control> {
+    fn wish(&self, moment: &Moment, plan: &SimPlan, at: Progress, difficulty: u8, transport: Option<Transport>, gear_grade: Option<i16>) -> Option<Control> {
         let unsupported = moment.simulation == Some(false);
         if moment.paused || at.finished || unsupported {
             return (self.held && !self.released).then_some(Control::Release);
@@ -309,8 +393,8 @@ impl Sim {
                 return Some(Control::Weight { rider_g, bike_g });
             }
         }
-        let crr_e5 = (plan.body.crr * 1e5).round() as u16;
-        let grade = Sim::grade_for_trainer(plan, at, difficulty);
+        let crr_e5 = Sim::crr_e5(plan);
+        let grade = gear_grade.unwrap_or_else(|| Sim::grade_for_trainer(plan, at, difficulty));
         // A grade goes when none is confirmed (the first, after a drop or a
         // release), when it moved, and every `sim_resend` if the trainer
         // needs it.
@@ -323,9 +407,7 @@ impl Sim {
             return Some(Control::Grade { hundredths: grade, crr_e5 });
         }
         if !self.wind_ok {
-            let start = plan.course.at(0.0, 0.0).elevation_m;
-            let cw = (plan.body.cda_m2 * air_density(start) * 100.0).round().clamp(1.0, 254.0) as u8;
-            return Some(Control::Wind { cw_hundredths: cw });
+            return Some(Control::Wind { cw_hundredths: Sim::cw_hundredths(plan) });
         }
         None
     }
@@ -380,18 +462,25 @@ impl Controller for Sim {
             return;
         };
         // The shaper moved the rider with each second recorded; a pause
-        // stops them.
-        let (at, difficulty) = {
+        // stops them. The gears hear each second's cadence.
+        let flywheel = self.flywheel.filter(|&(_, heard)| moment.now.saturating_sub(heard) <= FLYWHEEL_HOLD).map(|(v, _)| v);
+        let (at, difficulty, gears) = {
             let mut shared = self.handle.lock();
             if moment.paused {
                 shared.progress.speed_mps = 0.0;
             }
-            (shared.progress, shared.difficulty.unwrap_or(DEFAULT_DIFFICULTY))
+            if let Some(g) = shared.gears.as_mut() {
+                for second in moment.closed {
+                    g.second(second.sample.cadence_rpm, flywheel);
+                }
+            }
+            (shared.progress, shared.difficulty.unwrap_or(DEFAULT_DIFFICULTY), shared.gears.clone())
         };
+        let gear_grade = self.gear_grade(gears.as_ref(), &plan, at, difficulty, moment.now);
 
         let transport = trainer.identity().map(|i| i.transport);
         if self.in_flight.is_none() && moment.now >= self.not_before {
-            if let Some(wish) = self.wish(moment, &plan, at, difficulty, transport).filter(|&w| self.due(w, moment)) {
+            if let Some(wish) = self.wish(moment, &plan, at, difficulty, transport, gear_grade).filter(|&w| self.due(w, moment)) {
                 self.send(wish, moment, trainer);
             }
         }
@@ -408,6 +497,7 @@ impl Controller for Sim {
             grade_pct: here.grade_pct,
             trainer_grade_pct: self.acked_grade.map(|g| f64::from(g) / 100.0),
             difficulty,
+            gears: gears.as_ref().map(Gears::gear),
         };
         self.handle.lock().view = Some(view);
     }
@@ -929,6 +1019,7 @@ mod tests {
             grade_pct: 3.0,
             trainer_grade_pct: Some(1.5),
             difficulty: 50,
+            gears: None,
         };
         let states = [
             (SimState::Waiting, SimLiveState::Waiting),
@@ -941,7 +1032,177 @@ mod tests {
             let live = SimLive::from(view(state));
             assert_eq!(live.state, shown);
             assert_eq!((live.speed_kmh, live.trainer_grade_pct, live.difficulty), (36.0, Some(1.5), 50));
+            assert_eq!(live.gears, None);
         }
+        // The gears: the gear and its ratio, none while measuring.
+        let geared = SimLive::from(SimView { gears: Some(Some(16)), ..view(SimState::Riding) });
+        assert_eq!(geared.gears, Some(SimGearsLive { gear: Some(16), count: gears::GEARS, ratio: Some(gears::ratio(16)) }));
+        let measuring = SimLive::from(SimView { gears: Some(None), ..view(SimState::Riding) });
+        assert_eq!(measuring.gears, Some(SimGearsLive { gear: None, count: gears::GEARS, ratio: None }));
+    }
+
+    /// #384: in the cog's own gear the trainer is sent what it would be
+    /// anyway; a harder gear sends a harder grade, an easier one an easier;
+    /// freewheeling holds the last one; off, the course's grade again.
+    #[test]
+    fn virtual_gears_send_the_grade_the_gear_would_be_felt_at() {
+        // The fake's flywheel: 0.36 km/h a rpm, a cog of ratio ~2.85 (gear 16).
+        let mut cfg = FakeConfig::steady(85);
+        cfg.cadence = vec![(Duration::ZERO, 85), (secs(80), 0), (secs(90), 85)];
+        let mut r = Ride::on(cfg, plan(course(5_000.0, 0.0, 0.0), None));
+        r.sim.set_gears(true);
+        r.to(secs(4));
+        assert_eq!(r.view().gears, Some(None), "measuring the cog");
+        assert_eq!(r.grades(), [0], "the course's grade meanwhile");
+        r.to(secs(20));
+        assert_eq!(r.view().gears, Some(Some(16)));
+        let own = *r.grades().last().unwrap();
+        assert!(own.abs() <= 60, "about the course's flat: {own}");
+
+        r.sim.shift(4);
+        r.to(secs(40));
+        let hard = *r.grades().last().unwrap();
+        assert_eq!(r.view().gears, Some(Some(20)));
+        assert!(hard > own + 100, "{own} → {hard}");
+        assert_eq!(r.view().trainer_grade_pct, Some(f64::from(hard) / 100.0));
+
+        r.sim.shift(-8);
+        r.to(secs(60));
+        let easy = *r.grades().last().unwrap();
+        assert!(easy < own - 100, "{own} → {easy}");
+
+        // Freewheeling (80–90 s): the grade is held (resent as the generic
+        // profile needs, never another), and the rider rolls on.
+        r.to(secs(80));
+        let rolled_from = r.view().distance_m;
+        r.to(secs(89));
+        let freewheeling = r.sent_between(secs(80), secs(89));
+        assert!(!freewheeling.is_empty() && freewheeling.iter().all(|c| *c == Control::Grade { hundredths: easy, crr_e5: 400 }), "{freewheeling:?}");
+        assert!(r.view().distance_m > rolled_from + 20.0, "rolls on by the physics");
+
+        // Off: the course's own grade again.
+        r.sim.set_gears(false);
+        r.to(secs(100));
+        assert_eq!(r.view().gears, None);
+        assert_eq!(r.grades().last(), Some(&0));
+        r.sim.shift(3);
+        assert_eq!(r.sim.view().unwrap().gears, None, "no shifting while off");
+    }
+
+    /// The gears keep their gear over a new course, a heard speed is
+    /// forgotten in a drop, and the weight sent is the trainer's mass.
+    #[test]
+    fn the_gears_outlive_a_course_and_follow_the_trainer_s_road() {
+        let mut r = Ride::on(FakeConfig::elite_avanti(85), plan(course(5_000.0, 0.0, 0.0), Some((100_000, 9_000))));
+        r.sim.set_gears(true);
+        r.sim.shift(2);
+        r.to(secs(10));
+        assert_eq!(r.view().gears, Some(Some(gears::GEARS / 2 + 2)), "shifted before the measure: from the middle");
+        r.sim.set_plan(plan(course(5_000.0, 0.0, 0.0), None));
+        r.sim.set_gears(true);
+        r.to(secs(15));
+        assert_eq!(r.view().gears, Some(Some(gears::GEARS / 2 + 2)), "the same gear on the new course");
+
+        // A heavier road the trainer confirmed (an ANT+ trainer that takes
+        // the weight): a gentler grade for the same power.
+        let ride = |weight_g| {
+            let mut r = Ride::on(FakeConfig::elite_avanti(85), plan(course(5_000.0, 0.0, 0.0), weight_g));
+            r.sim.set_gears(true);
+            r.to(secs(10));
+            r.sim.shift(6);
+            r.to(secs(30));
+            *r.grades().last().unwrap()
+        };
+        let light = ride(Some((50_000, 9_000)));
+        let heavy = ride(Some((120_000, 9_000)));
+        assert!(light > heavy && heavy > 0, "{light} {heavy}");
+    }
+
+    /// The gears' grade by the road the trainer confirmed: its weight only
+    /// once it took ours, its own Cw until it took ours; a speed heard more
+    /// than `FLYWHEEL_HOLD` ago is not believed.
+    #[test]
+    fn the_gears_grade_follows_what_the_trainer_confirmed() {
+        let c = course(5_000.0, 0.0, 0.0);
+        let p = plan(c, Some((150_000, 9_000)));
+        let at = Progress { distance_m: 100.0, speed_mps: 8.0, finished: false };
+        let mut g = Gears::default();
+        g.shift(6);
+        g.second(Some(85), None);
+        let mut sim = Sim::new(SimHandle::default());
+        sim.flywheel = Some((8.0, secs(10)));
+        sim.sent_grade = Some((123, secs(9)));
+        let grade = |sim: &Sim, now| sim.gear_grade(Some(&g), &p, at, 100, now).unwrap();
+        let expect = |mass_kg: f64, cw: f64| {
+            let road = TrainerRoad { mass_kg, crr: 0.004, cw };
+            let rho = air_density(100.0);
+            Sim::hundredths(g.grade_pct(Some(8.0), road, |v| p.body.resistance_n(v, 0.0, rho) * v).unwrap())
+        };
+        // Nothing confirmed: the rider's own mass, the trainer's own Cw.
+        assert_eq!(grade(&sim, secs(11)), expect(p.body.mass_kg, 0.51));
+        sim.weight_done = true;
+        assert_eq!(grade(&sim, secs(11)), expect(159.0, 0.51));
+        sim.wind_ok = true;
+        assert_eq!(grade(&sim, secs(11)), expect(159.0, f64::from(Sim::cw_hundredths(&p)) / 100.0));
+        assert_ne!(expect(159.0, 0.51), expect(p.body.mass_kg, 0.51));
+        assert_ne!(Sim::cw_hundredths(&p), 51, "the plan's Cw differs from the trainer's own");
+        // Heard 3 s ago still; 3.25 s ago no more: the grade sent is held.
+        assert_ne!(grade(&sim, secs(13)), 123);
+        assert_eq!(grade(&sim, ms(13_250)), 123);
+        sim.flywheel = None;
+        assert_eq!(grade(&sim, secs(11)), 123);
+        // Off, or measuring: none (the course's grade).
+        assert_eq!(sim.gear_grade(None, &p, at, 100, secs(11)), None);
+        assert_eq!(sim.gear_grade(Some(&Gears::default()), &p, at, 100, secs(11)), None);
+    }
+
+    /// The trainer lost while the pedals still tell the cadence: its last
+    /// speed is not believed, the grade is held though the cadence moves.
+    #[test]
+    fn a_lost_trainer_holds_the_grade_while_the_pedals_go_on() {
+        let mut cfg = FakeConfig::steady(85).with_drop(secs(30), secs(10));
+        cfg.cadence = vec![(Duration::ZERO, 85), (secs(30), 100)];
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut fake = FakeTrainer::new(cfg);
+        let pedals = fake.pedals(Vec::new(), Vec::new());
+        let spy = Spy { inner: fake, now: Duration::ZERO, log: log.clone(), refuse_weight: false, owed: Vec::new(), next_own: 0 };
+        let mut session = Session::new(Duration::ZERO, 0, SubSport::IndoorCycling, Box::new(spy), Some(Box::new(pedals)), None, None);
+        let sim = SimHandle::default();
+        sim.set_plan(plan(course(5_000.0, 0.0, 0.0), None));
+        session.add_controller(Box::new(Sim::new(sim.clone())));
+        session.set_shaper(Box::new(SimShaper::new(sim.clone())));
+        let mut r = Ride { session, sim, log, q: 0 };
+        r.sim.set_gears(true);
+        r.to(secs(10));
+        r.sim.shift(3);
+        r.to(secs(30));
+        let held = *r.grades().last().unwrap();
+        r.to(secs(39));
+        let in_drop: Vec<i16> =
+            r.sent_between(secs(30), secs(39)).iter().filter_map(|c| if let Control::Grade { hundredths, .. } = c { Some(*hundredths) } else { None }).collect();
+        assert!(!in_drop.is_empty() && in_drop.iter().all(|g| *g == held), "{held}: {in_drop:?}");
+        // Back: the faster cadence counts again.
+        r.to(secs(60));
+        assert_ne!(*r.grades().last().unwrap(), held);
+    }
+
+    /// A trainer's speed unheard for a while is not believed: the grade
+    /// last sent is held until it is heard again.
+    #[test]
+    fn an_unheard_flywheel_holds_the_grade() {
+        let mut r = Ride::on(FakeConfig::steady(85).with_drop(secs(30), secs(10)), plan(course(5_000.0, 0.0, 0.0), None));
+        r.sim.set_gears(true);
+        r.to(secs(10));
+        r.sim.shift(5);
+        r.to(secs(30));
+        let held = *r.grades().last().unwrap();
+        assert!(held > 100, "{held}");
+        r.to(secs(39));
+        let in_drop: Vec<i16> =
+            r.sent_between(secs(30), secs(39)).iter().filter_map(|c| if let Control::Grade { hundredths, .. } = c { Some(*hundredths) } else { None }).collect();
+        assert!(in_drop.iter().all(|g| *g == held), "{in_drop:?}");
+        r.to(secs(60));
+        assert_eq!(r.view().state, SimState::Riding);
     }
 
     /// #367: each recorded second carries the rider's place on the course,

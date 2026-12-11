@@ -830,6 +830,7 @@ describe("A route (#366)", () => {
         grade_pct: 6,
         trainer_grade_pct: 3,
         difficulty: 50,
+        gears: null,
       },
     });
     renderPage();

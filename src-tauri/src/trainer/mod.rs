@@ -17,6 +17,7 @@ pub mod erg;
 #[cfg(test)]
 pub mod fake;
 pub mod fit;
+pub mod gears;
 pub mod journal;
 pub mod library;
 pub mod pedals;

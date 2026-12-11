@@ -87,6 +87,10 @@ pub enum Order {
     SetDifficulty(u8),
     /// SIM: no course any more; the brake is let go (#366).
     ClearSim,
+    /// SIM: virtual gears on or off (#384).
+    SetGears(bool),
+    /// SIM: so many gears harder (negative: easier).
+    Shift(i8),
     /// End the ride, let the trainer go, import it.
     Finish(Reply<TrainingFinish>),
     /// End the ride, let the trainer go, throw it away.
@@ -428,6 +432,8 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 }
                 Order::SetDifficulty(pct) => sim.set_difficulty(pct),
                 Order::ClearSim => sim.clear(true),
+                Order::SetGears(on) => sim.set_gears(on),
+                Order::Shift(by) => sim.shift(by),
                 Order::Pause => view.warn(session.pause(now)),
                 Order::Resume => view.warn(session.resume(now)),
                 Order::Leave(reply) => {
@@ -961,6 +967,16 @@ mod tests {
         r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
         r.run_to(300_000);
         assert!(r.last().sim.is_some());
+        // Virtual gears (#384): on, shifted, shown; off again.
+        let gear = |r: &Running| r.last().sim.and_then(|s| s.gears).map(|g| g.gear);
+        assert_eq!(gear(&r), None);
+        r.tell(Order::SetGears(true));
+        r.tell(Order::Shift(-2));
+        r.run_to(300_500);
+        assert_eq!(gear(&r), Some(Some(crate::trainer::gears::GEARS / 2 - 2)));
+        r.tell(Order::SetGears(false));
+        r.run_to(300_750);
+        assert_eq!(gear(&r), None);
         r.tell(Order::ClearSim);
         r.run_to(301_000);
         r.run_to(315_000);
