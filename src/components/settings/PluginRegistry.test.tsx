@@ -91,6 +91,11 @@ describe("permissionLabel", () => {
     expect(permissionLabel("read:monitoring", t)).toBe("Which days of all-day monitoring are stored, and whether each night is complete");
     expect(permissionLabel("read:monitoring", ru)).toBe("Какие дни круглосуточного мониторинга сохранены и записана ли каждая ночь целиком");
     expect(permissionLabel("read:monitoring", itl)).toBe("Quali giorni del monitoraggio continuo sono salvati e se ogni notte è completa");
+    // A device plugin's permissions (#385).
+    expect(permissionLabel(" ble:service=0xFFF0 ", t)).toBe("Talks to Bluetooth devices offering the service 0xFFF0, during your rides");
+    expect(permissionLabel("ble:service=fff0", ru)).toBe("Связь с Bluetooth-устройствами с сервисом fff0 во время заездов");
+    expect(permissionLabel("ride:input", t)).toBe("Shifts gears during your rides");
+    expect(permissionLabel("ride:input", itl)).toBe("Cambia i rapporti durante le uscite");
     expect(permissionLabel("write:everything", ru)).toBe("write:everything");
     // Own keys only: an object's built-in names are not labels.
     expect(permissionLabel("constructor", t)).toBe("constructor");

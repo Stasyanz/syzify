@@ -51,6 +51,7 @@ impl PluginManifest {
         for host in manifest.network_hosts() {
             validate_net_host(&host)?;
         }
+        manifest.validate_devices()?;
         if let Some(min) = &manifest.min_app_version {
             if !version_at_least(app_version, min) {
                 return Err(format!(
@@ -64,6 +65,27 @@ impl PluginManifest {
     /// Parsed capabilities requested by this manifest.
     pub fn parsed_permissions(&self) -> Vec<Permission> {
         self.permissions.iter().map(|p| Permission::parse(p)).collect()
+    }
+
+    /// The rules of a device plugin (ADR 0005): each `ble:service=` is a
+    /// Bluetooth UUID and none of the services the app speaks itself or that
+    /// identify a device; and a plugin that talks to a device has no network,
+    /// so what the device sends never leaves the machine through it. Run at
+    /// install, and again on the stored manifest before a plugin runs.
+    pub fn validate_devices(&self) -> Result<(), String> {
+        let mut ble = false;
+        for raw in &self.permissions {
+            if let Some(service) = raw.trim().strip_prefix(BLE_SERVICE) {
+                validate_ble_service(service)?;
+                ble = true;
+            }
+        }
+        if ble && !self.network_hosts().is_empty() {
+            return Err("A plugin that talks to a Bluetooth device cannot have network access: \
+                        drop its net:host= permissions or its ble:service= ones"
+                .to_string());
+        }
+        Ok(())
     }
 
     /// Hostnames this plugin wants to reach over the network, for disclosure.
@@ -131,6 +153,66 @@ pub fn validate_net_host(host: &str) -> Result<(), String> {
     }
 }
 
+/// The prefix of a device plugin's Bluetooth service permission.
+pub const BLE_SERVICE: &str = "ble:service=";
+
+/// The Bluetooth base UUID: a 16- or 32-bit service is `xxxxxxxx` + this.
+const BLE_BASE: &str = "-0000-1000-8000-00805f9b34fb";
+
+/// The services a plugin can never claim (ADR 0005), in any spelling:
+/// - the ones the app speaks to trainers and sensors itself;
+/// - the ones that identify any device;
+/// - User Data (the rider's weight, height, age);
+/// - firmware updates (Nordic's DFU, secure and legacy): a plugin has no
+///   business flashing a device.
+pub const RESERVED_BLE_SERVICES: [(&str, &str); 12] = [
+    ("1826", "Fitness Machine"),
+    ("1818", "Cycling Power"),
+    ("180d", "Heart Rate"),
+    ("1816", "Cycling Speed and Cadence"),
+    ("1814", "Running Speed and Cadence"),
+    ("1800", "Generic Access"),
+    ("1801", "Generic Attribute"),
+    ("180a", "Device Information"),
+    ("180f", "Battery"),
+    ("181c", "User Data"),
+    ("fe59", "Firmware update (DFU)"),
+    ("00001530-1212-efde-1523-785feabcd123", "Firmware update (legacy DFU)"),
+];
+
+/// A Bluetooth UUID as one spelling: the full 128 bits, lowercase, dashed.
+/// Takes a 16-bit (`180d`, `0x180D`), a 32-bit, or a 128-bit one, with or
+/// without dashes; None for anything else. The same service spelt two ways
+/// is then one service — for the reserved list, and for consent.
+pub fn canonical_ble_uuid(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let s = s.strip_prefix("0x").unwrap_or(&s);
+    let hex = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit());
+    match s.len() {
+        4 | 8 if hex(s) => Some(format!("{s:0>8}{BLE_BASE}")),
+        32 if hex(s) => Some(format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..])),
+        36 => {
+            let parts: Vec<&str> = s.split('-').collect();
+            let lens: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+            (lens == [8, 4, 4, 4, 12] && parts.iter().all(|p| hex(p))).then(|| s.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Validate a `ble:service=` service: a Bluetooth UUID, and none of
+/// [`RESERVED_BLE_SERVICES`] in any spelling.
+pub fn validate_ble_service(raw: &str) -> Result<(), String> {
+    let uuid = canonical_ble_uuid(raw)
+        .ok_or_else(|| format!("invalid Bluetooth service {raw:?}: use a 16-bit (180d) or 128-bit UUID"))?;
+    match RESERVED_BLE_SERVICES.iter().find(|(reserved, _)| canonical_ble_uuid(reserved).as_deref() == Some(uuid.as_str())) {
+        Some((_, name)) => Err(format!(
+            "Bluetooth service {raw:?} ({name}) is the app's own: a plugin cannot talk to it"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Validate that a manifest `entry` is a plain filename (a single path
 /// component), so it can't escape the plugin's vault directory.
 pub fn validate_entry(entry: &str) -> Result<(), String> {
@@ -180,6 +262,13 @@ pub enum Permission {
     ReadMonitoring,
     /// Network access to a specific host.
     Net { host: String },
+    /// Talk to Bluetooth devices that offer this service, during a ride
+    /// (ADR 0005, #385): the UUID in its full 128-bit spelling, so one
+    /// service written two ways is one permission. A manifest naming a
+    /// reserved service does not install.
+    BleService { uuid: String },
+    /// Send inputs to a ride under way (a shift of the virtual gears).
+    RideInput,
     Unknown(String),
 }
 
@@ -188,6 +277,9 @@ impl Permission {
         let raw = raw.trim();
         if let Some(host) = raw.strip_prefix("net:host=") {
             return Permission::Net { host: host.to_string() };
+        }
+        if let Some(uuid) = raw.strip_prefix(BLE_SERVICE).and_then(canonical_ble_uuid) {
+            return Permission::BleService { uuid };
         }
         match raw {
             "read:activities" => Permission::ReadActivities,
@@ -201,6 +293,7 @@ impl Permission {
             "gear:write" => Permission::GearWrite,
             "read:timezone" => Permission::ReadTimezone,
             "read:monitoring" => Permission::ReadMonitoring,
+            "ride:input" => Permission::RideInput,
             other => Permission::Unknown(other.to_string()),
         }
     }
@@ -222,7 +315,11 @@ impl Permission {
             | Permission::ImportFiles
             | Permission::GearWrite
             | Permission::Net { .. } => true,
-            Permission::ReadTimezone | Permission::ReadMonitoring | Permission::Unknown(_) => false,
+            Permission::ReadTimezone
+            | Permission::ReadMonitoring
+            | Permission::BleService { .. }
+            | Permission::RideInput
+            | Permission::Unknown(_) => false,
         }
     }
 }
@@ -301,6 +398,110 @@ pub struct PluginInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HR: &str = "0000180d-0000-1000-8000-00805f9b34fb";
+    const VENDOR: &str = "00000001-19ca-4651-86e5-fa29dcdd09d1";
+
+    /// One service, many spellings: one UUID (#385).
+    #[test]
+    fn a_bluetooth_service_has_one_spelling() {
+        for raw in ["180d", "180D", "0x180D", " 0X180d ", "0000180d", "0000180D-0000-1000-8000-00805F9B34FB", "0000180d00001000800000805f9b34fb"] {
+            assert_eq!(canonical_ble_uuid(raw).as_deref(), Some(HR), "{raw:?}");
+        }
+        assert_eq!(canonical_ble_uuid("00000001-19CA-4651-86E5-FA29DCDD09D1").as_deref(), Some(VENDOR));
+        for bad in [
+            "",
+            "0x",
+            "18",
+            "180",
+            "180g",
+            "0000180d-0000-1000-8000-00805f9b34f",
+            "0000180d-00001000-8000-00805f9b34fb0",
+            "0000180d-0000-1000-8000-00805f9b34fg",
+            "0000180d00001000800000805f9b34fbb",
+            "zzzz",
+        ] {
+            assert_eq!(canonical_ble_uuid(bad), None, "{bad:?}");
+        }
+    }
+
+    /// The services the app speaks itself, or that identify a device, are
+    /// never a plugin's, however they are spelt (ADR 0005).
+    #[test]
+    fn a_reserved_service_is_refused_in_any_spelling() {
+        for (reserved, name) in RESERVED_BLE_SERVICES {
+            let full = canonical_ble_uuid(reserved).unwrap();
+            let mut spellings = vec![reserved.to_string(), full.to_uppercase(), full.replace('-', "")];
+            if reserved.len() == 4 {
+                spellings.extend([format!("0x{}", reserved.to_uppercase()), format!("0000{reserved}")]);
+            }
+            for raw in spellings {
+                let err = validate_ble_service(&raw).unwrap_err();
+                assert!(err.contains(name) && err.contains("the app's own"), "{raw}: {err}");
+            }
+        }
+        // The list itself, written out apart from the table: a typo in the
+        // table (181d for User Data) would let a real service through.
+        let expected = [
+            ("1826", "Fitness Machine"),
+            ("1818", "Cycling Power"),
+            ("180d", "Heart Rate"),
+            ("1816", "Cycling Speed and Cadence"),
+            ("1814", "Running Speed and Cadence"),
+            ("1800", "Generic Access"),
+            ("1801", "Generic Attribute"),
+            ("180a", "Device Information"),
+            ("180f", "Battery"),
+            ("181c", "User Data"),
+            ("fe59", "Firmware update (DFU)"),
+            ("00001530-1212-efde-1523-785feabcd123", "Firmware update (legacy DFU)"),
+        ];
+        assert_eq!(RESERVED_BLE_SERVICES.len(), expected.len());
+        for (uuid, name) in expected {
+            let err = validate_ble_service(uuid).unwrap_err();
+            assert!(err.contains(&format!("({name})")), "{uuid}: {err}");
+        }
+        // Next to a reserved one, a vendor service on the base is another.
+        assert_eq!(validate_ble_service("00001530-1212-efde-1523-785feabcd124"), Ok(()));
+        assert_eq!(validate_ble_service(VENDOR), Ok(()));
+        assert_eq!(validate_ble_service("fff0"), Ok(()));
+        assert!(validate_ble_service("ftms").unwrap_err().contains("invalid Bluetooth service"));
+    }
+
+    fn manifest_with(permissions: &str) -> String {
+        format!(r#"{{"id":"com.x","name":"X","version":"1.0.0","permissions":[{permissions}]}}"#)
+    }
+
+    /// A device plugin's manifest: its services valid and not reserved, and
+    /// no network with them.
+    #[test]
+    fn a_device_plugin_installs_only_without_the_network_and_reserved_services() {
+        let ok = |p: &str| PluginManifest::parse_and_validate(&manifest_with(p), "1.0.0");
+        assert!(ok(&format!(r#""ble:service={VENDOR}","ride:input""#)).is_ok());
+        assert!(ok(r#""net:host=api.example.com","ride:input""#).is_ok(), "the network alone is no device");
+        let reserved = ok(r#""ble:service=0x1826","ride:input""#).unwrap_err();
+        assert!(reserved.contains("Fitness Machine"), "{reserved}");
+        let spelt = ok(r#"" ble:service=00001818-0000-1000-8000-00805f9b34fb ""#).unwrap_err();
+        assert!(spelt.contains("Cycling Power"), "{spelt}");
+        assert!(ok(r#""ble:service=nope""#).unwrap_err().contains("invalid Bluetooth service"));
+        let both = ok(&format!(r#""ble:service={VENDOR}","net:host=api.example.com""#)).unwrap_err();
+        assert!(both.contains("cannot have network access"), "{both}");
+        // The rule stands on a parsed manifest too (the stored one, re-checked).
+        let m: PluginManifest = serde_json::from_str(&manifest_with(&format!(r#""net:host=a.example.com","ble:service={VENDOR}""#))).unwrap();
+        assert!(m.validate_devices().is_err());
+    }
+
+    /// The device permissions parse; a service spelt two ways is one
+    /// permission, an invalid one grants nothing; none were known before 0.15.
+    #[test]
+    fn the_device_permissions_parse_and_are_new() {
+        assert_eq!(Permission::parse("ble:service=0xFFF0"), Permission::BleService { uuid: "0000fff0-0000-1000-8000-00805f9b34fb".into() });
+        assert_eq!(Permission::parse(" ble:service=fff0 "), Permission::parse("ble:service=0000FFF0-0000-1000-8000-00805F9B34FB"));
+        assert_eq!(Permission::parse("ble:service=what"), Permission::Unknown("ble:service=what".into()));
+        assert_eq!(Permission::parse("ride:input"), Permission::RideInput);
+        assert!(!Permission::parse("ble:service=fff0").known_before_0_15());
+        assert!(!Permission::RideInput.known_before_0_15());
+    }
 
     #[test]
     fn parses_known_permissions() {

@@ -594,6 +594,57 @@ fn local_now_json(at: chrono::DateTime<chrono::FixedOffset>) -> String {
     .to_string()
 }
 
+/// The most bytes one `host_random` call gives.
+pub const RANDOM_MAX: usize = 256;
+
+/// `host_random`: `request` is the number of bytes wanted, in decimal, at
+/// most [`RANDOM_MAX`]; they come from the operating system's CSPRNG. WASI
+/// is off, so this is a plugin's only randomness (a key exchange needs
+/// some; ADR 0005). Random bytes reveal nothing and reach nothing: any
+/// plugin may ask.
+pub fn random_bytes(request: &str) -> Result<Vec<u8>, String> {
+    use rand::RngCore;
+    let digits = request.trim();
+    let n: usize = Some(digits)
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse().ok())
+        .filter(|&n| n <= RANDOM_MAX)
+        .ok_or_else(|| {
+            // The request is the plugin's: a few characters of it are enough.
+            let shown: String = request.chars().take(32).collect();
+            format!("host_random takes a number of bytes from 0 to {RANDOM_MAX}, not {shown:?}")
+        })?;
+    let mut bytes = vec![0u8; n];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    Ok(bytes)
+}
+
+host_fn!(pub host_random(user_data: PluginCtx; request: String) -> Vec<u8> {
+    let _ = user_data;
+    random_bytes(&request).map_err(extism::Error::msg)
+});
+
+#[cfg(test)]
+mod random_tests {
+    use super::{random_bytes, RANDOM_MAX};
+
+    #[test]
+    fn host_random_gives_as_many_fresh_bytes_as_asked_within_its_cap() {
+        assert_eq!(random_bytes("32").unwrap().len(), 32);
+        assert_eq!(random_bytes(" 0 ").unwrap(), Vec::<u8>::new());
+        assert_eq!(random_bytes("256").unwrap().len(), RANDOM_MAX);
+        // Fresh each time: two draws of 32 bytes are never the same.
+        assert_ne!(random_bytes("32").unwrap(), random_bytes("32").unwrap());
+        assert_eq!(random_bytes("0016").unwrap().len(), 16, "leading zeros are a number still");
+        for bad in ["257", "-1", "+1", "many", "", "1e3", "99999999999999999999999"] {
+            assert!(random_bytes(bad).unwrap_err().contains("from 0 to 256"), "{bad:?}");
+        }
+        // A huge request is not repeated whole.
+        let err = random_bytes(&"x".repeat(10_000)).unwrap_err();
+        assert!(err.len() < 120, "{}", err.len());
+    }
+}
+
 // The time in UTC: `{"utc", "unix_ms"}`. Any plugin may ask.
 host_fn!(pub host_now(user_data: PluginCtx;) -> String {
     let _ = user_data;

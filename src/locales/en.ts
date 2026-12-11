@@ -928,6 +928,8 @@ export const en = {
   "settings.plugins.perm.readTimezone": "Local date, time and time zone",
   "settings.plugins.perm.readMonitoring": "Which days of all-day monitoring are stored, and whether each night is complete",
   "settings.plugins.perm.network": "Network: {host}",
+  "settings.plugins.perm.bleService": "Talks to Bluetooth devices offering the service {service}, during your rides",
+  "settings.plugins.perm.rideInput": "Shifts gears during your rides",
   "settings.plugins.secretsUnencrypted":
     "Secrets are stored unencrypted until vault encryption is on (Settings → Vault → Encryption).",
   "settings.plugins.installed": "Installed “{name}”. Review its access, then enable it.",

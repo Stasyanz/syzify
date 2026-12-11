@@ -30,6 +30,22 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   sent to the trainer; over Bluetooth they assume yours, so they are close
   rather than exact. Easy gears ease climbs; on flats and descents a trainer
   cannot go lighter than its own flywheel.
+- The first part of Bluetooth device plugins, for plugin authors (#385):
+  - `host_random` gives any plugin random bytes from the operating system,
+    for a key exchange or a nonce;
+  - a manifest can declare `ble:service=` and `ride:input`, which the
+    Plugins screen names.
+
+  A plugin cannot declare:
+  - the services the app speaks to trainers and sensors;
+  - those that identify a device or hold the rider's data;
+  - firmware updates.
+
+  A plugin that talks to a device gets no network of its own: such a
+  manifest does not install, and an older plugin breaking these rules
+  cannot be turned on. The device events, and with them the rule that keeps
+  any trainer or sensor away from a plugin, come in a later version. Until
+  then the new permissions grant nothing.
 
 ### Fixed
 - The Save button of Settings → Profile looks like a button now (#379), not

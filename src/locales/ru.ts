@@ -902,6 +902,8 @@ export const ru: Messages = {
   "settings.plugins.perm.readTimezone": "Местные дата, время и часовой пояс",
   "settings.plugins.perm.readMonitoring": "Какие дни круглосуточного мониторинга сохранены и записана ли каждая ночь целиком",
   "settings.plugins.perm.network": "Сеть: {host}",
+  "settings.plugins.perm.bleService": "Связь с Bluetooth-устройствами с сервисом {service} во время заездов",
+  "settings.plugins.perm.rideInput": "Переключает передачи во время заездов",
   "settings.plugins.secretsUnencrypted":
     "Секреты хранятся незашифрованными, пока не включено шифрование хранилища (Настройки → Хранилище → Шифрование).",
   "settings.plugins.installed": "Плагин «{name}» установлен. Проверьте его доступ, затем включите.",

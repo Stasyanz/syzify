@@ -116,6 +116,35 @@ Capability-gated; the user grants them by enabling the plugin.
 - `net:host=<hostname>` — network access to one host through `host_http`, on the
   first request and on every redirect hop. **Every host is disclosed**
   on the Plugins screen and counts as a network endpoint (privacy policy, PRD §16.2).
+- `ble:service=<uuid>` — a **device plugin** (app 0.17.0): talk, during a ride, to
+  Bluetooth devices that offer this service. One permission per service; a 16-bit
+  (`fff0`, `0xFFF0`) or 128-bit UUID, with or without dashes — every spelling of a
+  service is the same permission. The host owns the radio: it finds and connects the
+  device the user picks, and the plugin only reads and writes the characteristics of
+  its declared services. Two rules hold at install, and again before a plugin runs:
+  - **reserved services are refused**:
+    - the ones the app speaks itself: Fitness Machine (`1826`), Cycling Power (`1818`),
+      Heart Rate (`180d`), Cycling Speed and Cadence (`1816`), Running Speed and
+      Cadence (`1814`);
+    - the ones that identify a device: Generic Access (`1800`), Generic Attribute
+      (`1801`), Device Information (`180a`), Battery (`180f`);
+    - User Data (`181c`);
+    - firmware updates: Nordic DFU (`fe59`, and the legacy
+      `00001530-1212-efde-1523-785feabcd123`);
+  - **a device plugin has no network**: a manifest with both `ble:service=` and
+    `net:host=` does not install, so what a device sends cannot leave the machine
+    through that plugin. A plugin that also writes to the vault (`import:files`,
+    `gear:write`) leaves what it writes there for other plugins with read
+    permissions, as any import does.
+
+  With the device events, which come in a later version, the host adds a rule of
+  its own: a device that offers any fitness service (the first five above) is
+  never given to a plugin, whatever else it offers. That is what keeps a plugin
+  off the trainer: trainers also offer vendor control services, which the
+  reserved list alone cannot name. Until then, declaring the permission installs
+  and grants nothing.
+- `ride:input` — send inputs to a ride under way (app 0.17.0): first a shift of the
+  virtual gears. The entry point comes with the device events.
 
 Unknown permission strings are preserved verbatim (forward-compatibility) and shown
 to the user rather than silently dropped.
@@ -180,11 +209,13 @@ before the table:
   from the host: `host_now` in UTC for any plugin, `host_local_now` (the
   user's date, under `read:timezone`) for "today" — see
   [`sync-demo/`](sync-demo/) (it needs app 0.15.0). A cursor is whatever the
-  plugin stored last time.
+  plugin stored last time. Random bytes come from `host_random` (app 0.17.0),
+  for a key exchange or a nonce.
 
 | Host function | Needs | Purpose |
 |---|---|---|
 | `host_now()` | — | the time in UTC: `{"utc": "2026-12-02T21:30:05.123Z", "unix_ms": 1796247005123}`. Needs app 0.15.0: an older app fails to load a plugin that imports it, so set `minAppVersion` |
+| `host_random(n)` | — | `n` random bytes from the operating system's CSPRNG; `n` is a string of digits from `"0"` to `"256"` (no sign); anything else fails the call. Random bytes reveal nothing, so any plugin may ask. Needs app 0.17.0: an older app fails to load a plugin that imports it, so set `minAppVersion` |
 | `host_local_now()` | `read:timezone` | the user's local date and time, its offset from UTC in seconds (east positive) and the same moment in epoch ms: `{"local_date": "2026-12-03", "local_time": "00:30:05", "utc_offset_s": 10800, "unix_ms": 1796247005123}`. "Today" for a sync is `local_date`, not the UTC date: they differ around midnight. Needs app 0.15.0 |
 | `host_query` | `read:activities` / `read:dashboard` / `read:monitoring` | `{"kind":"activities"\|"activity"\|"dashboard"\|"gear"\|"monitoring", …}` → JSON (`monitoring` needs app 0.15.0 — set `minAppVersion`: an older app loads the plugin and refuses only the call. It takes `"from"` and `"to"` as `YYYY-MM-DD`, at most 366 days, and answers `[{date, night_complete}, …]` for the days stored, oldest first — a missing date is a day with no Monitor file in the vault; `night_complete` is the recovery index's rule: enough heart-rate readings between 00:00 and 07:00, local time, of that date. A night the same round imported is answered as it is. `activity` takes an `id`; `gear` is the Garage, one object per item: `{id, kind, name, retired_at, default_for: [sport], stats: {activities, distance_m, duration_s, elev_gain_m, last_used}, odometer_m, distance_limit_m}` — `stats` is what the vault's activities add up to, `odometer_m` adds the mileage the item had before Syzify, as the Garage shows it; names are not unique; activity rows carry `gear_id`) |
 | `host_set_activity_gear(request)` | `gear:write` | `{"activity_id", "gear_id": "<id>" \| null}` → `{"activity_id", "gear_id"}` as now stored. Both keys and nothing else: a request that forgot `gear_id` (or spelled it `gearId`) is refused rather than read as "take it off". The app's own checks apply and a refusal fails the call in the user's words: an unknown activity or item, a multisport whole (it carries no gear; its legs do), a retired item the activity is not on already. `null` takes the activity off its gear. Any write, with or without an import, makes the app refresh its views |

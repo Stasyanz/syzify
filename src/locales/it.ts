@@ -834,6 +834,8 @@ export const it: Messages = {
   "settings.plugins.perm.readTimezone": "Data, ora e fuso orario locali",
   "settings.plugins.perm.readMonitoring": "Quali giorni del monitoraggio continuo sono salvati e se ogni notte è completa",
   "settings.plugins.perm.network": "Rete: {host}",
+  "settings.plugins.perm.bleService": "Comunica con i dispositivi Bluetooth che offrono il servizio {service}, durante le uscite",
+  "settings.plugins.perm.rideInput": "Cambia i rapporti durante le uscite",
   "settings.plugins.secretsUnencrypted":
     "I segreti sono salvati senza cifratura finché la crittografia dell'archivio non è attiva (Impostazioni → Archivio → Crittografia).",
   "settings.plugins.installed": "\"{name}\" installato. Controlla i suoi accessi, poi attivalo.",

@@ -53,6 +53,13 @@ fn put(conn: &Connection, key: &str, values: &[String]) -> Result<(), String> {
 /// Turn a plugin on or off. On, what it holds now is what the user agreed
 /// to, and nothing on its card is new any more; off, the record stays.
 pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<(), String> {
+    // A plugin that breaks the device rules (ADR 0005; one installed before
+    // the app knew them) is not turned on: it could not run anyway.
+    if enabled {
+        let stored = db::plugins::get_plugin(conn, id).map_err(|e| e.to_string())?;
+        let manifest = stored.and_then(|p| serde_json::from_str::<PluginManifest>(&p.manifest).ok());
+        manifest.map_or(Ok(()), |m| m.validate_devices())?;
+    }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     db::plugins::set_enabled(&tx, id, enabled).map_err(|e| e.to_string())?;
     if let Some(plugin) = db::plugins::get_plugin(&tx, id).map_err(|e| e.to_string())?.filter(|_| enabled) {
@@ -259,6 +266,37 @@ mod tests {
         let mut p = plugin(&conn, r#""data:own","read:monitoring""#, true);
         put(&conn, &format!("{AGREED}com.p"), &["data:own".to_string()]).unwrap();
         assert_eq!(check(&conn, &mut p).unwrap(), ["read:monitoring"]);
+        assert!(!stored(&conn).enabled);
+    }
+
+    /// A plugin that breaks the device rules (installed before the app knew
+    /// them) is not turned on; turning it off still works (ADR 0005).
+    #[test]
+    fn a_plugin_breaking_the_device_rules_is_not_turned_on() {
+        let conn = db::test_db();
+        plugin(&conn, r#""ble:service=1826","net:host=a.example.com""#, false);
+        let err = set_enabled(&conn, "com.p", true).unwrap_err();
+        assert!(err.contains("the app's own"), "{err}");
+        assert!(!stored(&conn).enabled);
+        plugin(&conn, r#""ble:service=fff0","net:host=a.example.com""#, false);
+        assert!(set_enabled(&conn, "com.p", true).unwrap_err().contains("cannot have network access"));
+        set_enabled(&conn, "com.p", false).unwrap();
+        plugin(&conn, r#""ble:service=fff0","ride:input""#, false);
+        set_enabled(&conn, "com.p", true).unwrap();
+        assert!(stored(&conn).enabled);
+    }
+
+    /// A device permission added by an update turns the plugin off; the
+    /// same service spelt another way is no new permission (#385).
+    #[test]
+    fn a_device_permission_is_new_but_a_respelt_service_is_not() {
+        let conn = db::test_db();
+        let mut p = plugin(&conn, r#""data:own","ble:service=fff0""#, true);
+        put(&conn, &format!("{AGREED}com.p"), &["data:own".to_string(), "ble:service=0xFFF0".to_string()]).unwrap();
+        assert!(check(&conn, &mut p).unwrap().is_empty(), "fff0 is 0xFFF0");
+        assert!(stored(&conn).enabled);
+        let mut more = plugin(&conn, r#""data:own","ble:service=fff0","ride:input","ble:service=fff1""#, true);
+        assert_eq!(check(&conn, &mut more).unwrap(), ["ride:input", "ble:service=fff1"]);
         assert!(!stored(&conn).enabled);
     }
 

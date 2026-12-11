@@ -138,6 +138,9 @@ pub fn run_contribution<R: Runtime>(
     for host in manifest.network_hosts() {
         crate::models::plugin::validate_net_host(&host)?;
     }
+    // And the device rules (ADR 0005): never a reserved service, never a
+    // device and the network together.
+    manifest.validate_devices()?;
     // `source` is set by the installer to "plugins/<validated-id>", so plugins
     // survive backup/restore and a vault move and stay inside the vault.
     let path = vault_path.join(&record.source).join(entry);
@@ -181,6 +184,7 @@ pub fn run_contribution<R: Runtime>(
         .with_function("host_secret_get", [PTR], [PTR], ud.clone(), host::host_secret_get)
         .with_function("host_now", [], [PTR], ud.clone(), host::host_now)
         .with_function("host_local_now", [], [PTR], ud.clone(), host::host_local_now)
+        .with_function("host_random", [PTR], [PTR], ud.clone(), host::host_random)
         .build()
         .map_err(|e| {
             // Detail (may include vault paths) goes to the log, not the UI.
@@ -440,7 +444,8 @@ mod tests {
                 .with_function("host_http", [PTR, PTR], [PTR], ud.clone(), host::host_http)
                 .with_function("host_http_meta", [], [PTR], ud.clone(), host::host_http_meta)
                 .with_function("host_secret_set", [PTR], [PTR], ud.clone(), host::host_secret_set)
-                .with_function("host_secret_get", [PTR], [PTR], ud, host::host_secret_get)
+                .with_function("host_secret_get", [PTR], [PTR], ud.clone(), host::host_secret_get)
+                .with_function("host_random", [PTR], [PTR], ud, host::host_random)
                 .build()
                 .expect("load net-probe plugin")
         };
@@ -581,7 +586,8 @@ mod tests {
                 .with_function("host_http", [PTR, PTR], [PTR], ud.clone(), host::host_http)
                 .with_function("host_http_meta", [], [PTR], ud.clone(), host::host_http_meta)
                 .with_function("host_secret_set", [PTR], [PTR], ud.clone(), host::host_secret_set)
-                .with_function("host_secret_get", [PTR], [PTR], ud, host::host_secret_get)
+                .with_function("host_secret_get", [PTR], [PTR], ud.clone(), host::host_secret_get)
+                .with_function("host_random", [PTR], [PTR], ud, host::host_random)
                 .build()
                 .expect("load net-probe plugin")
                 .call::<&str, &str>(export, input)
@@ -869,6 +875,34 @@ mod tests {
             let conn = state.db.lock().unwrap();
             assert_eq!(crate::db::plugins::secret_get(&conn, plugin_id, "t").unwrap(), Some((b"tok".to_vec(), false)));
         }
+
+        // Randomness through the real ABI: as many fresh bytes as asked,
+        // within the cap (#385).
+        let a = run_contribution(&handle, plugin_id, "random", "16").unwrap();
+        let b = run_contribution(&handle, plugin_id, "random", "16").unwrap();
+        assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b, "{a} {b}");
+        assert!(run_contribution(&handle, plugin_id, "random", "257").unwrap_err().contains("from 0 to 256"));
+
+        // A stored manifest that pairs a device with the network (an edited
+        // vault DB; the installer refuses it) does not run (ADR 0005).
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                r#"UPDATE plugin SET manifest = replace(manifest, '"data:secret"', '"data:secret","ble:service=fff0"') WHERE id = ?1"#,
+                [plugin_id],
+            )
+            .unwrap();
+            crate::db::settings::set_setting(&conn, &format!("plugin.agreed.{plugin_id}"), r#"["net:host=api.example.com","data:secret","ble:service=fff0"]"#).unwrap();
+        }
+        let err = run_contribution(&handle, plugin_id, "random", "1").unwrap_err();
+        assert!(err.contains("cannot have network access"), "{err}");
+        {
+            let state = handle.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            conn.execute(r#"UPDATE plugin SET manifest = replace(manifest, ',"ble:service=fff0"', '') WHERE id = ?1"#, [plugin_id]).unwrap();
+        }
+        assert_eq!(run_contribution(&handle, plugin_id, "random", "0").unwrap(), "");
 
         // A stored manifest with a host the installer would refuse (a
         // rolled-back or edited vault DB) does not run at all.

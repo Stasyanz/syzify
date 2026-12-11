@@ -15,6 +15,7 @@ const PERMISSION_LABELS = {
   "gear:write": "settings.plugins.perm.gearWrite",
   "read:timezone": "settings.plugins.perm.readTimezone",
   "read:monitoring": "settings.plugins.perm.readMonitoring",
+  "ride:input": "settings.plugins.perm.rideInput",
 } as const satisfies Record<string, MessageKey>;
 
 /** Human-readable label for a raw permission string. Own keys only: a
@@ -24,6 +25,11 @@ export function permissionLabel(raw: string, translate: Translator): string {
   const perm = raw.trim();
   if (perm.startsWith("net:host=")) {
     return translate("settings.plugins.perm.network", { host: perm.slice("net:host=".length) });
+  }
+  // A device plugin's Bluetooth service (#385): shown as the manifest
+  // spells it; the host refuses the app's own services at install.
+  if (perm.startsWith("ble:service=")) {
+    return translate("settings.plugins.perm.bleService", { service: perm.slice("ble:service=".length).trim() });
   }
   return Object.prototype.hasOwnProperty.call(PERMISSION_LABELS, perm)
     ? translate(PERMISSION_LABELS[perm as keyof typeof PERMISSION_LABELS])

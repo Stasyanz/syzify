@@ -42,6 +42,7 @@ extern "ExtismHost" {
     fn host_http_meta() -> String;
     fn host_secret_set(request: String) -> String;
     fn host_secret_get(key: String) -> String;
+    fn host_random(request: String) -> Vec<u8>;
 }
 
 /// One request through the host: the final response's meta and body.
@@ -113,6 +114,14 @@ pub fn secret_set(input: String) -> FnResult<String> {
 #[plugin_fn]
 pub fn secret_get(input: String) -> FnResult<String> {
     Ok(unsafe { host_secret_get(input) }?)
+}
+
+/// For tests: `input` random bytes from the host (`host_random`, any plugin
+/// may ask; at most 256), as hex.
+#[plugin_fn]
+pub fn random(input: String) -> FnResult<String> {
+    let bytes = unsafe { host_random(input) }?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// For tests: the meta without a request — an error on a fresh invocation.
