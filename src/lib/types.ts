@@ -1190,6 +1190,55 @@ export interface TrainingLive {
   /** Finishing: the trainer refused letting go (another app may control
    * it); still asked for a few seconds. */
   release_unconfirmed: boolean;
+  /** SIM, while a course is ridden (#366). */
+  sim: SimLive | null;
+}
+
+/** What a SIM ride shows (#366). Distances are from the chosen start. */
+export interface SimLive {
+  state: "waiting" | "riding" | "paused" | "finished" | "unsupported";
+  distance_m: number;
+  distance_left_m: number;
+  speed_kmh: number;
+  lat: number;
+  lon: number;
+  elevation_m: number;
+  /** The course's grade at the rider, %. */
+  grade_pct: number;
+  /** The grade the trainer confirmed (the difficulty's share), %. */
+  trainer_grade_pct: number | null;
+  /** The share of the grade the trainer is sent, %. */
+  difficulty: number;
+}
+
+/** A ride of the vault that can be a course. */
+export interface CourseCandidate {
+  id: string;
+  title: string | null;
+  start_time: string;
+  sport_type: SportType;
+  distance_m: number | null;
+  elev_gain_m: number | null;
+  location_name: string | null;
+}
+
+/** Where a course comes from. */
+export type CourseSource = { kind: "activity"; id: string } | { kind: "gpx"; path: string };
+
+export interface CourseSample {
+  distance_m: number;
+  lat: number;
+  lon: number;
+  elevation_m: number;
+  grade_pct: number;
+}
+
+/** A course as the screen draws it: a sample of it, the ends included. */
+export interface CoursePreview {
+  name: string | null;
+  total_m: number;
+  has_elevation: boolean;
+  points: CourseSample[];
 }
 
 export interface TrainingFinish {

@@ -11,6 +11,8 @@ import type { LinkStatus, TrainingLive } from "../../lib/types";
 import { useFinished } from "./useFinished";
 import { ErgPanel } from "./ErgPanel";
 import { WorkoutPicker } from "./WorkoutPicker";
+import { CoursePicker } from "./CoursePicker";
+import { SimPanel } from "./SimPanel";
 
 function linkText(link: LinkStatus, t: Translator): string {
   switch (link.state) {
@@ -158,8 +160,11 @@ export function LiveRide({ live }: { live: TrainingLive }) {
       ))}
       {error != null && <p className="text-sm text-danger">{errorText(error)}</p>}
 
-      {!ending && <ErgPanel live={live} ftp={ftp ?? null} />}
-      {!ending && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
+      {/* A route (SIM) or ERG and its workouts: one drives the trainer at a time. */}
+      {!ending && live.sim != null && <SimPanel sim={live.sim} />}
+      {!ending && live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
+      {!ending && live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
+      {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Tile label={t("training.metric.power")} value={formatPower(live.watts)} note={powerNote ?? trainerNote} />

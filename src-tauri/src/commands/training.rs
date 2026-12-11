@@ -706,6 +706,13 @@ fn sim_plan(state: &AppState, source: &CourseSource, start_m: f64, finish_m: f64
     Ok(SimPlan { course, body, weight_g })
 }
 
+/// No course any more: the brake is let go, and ERG, a workout or another
+/// route can take the trainer (#366).
+#[tauri::command]
+pub fn training_clear_course<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError> {
+    tell(&app, Order::ClearSim)
+}
+
 /// The share of the course's grade the trainer is sent, 0–100 % (#366).
 #[tauri::command]
 pub fn training_set_difficulty<R: Runtime>(pct: u32, app: AppHandle<R>) -> Result<(), CommandError> {
@@ -1190,6 +1197,7 @@ mod tests {
         assert_eq!(training_set_difficulty(101, handle.clone()).unwrap_err(), CommandError::coded("training.badDifficulty", "A difficulty of 101 % is out of range").param("pct", 101u32));
         assert_eq!(training_set_difficulty(80, handle.clone()).unwrap_err().code, Some("training.none"));
         assert_eq!(training_set_difficulty(100, handle.clone()).unwrap_err().code, Some("training.none"), "100 % is a difficulty");
+        assert_eq!(training_clear_course(handle.clone()).unwrap_err().code, Some("training.none"));
 
         let clock = StepClock::new();
         clock.stop_at.store(3_000, Ordering::SeqCst);
@@ -1201,6 +1209,8 @@ mod tests {
         let live = wait_for(&app, |l| l.sim.is_some_and(|s| s.difficulty == 80 && s.distance_m > 0.0));
         let sim = live.sim.unwrap();
         assert!((sim.distance_m + sim.distance_left_m - 2_000.0).abs() < 2.0, "{sim:?}");
+        training_clear_course(handle.clone()).unwrap();
+        wait_for(&app, |l| l.sim.is_none());
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         block_on(training_discard(handle)).unwrap();
     }

@@ -33,6 +33,12 @@ vi.mock("../lib/tauri", () => ({
     trainingSetAntKey: vi.fn(),
     trainingSetWorkoutsDir: vi.fn(),
     trainingStartWorkout: vi.fn(),
+    trainingCourseCandidates: vi.fn(),
+    trainingCourse: vi.fn(),
+    trainingStartCourse: vi.fn(),
+    trainingSetDifficulty: vi.fn(),
+    listGear: vi.fn(),
+    getRiderProfile: vi.fn(),
   },
 }));
 
@@ -78,6 +84,7 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     slept_s: 0,
     erg: null,
     release_unconfirmed: false,
+    sim: null,
     erg_unsupported: false,
     power_match: null,
     workout: null,
@@ -118,6 +125,9 @@ beforeEach(() => {
     ok.mockResolvedValue(undefined);
   }
   mocked.trainingWorkouts.mockResolvedValue({ dir: null, missing: false, workouts: [] });
+  mocked.trainingCourseCandidates.mockResolvedValue([]);
+  mocked.listGear.mockResolvedValue([]);
+  mocked.getRiderProfile.mockResolvedValue({ weight_kg: 72.5, height_cm: 180 });
   mocked.trainingAntKey.mockResolvedValue({ built_in: true, known: true, page: KEY_PAGE, agreement: AGREEMENT });
   mocked.trainingFinish.mockResolvedValue({ kind: "imported", activity_id: "new-ride" });
   mocked.trainingFinishPending.mockResolvedValue({ kind: "imported", activity_id: "old-ride" });
@@ -741,6 +751,40 @@ function workoutLive(over: Partial<WorkoutLive> = {}): WorkoutLive {
     ...over,
   };
 }
+
+describe("A route (#366)", () => {
+  it("offers a route only while nothing else drives the trainer", async () => {
+    hook.live = live();
+    const { again } = renderPage();
+    expect(await screen.findByRole("region", { name: "Ride a route" })).toBeTruthy();
+    hook.live = live({ erg: { target_w: 200, state: "holding" } });
+    again();
+    expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
+  });
+
+  it("shows the route under way in place of ERG and the workouts", () => {
+    hook.live = live({
+      sim: {
+        state: "riding",
+        distance_m: 1_200,
+        distance_left_m: 3_800,
+        speed_kmh: 24,
+        lat: 45,
+        lon: 7,
+        elevation_m: 900,
+        grade_pct: 6,
+        trainer_grade_pct: 3,
+        difficulty: 50,
+      },
+    });
+    renderPage();
+    expect(screen.getByRole("region", { name: "Route" })).toBeTruthy();
+    expect(screen.getByText("3.80 km")).toBeTruthy();
+    expect(screen.queryByText("Hold a power")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Workouts" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
+  });
+});
 
 describe("Workouts (#276)", () => {
   it("picks a folder, lists what is in it, and starts one", async () => {

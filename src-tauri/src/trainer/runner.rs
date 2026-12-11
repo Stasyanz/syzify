@@ -85,6 +85,8 @@ pub enum Order {
     SetSim(Box<SimPlan>),
     /// SIM: the share of the course's grade the trainer is sent, %.
     SetDifficulty(u8),
+    /// SIM: no course any more; the brake is let go (#366).
+    ClearSim,
     /// End the ride, let the trainer go, import it.
     Finish(Reply<TrainingFinish>),
     /// End the ride, let the trainer go, throw it away.
@@ -424,6 +426,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                     paused_at_finish = false;
                 }
                 Order::SetDifficulty(pct) => sim.set_difficulty(pct),
+                Order::ClearSim => sim.clear(true),
                 Order::Pause => view.warn(session.pause(now)),
                 Order::Resume => view.warn(session.resume(now)),
                 Order::Leave(reply) => {
@@ -951,6 +954,19 @@ mod tests {
         r.run_to(290_000);
         assert!(r.last().erg.is_some(), "the workout holds");
         assert_eq!(grades_after(276_000), 0, "SIM fell silent");
+
+        // Ending a route lets the brake go and leaves no course behind.
+        r.tell(Order::SetTarget(None));
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
+        r.run_to(300_000);
+        assert!(r.last().sim.is_some());
+        r.tell(Order::ClearSim);
+        r.run_to(301_000);
+        r.run_to(315_000);
+        assert_eq!(r.last().sim, None, "no course");
+        assert_eq!(grades_after(301_000), 0, "SIM fell silent");
+        let let_go = sent.lock().unwrap().iter().any(|(t, c)| *t >= Duration::from_millis(300_000) && *c == Control::Release);
+        assert!(let_go, "the brake let go");
         r.free();
         r.ask(Order::Finish).unwrap();
         r.join();

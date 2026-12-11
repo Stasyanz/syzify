@@ -6,6 +6,17 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Added
+- Ride a route on a smart trainer (#341, #366). On the training screen, pick
+  one of your rides with a GPS track, or open a route you planned as GPX.
+  Move its start and finish on the elevation profile for this ride only, and
+  choose the bike. The trainer makes each grade felt; your speed comes from
+  your watts, your weight and your height. You see yourself move on the map
+  and the profile, with the grade and what is left. A difficulty slider (50 %
+  by default) sets how much of each grade the trainer gives you. The course's
+  end pauses the ride; saving it is yours. Over ANT+ the trainer is sent your
+  weight and your bike's; over Bluetooth it keeps the one it has stored.
+
 ## [0.16.0] - 2026-12-10
 
 ### Added

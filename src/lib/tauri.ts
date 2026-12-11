@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { ALL_SCOPES } from "./encryptionScopes";
 import type {
   CommandError,
+  CourseCandidate,
+  CoursePreview,
+  CourseSource,
   ActivitySummary,
   ActivityDetail,
   ActivityFilters,
@@ -375,6 +378,12 @@ export const api = {
   trainingWorkouts: () => invoke<WorkoutList>("training_workouts"),
   trainingSetWorkoutsDir: (dir: string) => invoke<void>("training_set_workouts_dir", { dir }),
   trainingStartWorkout: (path: string) => invoke<void>("training_start_workout", { path }),
+  trainingCourseCandidates: (query: string) => invoke<CourseCandidate[]>("training_course_candidates", { query }),
+  trainingCourse: (source: CourseSource) => invoke<CoursePreview>("training_course", { source }),
+  trainingStartCourse: (source: CourseSource, startM: number, finishM: number, gearId: string | null) =>
+    invoke<void>("training_start_course", { source, startM, finishM, gearId }),
+  trainingSetDifficulty: (pct: number) => invoke<void>("training_set_difficulty", { pct }),
+  trainingClearCourse: () => invoke<void>("training_clear_course"),
   trainingPending: () => invoke<PendingRide[]>("training_pending"),
   trainingFinishPending: (startUnix: number) =>
     invoke<TrainingFinish>("training_finish_pending", { startUnix }),

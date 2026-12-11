@@ -59,4 +59,18 @@ describe("training api wrappers (#273)", () => {
       expect(mocked).toHaveBeenLastCalledWith(command);
     }
   });
+
+  it("names the SIM course commands and their arguments (#366)", async () => {
+    await api.trainingCourseCandidates("galib");
+    expect(mocked).toHaveBeenLastCalledWith("training_course_candidates", { query: "galib" });
+    const source = { kind: "gpx", path: "/r.gpx" } as const;
+    await api.trainingCourse(source);
+    expect(mocked).toHaveBeenLastCalledWith("training_course", { source });
+    await api.trainingStartCourse(source, 100, 900, "bike-1");
+    expect(mocked).toHaveBeenLastCalledWith("training_start_course", { source, startM: 100, finishM: 900, gearId: "bike-1" });
+    await api.trainingSetDifficulty(80);
+    expect(mocked).toHaveBeenLastCalledWith("training_set_difficulty", { pct: 80 });
+    await api.trainingClearCourse();
+    expect(mocked).toHaveBeenLastCalledWith("training_clear_course");
+  });
 });
