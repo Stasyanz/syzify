@@ -40,7 +40,7 @@ use std::time::Duration;
 use super::course::Course;
 use super::ble::gatt::Road;
 use super::gears::{self, Gears, TrainerRoad};
-use super::link::{Control, ControlId, ControlOutcome, LinkEvent, Transport, TrainerLink};
+use super::link::{Control, ControlId, ControlOutcome, LinkEvent, Reading, Transport, TrainerLink};
 use super::physics::{air_density, Body};
 use super::journal::Second;
 use super::session::{Controller, Moment, Shaper};
@@ -321,11 +321,7 @@ impl Sim {
                     self.acked_grade = None;
                     self.flywheel = None;
                 }
-                LinkEvent::Reading(r) => {
-                    if let Some(kmh) = r.speed_kmh {
-                        self.flywheel = Some((f64::from(kmh) / 3.6, r.at));
-                    }
-                }
+                LinkEvent::Reading(Reading { at, speed_kmh: Some(kmh), .. }) => self.flywheel = Some((f64::from(*kmh) / 3.6, *at)),
                 _ => {}
             }
         }
