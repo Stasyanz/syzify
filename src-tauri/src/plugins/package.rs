@@ -22,7 +22,7 @@ pub struct Package {
 }
 
 /// The exact bytes a `.syzify-ext` signature covers.
-fn signed_message(manifest_json: &str, wasm: &[u8]) -> [u8; 64] {
+pub(crate) fn signed_message(manifest_json: &str, wasm: &[u8]) -> [u8; 64] {
     let mut msg = [0u8; 64];
     msg[..32].copy_from_slice(&Sha256::digest(manifest_json.as_bytes()));
     msg[32..].copy_from_slice(&Sha256::digest(wasm));
@@ -33,7 +33,7 @@ fn signed_message(manifest_json: &str, wasm: &[u8]) -> [u8; 64] {
 // even if a zip-bomb claims a huge uncompressed size, so a crafted package
 // can't OOM the app at install time.
 const MAX_MANIFEST: u64 = 256 * 1024; // 256 KiB
-const MAX_WASM: u64 = 32 * 1024 * 1024; // 32 MiB
+pub const MAX_WASM: u64 = 32 * 1024 * 1024; // 32 MiB
 const MAX_SIGNATURE: u64 = 1024; // 1 KiB (hex of a 64-byte sig)
 
 /// Read the manifest, wasm and signature out of a `.syzify-ext` archive.

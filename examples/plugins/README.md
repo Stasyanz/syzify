@@ -193,6 +193,14 @@ plugin) bounds one round, not the loop: the loop is bounded by the round cap and
 the user. Do one activity, one day of wellness per round and keep the cursor in
 `data:own`, so a stopped loop resumes where it was. See [`sync-demo/`](sync-demo/).
 
+**No code at start-up** (app 0.17.0). A plugin's module must not run code when it is
+instantiated. That rules out a `start` section and the start-up exports
+`__wasm_call_ctors`, `_initialize` and `hs_init`. The host instantiates the module on
+its first call, before that call's time budget starts, so start-up code would run
+unbounded. Such a module does not install. One that reaches the vault some other way
+is not run: every call fails with "its module runs code at
+start-up". `extism-pdk` plugins built for `wasm32-unknown-unknown` have none of these.
+
 Host functions (call only what your permissions allow). Two things to know
 before the table:
 
@@ -346,12 +354,8 @@ host checks it before carrying anything out:
 the call. The 250 ms budget cannot stop a host function, and a device event must
 never wait on the network or the database.
 
-**No code at start-up.** A device plugin's module must not run code when it is
-instantiated. That rules out a `start` section and the start-up exports
-`__wasm_call_ctors`, `_initialize` and `hs_init`. The host instantiates the module on
-its first call, before that call's timer starts, so start-up code would run
-unbounded, and such a module is not loaded. `extism-pdk` plugins built for
-`wasm32-unknown-unknown` have none of these.
+**No code at start-up** (any plugin, see Writing a WASM plugin). A device plugin's
+module is not loaded at all if it has any.
 
 **What stops a device plugin:**
 - a call past **250 ms**, or past its **fuel** (about 5 billion instructions, a second

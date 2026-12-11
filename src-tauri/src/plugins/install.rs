@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::db;
 use crate::models::plugin::{Permission, Plugin, PluginManifest};
-use crate::plugins::package;
+use crate::plugins::{package, wasm};
 use crate::state::AppState;
 
 /// Current host app version, used for plugin compatibility checks.
@@ -29,11 +29,20 @@ pub fn from_file(state: &AppState, path: &str) -> Result<Installed, String> {
     let manifest = PluginManifest::parse_and_validate(&manifest_json, APP_VERSION)?;
     check_replace_allowed(state, &manifest.id, false, None)?;
 
+    // The module is read and checked before anything is written: one that
+    // runs code at start-up could never run (#392).
+    let module = match &manifest.entry {
+        Some(entry) => {
+            let src_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+            let bytes = wasm::read_module(&src_dir.join(entry)).map_err(|e| format!("Failed to read plugin module {entry}: {e}"))?;
+            wasm::refuse_start_up(&bytes).map_err(|e| format!("Plugin module {entry} cannot run: {e}"))?;
+            Some((entry, bytes))
+        }
+        None => None,
+    };
     let vault_dir = write_into_vault(state, &manifest.id, &manifest_json)?;
-    if let Some(entry) = &manifest.entry {
-        let src_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-        std::fs::copy(src_dir.join(entry), vault_dir.join(entry))
-            .map_err(|e| format!("Failed to copy plugin module {entry}: {e}"))?;
+    if let Some((entry, bytes)) = module {
+        std::fs::write(vault_dir.join(entry), bytes).map_err(|e| format!("Failed to copy plugin module {entry}: {e}"))?;
     }
     register(state, manifest_json, format!("plugins/{}", manifest.id), false)
 }
@@ -49,6 +58,7 @@ pub fn from_package(state: &AppState, path: &str) -> Result<Installed, String> {
         .ok_or_else(|| "package manifest has no publicKey".to_string())?;
 
     package::verify(&pkg.manifest_json, &pkg.wasm, &pkg.signature_hex, &public_key)?;
+    wasm::refuse_start_up(&pkg.wasm).map_err(|e| format!("Plugin module cannot run: {e}"))?;
     // Run before touching the filesystem so a rejected upgrade can't corrupt files.
     check_replace_allowed(state, &manifest.id, true, Some(&public_key))?;
 
@@ -223,6 +233,56 @@ mod tests {
         };
         let conn = state.db.lock().unwrap();
         db::plugins::upsert_plugin(&conn, &record).unwrap();
+    }
+
+    /// A module that runs code at start-up is refused at install, from a
+    /// file or a signed package, before anything is written (#392); a plain
+    /// one installs, its very bytes in the vault.
+    #[test]
+    fn a_module_that_runs_code_at_start_up_is_not_installed() {
+        use crate::plugins::wasm::tests::module;
+        use ed25519_dalek::{Signer, SigningKey};
+        use std::io::Write;
+
+        let (vault, state) = test_state();
+        let src = vault.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let manifest = r#"{"id":"com.start","name":"S","version":"1.0.0","entry":"plugin.wasm"}"#;
+        std::fs::write(src.join("plugin.json"), manifest).unwrap();
+        let from_file = || from_file(&state, src.join("plugin.json").to_str().unwrap());
+
+        std::fs::write(src.join("plugin.wasm"), module(None, true)).unwrap();
+        let err = from_file().unwrap_err();
+        assert!(err.contains("plugin.wasm cannot run") && err.contains("runs code at start-up"), "{err}");
+        assert!(!vault.join("plugins").join("com.start").exists(), "nothing written");
+        std::fs::write(src.join("plugin.wasm"), b"not wasm").unwrap();
+        assert!(from_file().unwrap_err().contains("not a binary wasm module"));
+        std::fs::remove_file(src.join("plugin.wasm")).unwrap();
+        assert!(from_file().unwrap_err().starts_with("Failed to read plugin module plugin.wasm"));
+        std::fs::write(src.join("plugin.wasm"), module(None, false)).unwrap();
+        from_file().unwrap();
+        assert_eq!(std::fs::read(vault.join("plugins").join("com.start").join("plugin.wasm")).unwrap(), module(None, false));
+
+        // A signed package.
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let pk = hex::encode(sk.verifying_key().to_bytes());
+        let package = |wasm: &[u8]| {
+            let manifest = format!(r#"{{"id":"com.pkg","name":"P","version":"1.0.0","entry":"plugin.wasm","publicKey":"{pk}"}}"#);
+            let sig = hex::encode(sk.sign(&package::signed_message(&manifest, wasm)).to_bytes());
+            let path = vault.join("p.syzify-ext");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in [("plugin.json", manifest.as_bytes()), ("plugin.wasm", wasm), ("signature", sig.as_bytes())] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        let err = from_package(&state, package(&module(Some("hs_init"), false)).to_str().unwrap()).unwrap_err();
+        assert!(err.contains("runs code at start-up"), "{err}");
+        assert!(!vault.join("plugins").join("com.pkg").exists(), "nothing written");
+        from_package(&state, package(&module(None, false)).to_str().unwrap()).unwrap();
     }
 
     /// Secrets follow the trust of the build: an unsigned reinstall or a

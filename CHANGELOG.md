@@ -50,6 +50,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 ### Fixed
 - The Save button of Settings → Profile looks like a button now (#379), not
   plain text next to the fields.
+- A plugin can no longer hang the app at start-up (#392). Code a plugin's
+  module runs as it loads (a start function, constructors) ran before the
+  plugin's time limit applied, so a module looping there hung the action
+  that called it, using a whole CPU core. Such a module is now refused
+  when it is installed and before it runs, with a message saying why. The
+  example plugins, and plugins built with `extism-pdk` for
+  `wasm32-unknown-unknown`, have no such code.
 
 ## [0.16.0] - 2026-12-10
 

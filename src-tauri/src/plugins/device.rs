@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::host::{with_host, HOST_FUNCTIONS};
+use super::wasm::runs_at_start_up;
 use crate::models::plugin::canonical_ble_uuid;
 
 /// One event's budget.
@@ -376,61 +377,6 @@ extism::host_fn!(device_random(_user_data: (); request: String) -> Vec<u8> {
     super::host::random_bytes(&request).map_err(Error::msg)
 });
 
-/// Exports a runtime calls on instantiation, before any call's timer: a
-/// device plugin must not have them.
-const START_UP_EXPORTS: [&str; 3] = ["__wasm_call_ctors", "_initialize", "hs_init"];
-
-/// Read an unsigned LEB128 at `*at`, moving past it.
-fn leb(bytes: &[u8], at: &mut usize) -> Option<u32> {
-    let mut value = 0u64;
-    for shift in (0..35).step_by(7) {
-        let b = *bytes.get(*at)?;
-        *at += 1;
-        value |= u64::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            return u32::try_from(value).ok();
-        }
-    }
-    None
-}
-
-/// Whether a binary module runs code of its own when it is instantiated: a
-/// start section, or a start-up export. Extism instantiates a module on its
-/// first call, before the call's timer starts, and the fuel does not bound
-/// everything (a bulk `memory.fill` costs one unit whatever its size): such
-/// code would run unbounded. Err for what is not a binary module.
-fn runs_at_start_up(bytes: &[u8]) -> Result<bool, String> {
-    if bytes.get(..8) != Some(b"\0asm\x01\0\0\0") {
-        return Err("not a binary wasm module".into());
-    }
-    let bad = || "a malformed wasm module".to_string();
-    let mut at = 8;
-    while at < bytes.len() {
-        let id = bytes[at];
-        at += 1;
-        let size = leb(bytes, &mut at).ok_or_else(bad)? as usize;
-        let end = at.checked_add(size).filter(|&e| e <= bytes.len()).ok_or_else(bad)?;
-        match id {
-            8 => return Ok(true),
-            7 => {
-                let mut p = at;
-                for _ in 0..leb(bytes, &mut p).ok_or_else(bad)? {
-                    let len = leb(bytes, &mut p).ok_or_else(bad)? as usize;
-                    let name = bytes.get(p..p + len).ok_or_else(bad)?;
-                    p += len + 1;
-                    leb(bytes, &mut p).ok_or_else(bad)?;
-                    if START_UP_EXPORTS.iter().any(|s| s.as_bytes() == name) {
-                        return Ok(true);
-                    }
-                }
-            }
-            _ => {}
-        }
-        at = end;
-    }
-    Ok(false)
-}
-
 /// Load the plugin for device events: its own instance, the budget, the
 /// fuel, the memory cap, no WASI, `host_random` and the refusals — and only
 /// a module that runs nothing before its first call's timer.
@@ -439,7 +385,7 @@ fn load(wasm: &Path) -> Result<extism::Plugin, String> {
         eprintln!("device plugin load error: {why}");
         "the plugin could not be loaded".to_string()
     };
-    let bytes = std::fs::read(wasm).map_err(|e| reject(e.to_string()))?;
+    let bytes = super::wasm::read_module(wasm).map_err(&reject)?;
     if runs_at_start_up(&bytes).map_err(&reject)? {
         return Err(reject("it runs code at start-up (a start section or a constructor export)".into()));
     }
@@ -964,65 +910,26 @@ mod tests {
         assert_eq!(label(answered(&rx)), (32u32 << 20).to_string());
     }
 
-    /// A module of two functions: `spin` (a loop forever) and `device_event`
-    /// (answers nothing), exporting `device_event` and `extra` (naming
-    /// spin), with a start section naming spin when `start`.
-    fn module(extra: Option<&str>, start: bool) -> Vec<u8> {
-        let mut m = b"\0asm\x01\0\0\0".to_vec();
-        m.extend([0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f]);
-        m.extend([0x03, 0x03, 0x02, 0x00, 0x01]);
-        let mut exports = vec![u8::from(extra.is_some()) + 1, 12];
-        exports.extend(b"device_event");
-        exports.extend([0x00, 0x01]);
-        if let Some(name) = extra {
-            exports.push(name.len() as u8);
-            exports.extend(name.as_bytes());
-            exports.extend([0x00, 0x00]);
-        }
-        m.extend([0x07, exports.len() as u8]);
-        m.extend(exports);
-        if start {
-            m.extend([0x08, 0x01, 0x00]);
-        }
-        m.extend([0x0a, 0x0e, 0x02, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x04, 0x00, 0x41, 0x00, 0x0b]);
-        m
-    }
-
-    #[test]
-    fn a_module_s_start_up_code_is_found() {
-        assert_eq!(runs_at_start_up(&module(None, false)), Ok(false));
-        assert_eq!(runs_at_start_up(&module(None, true)), Ok(true));
-        for name in START_UP_EXPORTS {
-            assert_eq!(runs_at_start_up(&module(Some(name), false)), Ok(true), "{name}");
-        }
-        assert_eq!(runs_at_start_up(&module(Some("other"), false)), Ok(false));
-        assert_eq!(runs_at_start_up(b"(module)"), Err("not a binary wasm module".into()));
-        let whole = module(Some("other"), false);
-        for cut in [9, 10, 30, whole.len() - 1] {
-            assert_eq!(runs_at_start_up(&whole[..cut]), Err("a malformed wasm module".into()), "{cut}");
-        }
-        // An export whose name runs past its section's end.
-        let mut long_name = module(Some("other"), false);
-        let i = long_name.windows(5).position(|w| w == b"other").unwrap();
-        long_name[i - 1] = 200;
-        assert_eq!(runs_at_start_up(&long_name), Err("a malformed wasm module".into()));
-        // A LEB128 past 32 bits, or never ending.
-        assert_eq!(leb(&[0xff, 0xff, 0xff, 0xff, 0x7f], &mut 0), None);
-        assert_eq!(leb(&[0x80; 6], &mut 0), None);
-        assert_eq!(leb(&[0xe5, 0x8e, 0x26], &mut 0), Some(624_485));
-        // Padded to its five bytes, as wasmtime reads it too.
-        assert_eq!(leb(&[0x80, 0x80, 0x80, 0x80, 0x00], &mut 0), Some(0));
-        // Another binary version (the component model's) is no module here.
-        assert_eq!(runs_at_start_up(b"\0asm\x0d\0\x01\0"), Err("not a binary wasm module".into()));
-    }
-
     /// Code run at start-up would run outside the call's timer, and the fuel
     /// does not bound a bulk memory loop: such a module is not loaded, at
     /// once; a plain one is.
     #[test]
     fn a_module_that_runs_code_at_start_up_is_not_loaded() {
         let dir = crate::test_support::ScratchDir::new("device_startup");
-        let refused = [module(None, true), module(Some("__wasm_call_ctors"), false), module(Some("_initialize"), false), b"(module)".to_vec()];
+        use crate::plugins::wasm::tests::module;
+        let refused = [
+            module(None, true),
+            module(Some("__wasm_call_ctors"), false),
+            module(Some("_initialize"), false),
+            module(Some("hs_init"), false),
+            b"(module)".to_vec(),
+        ];
+        // Past the cap, it is not even read.
+        let big = dir.join("big.wasm");
+        std::fs::File::create(&big).unwrap().set_len(crate::plugins::package::MAX_WASM + 1).unwrap();
+        let (tx, rx) = channel();
+        drop(DeviceRun::start(&big, tx));
+        assert_eq!(next(&rx), DeviceOutput::Stopped("the plugin could not be loaded".into()));
         for (i, bytes) in refused.iter().enumerate() {
             let path = dir.join(format!("m{i}.wasm"));
             std::fs::write(&path, bytes).unwrap();

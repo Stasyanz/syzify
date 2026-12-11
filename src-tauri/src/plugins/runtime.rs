@@ -144,6 +144,14 @@ pub fn run_contribution<R: Runtime>(
     // `source` is set by the installer to "plugins/<validated-id>", so plugins
     // survive backup/restore and a vault move and stay inside the vault.
     let path = vault_path.join(&record.source).join(entry);
+    // The module is read once and checked: one that runs code at start-up
+    // (before this call's time budget starts) is not run (#392). What runs
+    // is the very bytes checked.
+    let bytes = crate::plugins::wasm::read_module(&path).map_err(|e| {
+        eprintln!("plugin {plugin_id} read error: {e}");
+        format!("failed to load plugin {plugin_id}")
+    })?;
+    crate::plugins::wasm::refuse_start_up(&bytes).map_err(|e| format!("plugin {plugin_id} cannot run: {e}"))?;
 
     let budget = invocation_budget(!manifest.network_hosts().is_empty(), export);
     let ctx = PluginCtx {
@@ -166,7 +174,7 @@ pub fn run_contribution<R: Runtime>(
     // the user saw before enabling). Extism's built-in HTTP is given no
     // allowed host, so it refuses everything. Timeout and memory caps
     // bound a misbehaving plugin.
-    let ext_manifest = ExtismManifest::new([Wasm::file(path)])
+    let ext_manifest = ExtismManifest::new([Wasm::data(bytes)])
         .with_timeout(budget)
         .with_memory_max(PLUGIN_MAX_PAGES);
     // Each from the one table of shapes (`host::HOST_FUNCTIONS`).
@@ -940,6 +948,86 @@ mod tests {
         }
         let err = run_contribution(&handle, plugin_id, "probe", r#"{"url":"https://169.254.169.254/"}"#).unwrap_err();
         assert!(err.contains("invalid net host"), "{err}");
+    }
+
+    /// A module that runs code at start-up (before the call's budget starts)
+    /// is not run at all, at once: neither a start section nor a constructor
+    /// can hang the command (#392). A plain one runs.
+    #[test]
+    fn run_contribution_refuses_a_module_that_runs_code_at_start_up() {
+        use super::run_contribution;
+        use crate::models::plugin::Plugin;
+        use crate::plugins::wasm::tests::module;
+        use crate::state::AppState;
+        use std::sync::{Arc, Mutex};
+        use tauri::Manager;
+
+        let plugin_id = "com.example.start-up";
+        let vault = crate::test_support::ScratchDir::new("runtime_start_up");
+        let plugin_dir = vault.join("plugins").join(plugin_id);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let state = AppState {
+            db: Arc::new(Mutex::new(crate::db::test_db())),
+            vault_path: vault.to_path_buf(),
+            encryption_key: Mutex::new(None),
+            watcher_handle: Mutex::new(None),
+            db_locked: Mutex::new(false),
+            vault_error: Mutex::new(None),
+            services_started: Mutex::new(false),
+            geocoding_flight: crate::state::SingleFlight::default(),
+            vault_flight: crate::state::SingleFlight::default(),
+        };
+        {
+            let conn = state.db.lock().unwrap();
+            crate::db::plugins::upsert_plugin(
+                &conn,
+                &Plugin {
+                    id: plugin_id.to_string(),
+                    name: "Start-up".to_string(),
+                    version: "0.1.0".to_string(),
+                    author: None,
+                    description: None,
+                    enabled: true,
+                    signed: false,
+                    manifest: format!(
+                        r#"{{"id":"{plugin_id}","name":"Start-up","version":"0.1.0","entry":"plugin.wasm","contributes":["dashboard.widget"],"permissions":[]}}"#
+                    ),
+                    source: format!("plugins/{plugin_id}"),
+                    installed_at: String::new(),
+                    updated_at: String::new(),
+                },
+            )
+            .unwrap();
+            crate::plugins::consent::set_enabled(&conn, plugin_id, true).unwrap();
+        }
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        app.manage(state);
+        let handle = app.handle().clone();
+        let wasm = plugin_dir.join("plugin.wasm");
+
+        // No module file, or one past the cap: a plain load failure.
+        assert_eq!(run_contribution(&handle, plugin_id, "device_event", "{}").unwrap_err(), format!("failed to load plugin {plugin_id}"));
+        std::fs::File::create(&wasm).unwrap().set_len(crate::plugins::package::MAX_WASM + 1).unwrap();
+        assert_eq!(run_contribution(&handle, plugin_id, "device_event", "{}").unwrap_err(), format!("failed to load plugin {plugin_id}"));
+        // Each call on a thread of its own, waited for 2 s: were the check
+        // broken, the start-up would spin forever, and the test must fail,
+        // not hang the run.
+        for name in [None, Some("__wasm_call_ctors"), Some("_initialize"), Some("hs_init")] {
+            std::fs::write(&wasm, module(name, name.is_none())).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let h = handle.clone();
+            std::thread::spawn(move || drop(tx.send(run_contribution(&h, plugin_id, "device_event", "{}"))));
+            let err = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("refused at once, not run").unwrap_err();
+            assert!(err.contains("runs code at start-up"), "{name:?}: {err}");
+        }
+        std::fs::write(&wasm, b"(module)").unwrap();
+        let err = run_contribution(&handle, plugin_id, "device_event", "{}").unwrap_err();
+        assert_eq!(err, format!("plugin {plugin_id} cannot run: not a binary wasm module"));
+        // A plain module runs (and answers nothing).
+        std::fs::write(&wasm, module(None, false)).unwrap();
+        assert_eq!(run_contribution(&handle, plugin_id, "device_event", "{}").unwrap(), "");
     }
 
     // End-to-end capability gate: a REAL plugin wasm calling the REAL host_query

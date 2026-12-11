@@ -7,3 +7,4 @@ pub mod package;
 pub mod runtime;
 pub mod secrets;
 pub mod view;
+pub mod wasm;

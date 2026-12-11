@@ -17,6 +17,7 @@ jobs:
   frontend:
     name: Frontend (tsc + vitest)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -47,6 +48,9 @@ jobs:
   rust:
     name: Rust (cargo test)
     runs-on: ubuntu-latest
+    # A hung test (a plugin whose start-up the checks let through) must fail
+    # the run, not hold it for GitHub's six hours.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       # cargo-llvm-cov builds an instrumented copy of the whole Tauri stack
@@ -129,6 +133,7 @@ jobs:
   example-plugins:
     name: Example plugins (wasm)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
