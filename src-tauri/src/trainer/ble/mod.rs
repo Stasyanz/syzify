@@ -13,6 +13,7 @@
 //!   as a [`TrainerLink`](crate::trainer::link::TrainerLink). The feature
 //!   is macOS only, and so is the dependency.
 
+pub mod device_machine;
 pub mod discover;
 pub mod gatt;
 pub mod inbox;

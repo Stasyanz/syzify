@@ -326,7 +326,7 @@ plugin from the moment the device is picked until the training session ends.
 
 | Event | Fields |
 |---|---|
-| `{"event": "connected", "characteristics": [...]}` | each `{uuid, read, write, write_without_response, notify, indicate}`, for the declared services only: no device name, address or signal strength |
+| `{"event": "connected", "characteristics": [...]}` | each `{uuid, read, write, write_without_response, notify, indicate}`, for the declared services only: no device name, address or signal strength. A characteristic is named by its UUID alone; should the same UUID sit under two of your declared services, a write goes to the first |
 | `{"event": "notification", "characteristic", "bytes": [..]}` | a notify or indicate from the device |
 | `{"event": "written", "characteristic", "ok"}` | the outcome of each write the plugin asked for, with or without response. A write the host does not carry out comes back at once as `ok: false`: past a limit below, or to a characteristic not offered. That way a handshake waiting on it is not left waiting. At most 8 are told back for one answer, and a write refused in the answer to such a refusal is not told back again |
 | `{"event": "disconnected"}` | the device dropped; the host reconnects, and `connected` comes again (redo the handshake) |
