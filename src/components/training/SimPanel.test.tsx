@@ -1,15 +1,19 @@
 // @vitest-environment happy-dom
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "../../lib/tauri";
 import { useLanguageStore } from "../../lib/i18n";
 import type { CoursePreview, SimLive } from "../../lib/types";
+import { useGearsStore } from "../../stores/gearsStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { commandError } from "../../test/commandError";
 import { SimPanel } from "./SimPanel";
 
-vi.mock("../../lib/tauri", () => ({ api: { trainingSetDifficulty: vi.fn(), trainingClearCourse: vi.fn() } }));
+vi.mock("../../lib/tauri", () => ({
+  api: { trainingSetDifficulty: vi.fn(), trainingClearCourse: vi.fn(), trainingSetGears: vi.fn(), trainingShift: vi.fn() },
+}));
 vi.mock("./CourseMap", () => ({
   CourseMap: ({ rider }: { rider?: { lat: number; lon: number } }) => <div data-testid="map">{rider ? `${rider.lat},${rider.lon}` : ""}</div>,
 }));
@@ -39,13 +43,17 @@ function sim(over: Partial<SimLive> = {}): SimLive {
   };
 }
 
-function renderPanel(live: SimLive) {
+/** `strict`: as the app renders, effects run twice on mount. */
+function renderPanel(live: SimLive, strict = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (l: SimLive) => (
-    <QueryClientProvider client={qc}>
-      <SimPanel sim={l} />
-    </QueryClientProvider>
-  );
+  const tree = (l: SimLive) => {
+    const panel = (
+      <QueryClientProvider client={qc}>
+        <SimPanel sim={l} />
+      </QueryClientProvider>
+    );
+    return strict ? <StrictMode>{panel}</StrictMode> : panel;
+  };
   const r = render(tree(live));
   return { ...r, again: (l: SimLive) => r.rerender(tree(l)) };
 }
@@ -56,6 +64,10 @@ beforeEach(() => {
   useSimCourseStore.setState({ course: { preview, start: 500, finish: 1_500 } });
   mocked.trainingSetDifficulty.mockResolvedValue(undefined);
   mocked.trainingClearCourse.mockResolvedValue(undefined);
+  mocked.trainingSetGears.mockResolvedValue(undefined);
+  mocked.trainingShift.mockResolvedValue(undefined);
+  localStorage.clear();
+  useGearsStore.setState({ on: false });
 });
 afterEach(() => {
   cleanup();
@@ -124,6 +136,122 @@ describe("SimPanel", () => {
     // The slider is back on what the trainer is sent.
     expect(screen.getByText("Trainer difficulty: 80%")).toBeTruthy();
     expect((slider as HTMLInputElement).value).toBe("80");
+  });
+
+  it("turns virtual gears on, remembers it, and shows the gear (#384)", async () => {
+    const { again } = renderPanel(sim());
+    const toggle = screen.getByRole("switch", { name: "Virtual gears" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Harder gear" })).toBeNull();
+    expect(mocked.trainingSetGears).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
+    expect(mocked.trainingSetGears).toHaveBeenLastCalledWith(true);
+    expect(localStorage.getItem("syzify-virtual-gears")).toBe("on");
+    // Asked once, not on each live update until the ride shows it.
+    again(sim({ speed_kmh: 19 }));
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
+
+    again(sim({ gears: { gear: null, count: 24, ratio: null } }));
+    expect(screen.getByText("Measuring your cog — keep pedalling…")).toBeTruthy();
+    again(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
+    expect(screen.getByText("Gear 16 of 24")).toBeTruthy();
+    expect(screen.getByText("ratio 2.75")).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    // Off again.
+    fireEvent.click(toggle);
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenLastCalledWith(false);
+    again(sim());
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(2);
+  });
+
+  it("puts the remembered choice on a new ride, once", async () => {
+    useGearsStore.setState({ on: true });
+    // Once though the app's StrictMode runs the effect twice on mount.
+    const { again } = renderPanel(sim(), true);
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
+    expect(mocked.trainingSetGears).toHaveBeenLastCalledWith(true);
+    again(sim({ gears: { gear: null, count: 24, ratio: null } }));
+    again(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
+    // A ride that has them while the rider does not want them: off.
+    cleanup();
+    useGearsStore.setState({ on: false });
+    renderPanel(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenLastCalledWith(false);
+  });
+
+  it("says a refusal to turn the gears on, and does not ask again", async () => {
+    mocked.trainingSetGears.mockRejectedValueOnce(commandError("training.none", "No trainer is connected"));
+    useGearsStore.setState({ on: true });
+    const { again } = renderPanel(sim());
+    expect((await screen.findByRole("alert")).textContent).toBe("No trainer is connected");
+    again(sim({ speed_kmh: 20 }));
+    await act(async () => {});
+    expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
+  });
+
+  it("shifts from the buttons, the arrows, + and −, and a clicker's Page Up / Down", async () => {
+    useGearsStore.setState({ on: true });
+    const { again } = renderPanel(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
+    fireEvent.click(screen.getByRole("button", { name: "Harder gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Easier gear" }));
+    await act(async () => {});
+    expect(mocked.trainingShift.mock.calls.map((c) => c[0])).toEqual([1, -1]);
+
+    mocked.trainingShift.mockClear();
+    for (const key of ["ArrowUp", "PageUp", "+", "ArrowDown", "PageDown", "-", "a"]) fireEvent.keyDown(window, { key });
+    await act(async () => {});
+    expect(mocked.trainingShift.mock.calls.map((c) => c[0])).toEqual([1, 1, 1, -1, -1, -1]);
+    // The page does not scroll on a shift.
+    const event = new KeyboardEvent("keydown", { key: "PageDown", cancelable: true });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    const other = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    act(() => {
+      window.dispatchEvent(other);
+    });
+    expect(other.defaultPrevented).toBe(false);
+    // A mutation calls its function a tick later: let the PageDown's land.
+    await act(async () => {});
+    expect(mocked.trainingShift).toHaveBeenLastCalledWith(-1);
+
+    // The slider keeps its arrows; a held key shifts once, not on each repeat.
+    mocked.trainingShift.mockClear();
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Trainer difficulty" }), { key: "ArrowUp" });
+    for (let i = 0; i < 10; i++) fireEvent.keyDown(window, { key: "ArrowUp", repeat: true });
+    await act(async () => {});
+    expect(mocked.trainingShift).not.toHaveBeenCalled();
+
+    // At the table's ends the way out is closed.
+    again(sim({ gears: { gear: 24, count: 24, ratio: 5.49 } }));
+    expect((screen.getByRole("button", { name: "Harder gear" }) as HTMLButtonElement).disabled).toBe(true);
+    again(sim({ gears: { gear: 1, count: 24, ratio: 0.75 } }));
+    expect((screen.getByRole("button", { name: "Easier gear" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // A refused shift is said.
+    mocked.trainingShift.mockRejectedValueOnce(commandError("training.badShift", "A shift of 30 gears is out of range", { by: 30 }));
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect((await screen.findByRole("alert")).textContent).toBe("A shift of 30 gears is out of range");
+
+    // Gears off: the keys are the page's again.
+    mocked.trainingShift.mockClear();
+    useGearsStore.setState({ on: false });
+    again(sim());
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    await act(async () => {});
+    expect(mocked.trainingShift).not.toHaveBeenCalled();
   });
 
   it("ends the route, and forgets its course", async () => {

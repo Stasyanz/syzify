@@ -72,5 +72,9 @@ describe("training api wrappers (#273)", () => {
     expect(mocked).toHaveBeenLastCalledWith("training_set_difficulty", { pct: 80 });
     await api.trainingClearCourse();
     expect(mocked).toHaveBeenLastCalledWith("training_clear_course");
+    await api.trainingSetGears(true);
+    expect(mocked).toHaveBeenLastCalledWith("training_set_gears", { on: true });
+    await api.trainingShift(-1);
+    expect(mocked).toHaveBeenLastCalledWith("training_shift", { by: -1 });
   });
 });

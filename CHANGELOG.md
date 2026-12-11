@@ -19,6 +19,17 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The ride saves as a new virtual ride (#367) along the route: its track and
   elevation, your simulated speed and distance, and your watts, cadence and
   heart rate. The ride the route came from is not changed.
+- Virtual gears on a route (#384), for a trainer with a single cog such as
+  the Elite Avanti with Zwift Cog. Turn them on in the route's panel; the
+  choice is kept for the next rides. You start in the gear nearest your
+  cog, so little changes until you shift. 24 gears, shifted with the − and +
+  buttons, the ↑ ↓ or + − keys, or the Page Up / Page Down of a Bluetooth
+  presentation clicker on the handlebar. The trainer is made to resist as
+  the road would in that gear; your speed still comes from your watts, so
+  you roll on when you stop pedalling. Over ANT+ the gears follow the weight
+  sent to the trainer; over Bluetooth they assume yours, so they are close
+  rather than exact. Easy gears ease climbs; on flats and descents a trainer
+  cannot go lighter than its own flywheel.
 
 ### Fixed
 - The Save button of Settings → Profile looks like a button now (#379), not

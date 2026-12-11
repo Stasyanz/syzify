@@ -747,6 +747,8 @@ pub fn run() {
             commands::training::training_course,
             commands::training::training_start_course,
             commands::training::training_set_difficulty,
+            commands::training::training_set_gears,
+            commands::training::training_shift,
             commands::training::training_clear_course,
             commands::training::training_finish,
             commands::training::training_discard,

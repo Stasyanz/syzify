@@ -722,6 +722,23 @@ pub fn training_set_difficulty<R: Runtime>(pct: u32, app: AppHandle<R>) -> Resul
     tell(&app, Order::SetDifficulty(pct as u8))
 }
 
+/// Virtual gears on or off for the route under way (#384).
+#[tauri::command]
+pub fn training_set_gears<R: Runtime>(on: bool, app: AppHandle<R>) -> Result<(), CommandError> {
+    tell(&app, Order::SetGears(on))
+}
+
+/// So many virtual gears harder (negative: easier), at most the table's
+/// span either way (#384).
+#[tauri::command]
+pub fn training_shift<R: Runtime>(by: i32, app: AppHandle<R>) -> Result<(), CommandError> {
+    let span = i32::from(crate::trainer::gears::GEARS);
+    if by == 0 || by.abs() > span {
+        return Err(CommandError::coded("training.badShift", format!("A shift of {by} gears is out of range")).param("by", by));
+    }
+    tell(&app, Order::Shift(by as i8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1198,6 +1215,12 @@ mod tests {
         assert_eq!(training_set_difficulty(80, handle.clone()).unwrap_err().code, Some("training.none"));
         assert_eq!(training_set_difficulty(100, handle.clone()).unwrap_err().code, Some("training.none"), "100 % is a difficulty");
         assert_eq!(training_clear_course(handle.clone()).unwrap_err().code, Some("training.none"));
+        assert_eq!(training_set_gears(true, handle.clone()).unwrap_err().code, Some("training.none"));
+        for by in [0, 25, -25] {
+            assert_eq!(training_shift(by, handle.clone()).unwrap_err(), CommandError::coded("training.badShift", format!("A shift of {by} gears is out of range")).param("by", by));
+        }
+        assert_eq!(training_shift(24, handle.clone()).unwrap_err().code, Some("training.none"), "the table's span is a shift");
+        assert_eq!(training_shift(-24, handle.clone()).unwrap_err().code, Some("training.none"));
 
         let clock = StepClock::new();
         clock.stop_at.store(3_000, Ordering::SeqCst);
@@ -1209,6 +1232,16 @@ mod tests {
         let live = wait_for(&app, |l| l.sim.is_some_and(|s| s.difficulty == 80 && s.distance_m > 0.0));
         let sim = live.sim.unwrap();
         assert!((sim.distance_m + sim.distance_left_m - 2_000.0).abs() < 2.0, "{sim:?}");
+        // Virtual gears (#384): on, shifted (a gear, measured or not), shown
+        // and shifted by one; off.
+        training_set_gears(true, handle.clone()).unwrap();
+        training_shift(-3, handle.clone()).unwrap();
+        let shown = wait_for(&app, |l| l.sim.and_then(|s| s.gears).is_some_and(|g| g.gear.is_some()));
+        let gear = shown.sim.and_then(|s| s.gears).and_then(|g| g.gear).unwrap();
+        training_shift(1, handle.clone()).unwrap();
+        wait_for(&app, |l| l.sim.and_then(|s| s.gears).is_some_and(|g| g.gear == Some(gear + 1)));
+        training_set_gears(false, handle.clone()).unwrap();
+        wait_for(&app, |l| l.sim.is_some_and(|s| s.gears.is_none()));
         training_clear_course(handle.clone()).unwrap();
         wait_for(&app, |l| l.sim.is_none());
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);

@@ -384,6 +384,8 @@ export const api = {
     invoke<void>("training_start_course", { source, startM, finishM, gearId }),
   trainingSetDifficulty: (pct: number) => invoke<void>("training_set_difficulty", { pct }),
   trainingClearCourse: () => invoke<void>("training_clear_course"),
+  trainingSetGears: (on: boolean) => invoke<void>("training_set_gears", { on }),
+  trainingShift: (by: number) => invoke<void>("training_shift", { by }),
   trainingPending: () => invoke<PendingRide[]>("training_pending"),
   trainingFinishPending: (startUnix: number) =>
     invoke<TrainingFinish>("training_finish_pending", { startUnix }),
