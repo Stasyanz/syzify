@@ -69,13 +69,13 @@ function Where() {
   return <p data-testid="where">{at.pathname + at.search}</p>;
 }
 
-function renderPicker() {
+function renderPicker(pairing = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/training"]}>
         <Routes>
-          <Route path="/training" element={<CoursePicker />} />
+          <Route path="/training" element={<CoursePicker pairing={pairing} />} />
           <Route path="/settings" element={<Where />} />
         </Routes>
       </MemoryRouter>
@@ -86,7 +86,7 @@ function renderPicker() {
 beforeEach(() => {
   vi.clearAllMocks();
   act(() => useLanguageStore.getState().setPref("en"));
-  useSimCourseStore.setState({ course: null });
+  useSimCourseStore.setState({ course: null, chosen: null, choosing: false });
   mocked.trainingCourseCandidates.mockResolvedValue([galibier]);
   mocked.trainingCourse.mockResolvedValue(preview());
   mocked.trainingStartCourse.mockResolvedValue(undefined);
@@ -152,6 +152,78 @@ describe("CoursePicker", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Iseran/ }));
     await waitFor(() => expect(screen.getByTestId("map").textContent).toBe("0-3005"));
     expect((screen.getByLabelText(/Finish:/) as HTMLInputElement).value).toBe("3005");
+  });
+
+  /** #381: before the ride the route picked is the one Start rides; the
+   * card has no button of its own, and keeps the choice as it stands. */
+  it("hands the route picked to Start before the ride", async () => {
+    const { unmount } = renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByText("Start rides this route.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ride this route" })).toBeNull();
+    await waitFor(() =>
+      expect(useSimCourseStore.getState().chosen).toEqual({ source: { kind: "activity", id: "r1" }, preview: preview(), start: 0, finish: 2_000, gearId: "Road" }),
+    );
+    fireEvent.change(screen.getByLabelText(/Start:/), { target: { value: "300" } });
+    fireEvent.click(screen.getByLabelText("Bike"));
+    fireEvent.click(screen.getByRole("option", { name: "Gravel" }));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ start: 300, finish: 2_000, gearId: "Gravel" }));
+    // Another route drops the choice until a new one is drawn.
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toBeNull());
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).not.toBeNull());
+    expect(useSimCourseStore.getState().choosing).toBe(false);
+    // The card gone (the route rides, or ERG took over): nothing chosen.
+    unmount();
+    expect(useSimCourseStore.getState().chosen).toBeNull();
+    expect(useSimCourseStore.getState().choosing).toBe(false);
+    expect(mocked.trainingStartCourse).not.toHaveBeenCalled();
+  });
+
+  /** While a route picked is loading or was refused, Start waits: it is
+   * not ready, and riding free is not what was picked. */
+  it("holds Start while the route picked is not ready", async () => {
+    let answer: (p: CoursePreview) => void = () => {};
+    mocked.trainingCourse.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    renderPicker(true);
+    expect(useSimCourseStore.getState().choosing).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(true));
+    await act(async () => answer(preview()));
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(false));
+    // Refused: still not ready, until another route or none.
+    // (Another ride: the first one's course is in the cache, ready.)
+    mocked.trainingCourse.mockRejectedValueOnce(commandError("course.tooBig", "A route file can be at most 50 MB"));
+    mocked.trainingCourseCandidates.mockResolvedValue([{ ...galibier, id: "r2", title: "Iseran" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(false));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "iseran" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Iseran/ }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(useSimCourseStore.getState().choosing).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(false));
+  });
+
+  it("holds Start until the Garage is read, and not when it cannot be", async () => {
+    let garage: (g: GearItem[]) => void = () => {};
+    mocked.listGear.mockReturnValueOnce(new Promise((resolve) => (garage = resolve)));
+    const { unmount } = renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByText("Start rides this route.")).toBeTruthy();
+    expect(useSimCourseStore.getState().choosing).toBe(true);
+    // The card goes while the route is not ready (a target took over):
+    // Start is not left held.
+    unmount();
+    expect(useSimCourseStore.getState().choosing).toBe(false);
+    await act(async () => garage([bike("Road")]));
+
+    mocked.listGear.mockRejectedValueOnce(commandError("db.locked", "The database is busy"));
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The database is busy");
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(false));
   });
 
   it("opens a GPX route, and says when nothing matches", async () => {

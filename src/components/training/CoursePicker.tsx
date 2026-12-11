@@ -50,11 +50,15 @@ function Candidate({ c, onPick }: { c: CourseCandidate; onPick: () => void }) {
 }
 
 /** Before a SIM ride (#366): a ride of the vault or a GPX route, its start
- * and finish, the bike; what is missing for a true weight is said. */
-export function CoursePicker() {
+ * and finish, the bike; what is missing for a true weight is said. Before
+ * the ride (`pairing`), the route picked is the one Start rides (#381);
+ * during a ride without one, its own button rides it. */
+export function CoursePicker({ pairing }: { pairing: boolean }) {
   const t = useT();
   const navigate = useNavigate();
   const setCourse = useSimCourseStore((s) => s.setCourse);
+  const setChosen = useSimCourseStore((s) => s.setChosen);
+  const setChoosing = useSimCourseStore((s) => s.setChoosing);
 
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -94,7 +98,22 @@ export function CoursePicker() {
       setCourse({ preview, start: ends.start, finish: ends.finish });
     },
   });
-  const error = openGpx.error ?? preview.error ?? start.error;
+  const error = openGpx.error ?? preview.error ?? start.error ?? gear.error;
+  // What Start rides: the route as it stands, none once it is dropped.
+  const gearId = bike?.id ?? null;
+  useEffect(() => {
+    setChosen(course && source ? { source, preview: course, start: ends.start, finish: ends.finish, gearId } : null);
+  }, [setChosen, course, source, ends.start, ends.finish, gearId]);
+  // A Garage that could not be read says so, and rides on no bike.
+  const choosing = source != null && (!course || (!gear.data && !gear.error));
+  useEffect(() => setChoosing(choosing), [setChoosing, choosing]);
+  useEffect(
+    () => () => {
+      setChosen(null);
+      setChoosing(false);
+    },
+    [setChosen, setChoosing],
+  );
   const length = ends.finish - ends.start;
 
   return (
@@ -201,15 +220,19 @@ export function CoursePicker() {
           )}
           <p className="text-xs text-muted">{t("training.course.bluetooth")}</p>
 
-          <div className="flex justify-center">
-            <button
-              className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
-              disabled={start.isPending}
-              onClick={() => start.mutate({ from: source, preview: course })}
-            >
-              {t("training.course.ride")}
-            </button>
-          </div>
+          {pairing ? (
+            <p className="text-sm font-medium">{t("training.course.startRides")}</p>
+          ) : (
+            <div className="flex justify-center">
+              <button
+                className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
+                disabled={start.isPending}
+                onClick={() => start.mutate({ from: source, preview: course })}
+              >
+                {t("training.course.ride")}
+              </button>
+            </div>
+          )}
         </>
       )}
       {error != null && (

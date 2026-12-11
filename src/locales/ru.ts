@@ -1250,6 +1250,7 @@ export const ru: Messages = {
   "training.course.setWeight": "Задать в профиле",
   "training.course.bluetooth": "По ANT+ станку отправляется ваш вес и вес велосипеда; по Bluetooth он использует вес, который у него сохранён.",
   "training.course.ride": "Поехать по маршруту",
+  "training.course.startRides": "«Старт» поедет по этому маршруту.",
   "training.sim.title": "Маршрут",
   "training.sim.waiting": "Отправляю уклон станку…",
   "training.sim.finished": "Финиш! Заезд на паузе: сохраните его или поезжайте дальше.",

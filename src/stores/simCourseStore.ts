@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { CoursePreview } from "../lib/types";
+import type { CoursePreview, CourseSource } from "../lib/types";
 
 /** The course a SIM ride follows, as the picker drew it (#366): the live
  * view carries only where the rider is, and the screen may be left and
@@ -11,12 +11,28 @@ export interface RiddenCourse {
   finish: number;
 }
 
+/** A route picked before the ride, which Start applies (#381). */
+export interface ChosenRoute extends RiddenCourse {
+  source: CourseSource;
+  gearId: string | null;
+}
+
 interface SimCourseState {
   course: RiddenCourse | null;
   setCourse: (course: RiddenCourse | null) => void;
+  chosen: ChosenRoute | null;
+  setChosen: (chosen: ChosenRoute | null) => void;
+  /** A route is picked but not ready (its course or the Garage loading, or
+   * refused): Start waits rather than ride free. */
+  choosing: boolean;
+  setChoosing: (choosing: boolean) => void;
 }
 
 export const useSimCourseStore = create<SimCourseState>((set) => ({
   course: null,
   setCourse: (course) => set({ course }),
+  chosen: null,
+  setChosen: (chosen) => set({ chosen }),
+  choosing: false,
+  setChoosing: (choosing) => set({ choosing }),
 }));

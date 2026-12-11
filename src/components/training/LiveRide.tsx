@@ -9,6 +9,7 @@ import { canBegin, powerZone, splitUnit } from "../../lib/training";
 import { confirmDialog } from "../../stores/confirmStore";
 import type { LinkStatus, TrainingLive } from "../../lib/types";
 import { useFinished } from "./useFinished";
+import { useSimCourseStore } from "../../stores/simCourseStore";
 import { ErgPanel } from "./ErgPanel";
 import { WorkoutPicker } from "./WorkoutPicker";
 import { CoursePicker } from "./CoursePicker";
@@ -101,7 +102,19 @@ export function LiveRide({ live }: { live: TrainingLive }) {
     addToast("error", errorText(e));
     void qc.invalidateQueries({ queryKey: ["trainingPending"] });
   };
-  const begin = useMutation({ mutationFn: api.trainingBegin });
+  // Start rides the route picked, if one is (#381): the route first, and no
+  // ride if it is refused.
+  const choosing = useSimCourseStore((s) => s.choosing);
+  const begin = useMutation({
+    mutationFn: async () => {
+      const { chosen, setCourse } = useSimCourseStore.getState();
+      if (chosen) {
+        await api.trainingStartCourse(chosen.source, chosen.start, chosen.finish, chosen.gearId);
+        setCourse({ preview: chosen.preview, start: chosen.start, finish: chosen.finish });
+      }
+      await api.trainingBegin();
+    },
+  });
   const leave = useMutation({ mutationFn: api.trainingLeave, onError: ended });
   const finish = useMutation({ mutationFn: api.trainingFinish, onSuccess: finishedRide, onError: ended });
   const discard = useMutation({ mutationFn: api.trainingDiscard, onError: ended });
@@ -164,7 +177,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
       {!ending && live.sim != null && <SimPanel sim={live.sim} />}
       {!ending && live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
       {!ending && live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
-      {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker />}
+      {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker pairing={pairing} />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Tile label={t("training.metric.power")} value={formatPower(live.watts)} note={powerNote ?? trainerNote} />
@@ -186,7 +199,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
           <>
             <button
               className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
-              disabled={!canBegin(live) || begin.isPending}
+              disabled={!canBegin(live) || begin.isPending || choosing}
               onClick={() => begin.mutate()}
             >
               {t("training.start")}

@@ -1197,6 +1197,7 @@ export const en = {
   "training.course.setWeight": "Set it in your profile",
   "training.course.bluetooth": "Over ANT+ the trainer is sent your weight and your bike's; over Bluetooth it uses the weight it has stored.",
   "training.course.ride": "Ride this route",
+  "training.course.startRides": "Start rides this route.",
   "training.sim.title": "Route",
   "training.sim.waiting": "Sending the grade to the trainer…",
   "training.sim.finished": "Finish! The ride is paused: save it, or ride on.",

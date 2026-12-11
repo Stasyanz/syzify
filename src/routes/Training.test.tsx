@@ -8,6 +8,7 @@ import type { FoundDevice, LinkStatus, PendingRide, StickProblem, TrainingLive, 
 import { useLanguageStore } from "../lib/i18n";
 import { useToastStore } from "../stores/toastStore";
 import { commandError } from "../test/commandError";
+import { useSimCourseStore } from "../stores/simCourseStore";
 
 const hook = vi.hoisted(() => ({ live: undefined as TrainingLive | null | undefined }));
 vi.mock("../hooks/useTrainingLive", () => ({ useTrainingLive: () => hook.live }));
@@ -753,6 +754,60 @@ function workoutLive(over: Partial<WorkoutLive> = {}): WorkoutLive {
 }
 
 describe("A route (#366)", () => {
+  /** #381: Start rides the route picked in the card — the route first,
+   * then the ride; a refused route starts no ride. */
+  it("rides the route picked when Start is pressed", async () => {
+    const points = Array.from({ length: 5 }, (_, i) => ({ distance_m: i * 500, lat: 45 + i * 0.004, lon: 7, elevation_m: 100, grade_pct: 0 }));
+    const preview = { name: "Loop", total_m: 2_000, has_elevation: true, points };
+    const ride = { id: "r1", title: "Loop", start_time: "2026-07-01T08:00:00+02:00", sport_type: "ride" as const, distance_m: 2_000, elev_gain_m: 0, location_name: null };
+    mocked.trainingCourseCandidates.mockResolvedValue([ride]);
+    mocked.trainingCourse.mockResolvedValue(preview);
+    mocked.trainingStartCourse.mockResolvedValue(undefined);
+    useSimCourseStore.setState({ chosen: null, course: null, choosing: false });
+    hook.live = live({ phase: "pairing", ride_s: 0, links: [link()] });
+    const pick = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /Loop/ }));
+      expect(await screen.findByText("Start rides this route.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Ride this route" })).toBeNull();
+      await waitFor(() => expect(useSimCourseStore.getState().chosen).not.toBeNull());
+    };
+    renderPage();
+    await pick();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mocked.trainingBegin).toHaveBeenCalledTimes(1));
+    expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, 0, 2_000, null);
+    expect(mocked.trainingStartCourse.mock.invocationCallOrder[0]).toBeLessThan(mocked.trainingBegin.mock.invocationCallOrder[0]);
+    expect(useSimCourseStore.getState().course).toEqual({ preview, start: 0, finish: 2_000 });
+    cleanup();
+
+    // Refused: no ride, and why.
+    mocked.trainingBegin.mockClear();
+    mocked.trainingStartCourse.mockRejectedValue(commandError("course.noTrack", "This has no track to ride"));
+    renderPage();
+    await pick();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(await screen.findByText("This has no track to ride")).toBeTruthy();
+    expect(mocked.trainingBegin).not.toHaveBeenCalled();
+    cleanup();
+
+    // A route picked and still loading: Start waits.
+    let answer: (p: typeof preview) => void = () => {};
+    mocked.trainingCourse.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Loop/ }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true));
+    await act(async () => answer(preview));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(false));
+    cleanup();
+
+    // Nothing picked: Start is the plain start.
+    mocked.trainingStartCourse.mockClear();
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mocked.trainingBegin).toHaveBeenCalledTimes(1));
+    expect(mocked.trainingStartCourse).not.toHaveBeenCalled();
+  });
+
   it("offers a route only while nothing else drives the trainer", async () => {
     hook.live = live();
     const { again } = renderPage();

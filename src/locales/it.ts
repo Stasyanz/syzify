@@ -1153,6 +1153,7 @@ export const it: Messages = {
   "training.course.setWeight": "Impostalo nel profilo",
   "training.course.bluetooth": "Via ANT+ i rulli ricevono il tuo peso e quello della bici; via Bluetooth usano il peso che hanno memorizzato.",
   "training.course.ride": "Percorri questo percorso",
+  "training.course.startRides": "«Avvia» percorre questo percorso.",
   "training.sim.title": "Percorso",
   "training.sim.waiting": "Invio la pendenza ai rulli…",
   "training.sim.finished": "Arrivo! L'uscita è in pausa: salvala, o continua.",
