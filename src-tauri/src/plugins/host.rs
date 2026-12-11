@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use extism::{host_fn, UserData};
+use extism::{host_fn, CurrentPlugin, Error, PluginBuilder, UserData, Val, PTR};
 use serde::Deserialize;
 
 use crate::db;
@@ -592,6 +592,37 @@ fn local_now_json(at: chrono::DateTime<chrono::FixedOffset>) -> String {
         "unix_ms": at.timestamp_millis(),
     })
     .to_string()
+}
+
+/// Every host function, with its shape (arguments, results): the one list
+/// both a plugin's ordinary run and a device event register from, so the two
+/// can never disagree (a device plugin refuses all but `host_random`).
+pub const HOST_FUNCTIONS: [(&str, usize, usize); 14] = [
+    ("host_query", 1, 1),
+    ("host_data_set", 1, 1),
+    ("host_data_get", 1, 1),
+    ("host_kv_set", 1, 1),
+    ("host_kv_get", 1, 1),
+    ("host_import_file", 2, 1),
+    ("host_set_activity_gear", 1, 1),
+    ("host_http", 2, 1),
+    ("host_http_meta", 0, 1),
+    ("host_secret_set", 1, 1),
+    ("host_secret_get", 1, 1),
+    ("host_now", 0, 1),
+    ("host_local_now", 0, 1),
+    ("host_random", 1, 1),
+];
+
+/// Register host function `name` with its shape from [`HOST_FUNCTIONS`]. A
+/// name missing from the table gets no arguments and no results, so a
+/// plugin importing it fails to load: the table is the truth.
+pub fn with_host<'a, T: 'static, F>(builder: PluginBuilder<'a>, name: &'static str, ud: UserData<T>, f: F) -> PluginBuilder<'a>
+where
+    F: 'static + Fn(&mut CurrentPlugin, &[Val], &mut [Val], UserData<T>) -> Result<(), Error> + Sync + Send,
+{
+    let (args, results) = HOST_FUNCTIONS.iter().find(|(n, ..)| *n == name).map_or((0, 0), |&(_, a, r)| (a, r));
+    builder.with_function(name, vec![PTR; args], vec![PTR; results], ud, f)
 }
 
 /// The most bytes one `host_random` call gives.

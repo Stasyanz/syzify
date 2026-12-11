@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use extism::{Manifest as ExtismManifest, PluginBuilder, UserData, Wasm, PTR};
+use extism::{Manifest as ExtismManifest, PluginBuilder, UserData, Wasm};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::db;
@@ -169,22 +169,24 @@ pub fn run_contribution<R: Runtime>(
     let ext_manifest = ExtismManifest::new([Wasm::file(path)])
         .with_timeout(budget)
         .with_memory_max(PLUGIN_MAX_PAGES);
-    let mut plugin = PluginBuilder::new(ext_manifest)
-        .with_wasi(false)
-        .with_function("host_query", [PTR], [PTR], ud.clone(), host::host_query)
-        .with_function("host_data_set", [PTR], [PTR], ud.clone(), host::host_data_set)
-        .with_function("host_data_get", [PTR], [PTR], ud.clone(), host::host_data_get)
-        .with_function("host_kv_set", [PTR], [PTR], ud.clone(), host::host_kv_set)
-        .with_function("host_kv_get", [PTR], [PTR], ud.clone(), host::host_kv_get)
-        .with_function("host_import_file", [PTR, PTR], [PTR], ud.clone(), host::host_import_file)
-        .with_function("host_set_activity_gear", [PTR], [PTR], ud.clone(), host::host_set_activity_gear)
-        .with_function("host_http", [PTR, PTR], [PTR], ud.clone(), host::host_http)
-        .with_function("host_http_meta", [], [PTR], ud.clone(), host::host_http_meta)
-        .with_function("host_secret_set", [PTR], [PTR], ud.clone(), host::host_secret_set)
-        .with_function("host_secret_get", [PTR], [PTR], ud.clone(), host::host_secret_get)
-        .with_function("host_now", [], [PTR], ud.clone(), host::host_now)
-        .with_function("host_local_now", [], [PTR], ud.clone(), host::host_local_now)
-        .with_function("host_random", [PTR], [PTR], ud.clone(), host::host_random)
+    // Each from the one table of shapes (`host::HOST_FUNCTIONS`).
+    use host::with_host;
+    let b = PluginBuilder::new(ext_manifest).with_wasi(false);
+    let b = with_host(b, "host_query", ud.clone(), host::host_query);
+    let b = with_host(b, "host_data_set", ud.clone(), host::host_data_set);
+    let b = with_host(b, "host_data_get", ud.clone(), host::host_data_get);
+    let b = with_host(b, "host_kv_set", ud.clone(), host::host_kv_set);
+    let b = with_host(b, "host_kv_get", ud.clone(), host::host_kv_get);
+    let b = with_host(b, "host_import_file", ud.clone(), host::host_import_file);
+    let b = with_host(b, "host_set_activity_gear", ud.clone(), host::host_set_activity_gear);
+    let b = with_host(b, "host_http", ud.clone(), host::host_http);
+    let b = with_host(b, "host_http_meta", ud.clone(), host::host_http_meta);
+    let b = with_host(b, "host_secret_set", ud.clone(), host::host_secret_set);
+    let b = with_host(b, "host_secret_get", ud.clone(), host::host_secret_get);
+    let b = with_host(b, "host_now", ud.clone(), host::host_now);
+    let b = with_host(b, "host_local_now", ud.clone(), host::host_local_now);
+    let b = with_host(b, "host_random", ud.clone(), host::host_random);
+    let mut plugin = b
         .build()
         .map_err(|e| {
             // Detail (may include vault paths) goes to the log, not the UI.

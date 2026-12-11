@@ -80,13 +80,14 @@ jobs:
             examples/plugins/net-probe
             examples/plugins/sync-demo
             examples/plugins/gear-demo
+            examples/plugins/device-probe
             tools/pack-plugin
       # The plugin runtime/package tests load the example artifacts from disk;
       # they are gitignored (licensing hygiene), so build them here the same
       # way examples/plugins/README.md tells a developer to.
       - name: Build plugin test fixtures
         run: |
-          for p in consistency-widget smart-route paste-import net-probe sync-demo gear-demo; do
+          for p in consistency-widget smart-route paste-import net-probe sync-demo gear-demo device-probe; do
             cargo build --release --target wasm32-unknown-unknown \
               --manifest-path "examples/plugins/$p/Cargo.toml"
           done
@@ -102,6 +103,8 @@ jobs:
              examples/plugins/sync-demo/plugin.wasm
           cp examples/plugins/gear-demo/target/wasm32-unknown-unknown/release/gear_demo.wasm \
              examples/plugins/gear-demo/plugin.wasm
+          cp examples/plugins/device-probe/target/wasm32-unknown-unknown/release/device_probe.wasm \
+             examples/plugins/device-probe/plugin.wasm
           cargo run --manifest-path tools/pack-plugin/Cargo.toml -- examples/plugins/smart-route
       - name: cargo test (with coverage)
         # Not UTC, and not a whole hour off it: a test that took UTC for the
@@ -140,9 +143,10 @@ jobs:
             examples/plugins/net-probe
             examples/plugins/sync-demo
             examples/plugins/gear-demo
+            examples/plugins/device-probe
       - name: Build examples
         run: |
-          for p in consistency-widget smart-route paste-import net-probe sync-demo gear-demo; do
+          for p in consistency-widget smart-route paste-import net-probe sync-demo gear-demo device-probe; do
             cargo build --release --target wasm32-unknown-unknown \
               --manifest-path "examples/plugins/$p/Cargo.toml"
           done

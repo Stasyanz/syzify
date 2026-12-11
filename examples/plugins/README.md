@@ -296,6 +296,75 @@ manifest no longer asks for `data:secret` drops them.
 `route.planner` contributions are opened full-page from **Settings → Plugins → Open**,
 `sync.source` ones from **Settings → Plugins → Sync**.
 
+### Device plugins (app 0.17.0)
+
+A plugin with `ble:service=` permissions is a **device plugin**: it turns a Bluetooth
+device's bytes into ride inputs. The host owns the radio. It finds the device the
+user picks, connects it, and carries out what the plugin answers. The plugin never
+scans or connects, and sees only its declared services. The pairing screen and the
+ride come in a later version; the runtime below is in place.
+
+**One instance for the ride.** For each device, the host keeps one instance of the
+plugin from the moment the device is picked until the training session ends.
+- **Memory.** It keeps its memory between events (a handshake's state, keys) within
+  the 64 MiB cap.
+- **Ordering.** Events come one at a time, in order, on a thread of the plugin's own.
+- **The queue.** Up to 64 events wait. When it is full, the oldest notification or
+  tick goes, and a tick waits once at most. Connect, disconnect and `written` are never
+  dropped: they queue even past 64. They stay bounded: at most 8 writes are in
+  flight, and at most 8 refusals are told back for an answer.
+
+**The export: `device_event(event) → answer`**, JSON in, JSON out. The events are:
+
+| Event | Fields |
+|---|---|
+| `{"event": "connected", "characteristics": [...]}` | each `{uuid, read, write, write_without_response, notify, indicate}`, for the declared services only: no device name, address or signal strength |
+| `{"event": "notification", "characteristic", "bytes": [..]}` | a notify or indicate from the device |
+| `{"event": "written", "characteristic", "ok"}` | the outcome of each write the plugin asked for, with or without response. A write the host does not carry out comes back at once as `ok: false`: past a limit below, or to a characteristic not offered. That way a handshake waiting on it is not left waiting. At most 8 are told back for one answer, and a write refused in the answer to such a refusal is not told back again |
+| `{"event": "disconnected"}` | the device dropped; the host reconnects, and `connected` comes again (redo the handshake) |
+| `{"event": "tick"}` | once a second, for the plugin's own timeouts |
+
+The answer is `{"writes": [{characteristic, bytes, with_response}], "inputs":
+[{"shift": 1}], "state": {status, label, battery_pct}}`, every part optional. The
+host checks it before carrying anything out:
+- **Size.** Over 16 KiB, it is not parsed.
+- **Writes.**
+  - At most 8 an answer, each at most 512 bytes.
+  - Each goes only to a characteristic `connected` listed as writable.
+  - At most 8 can be in flight (no `written` yet), and at most 20 go a second.
+- **Inputs.**
+  - At most 4 an answer. A `shift` is `1` (harder) or `-1` (easier).
+  - One press, one gear: inputs closer than 150 ms to the last are dropped, and at
+    most 3 go a second.
+  - A kind the host does not know is dropped.
+- **State.**
+  - `status` is `connecting`, `ready` or `error`.
+  - `label` is plain text, control characters dropped, at most 40 characters.
+  - `battery_pct` is held to 0–100.
+
+**Inside `device_event`, only `host_random` answers.** Any other host function fails
+the call. The 250 ms budget cannot stop a host function, and a device event must
+never wait on the network or the database.
+
+**No code at start-up.** A device plugin's module must not run code when it is
+instantiated. That rules out a `start` section and the start-up exports
+`__wasm_call_ctors`, `_initialize` and `hs_init`. The host instantiates the module on
+its first call, before that call's timer starts, so start-up code would run
+unbounded, and such a module is not loaded. `extism-pdk` plugins built for
+`wasm32-unknown-unknown` have none of these.
+
+**What stops a device plugin:**
+- a call past **250 ms**, or past its **fuel** (about 5 billion instructions, a second
+  line behind the timer);
+- a trap: a panic, memory run out, or another host function called;
+- **three malformed answers in a row**: not JSON, over 16 KiB, or an unknown status.
+
+The instance is dropped, the device let go, and the user told the plugin stopped
+responding. It is not restarted during that session.
+
+See [`device-probe/`](device-probe/), the test plugin the app's tests drive: each
+notification's first byte picks a behaviour, the misbehaving ones included.
+
 See [`consistency-widget/`](consistency-widget/) for a complete Rust example.
 Compiled `plugin.wasm` binaries are **not committed** (CI only checks that the
 examples build) — build the one you want to try, placing the wasm next to its

@@ -1,4 +1,5 @@
 pub mod consent;
+pub mod device;
 pub mod host;
 pub mod install;
 pub mod net;
