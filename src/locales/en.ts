@@ -1265,6 +1265,10 @@ export const en = {
   "error.course.tooShort": "A course must be at least {min} m long",
   // {max} is kilometres.
   "error.course.tooLong": "A course can be at most {max} km long",
+  // {mb} is megabytes.
+  "error.course.tooBig": "A route file can be at most {mb} MB",
+  // {pct} is a percentage.
+  "error.training.badDifficulty": "A difficulty of {pct} % is out of range",
   "error.course.jumps": "This ride jumps along its track, so it cannot be a course",
   "error.course.window": "The finish must be at least {min} m after the start, both on the course",
   "error.gear.purchaseDate": "Purchase date must be YYYY-MM-DD",

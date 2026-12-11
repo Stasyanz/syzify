@@ -636,6 +636,59 @@ pub fn latest_ftp(conn: &Connection, sports: &[&str]) -> Result<Option<f64>> {
     conn.query_row(&sql, rusqlite::params_from_iter(sports.iter()), |r| r.get(0)).optional()
 }
 
+/// An activity's title (None: untitled, or no such activity).
+pub fn title_of(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT title FROM activity WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
+}
+
+/// The top-level activities of one of `sports` with a GPS track, newest
+/// first: what a SIM ride can follow (#366). `query`, when not blank,
+/// keeps those whose title or place holds it, whatever its case (in Rust:
+/// SQLite's `lower` knows only ASCII). At most `limit`.
+pub fn course_candidates(
+    conn: &Connection,
+    sports: &[&str],
+    query: &str,
+    limit: usize,
+) -> Result<Vec<crate::models::training::CourseCandidate>> {
+    if sports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (1..=sports.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let sql = format!(
+        "SELECT a.id, a.title, a.start_time, a.sport_type, a.distance_m, a.elev_gain_m, a.location_name
+         FROM activity a
+         WHERE a.parent_id IS NULL AND a.sport_type IN ({placeholders})
+           AND EXISTS (SELECT 1 FROM trackpoint t WHERE t.activity_id = a.id AND t.lat IS NOT NULL)
+         ORDER BY a.start_time DESC, a.id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(sports.iter()), |r| {
+        Ok(crate::models::training::CourseCandidate {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            start_time: r.get(2)?,
+            sport_type: r.get(3)?,
+            distance_m: r.get(4)?,
+            elev_gain_m: r.get(5)?,
+            location_name: r.get(6)?,
+        })
+    })?;
+    let needle = query.trim().to_lowercase();
+    let holds = |text: &Option<String>| text.as_deref().is_some_and(|t| t.to_lowercase().contains(&needle));
+    let mut out = Vec::new();
+    for row in rows {
+        let c = row?;
+        if needle.is_empty() || holds(&c.title) || holds(&c.location_name) {
+            out.push(c);
+            if out.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `?2, ?3, …` for `n` sports bound after the activity id.
 fn sport_placeholders(n: usize) -> String {
     (0..n).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(", ")
@@ -1571,6 +1624,46 @@ mod tests {
         let garmin_hr: Option<f64> = conn.query_row("SELECT avg_hr FROM activity WHERE id = 'garmin'", [], |r| r.get(0)).unwrap();
         assert_eq!(garmin_hr, Some(150.0));
         assert_eq!(clear_zero_summaries(&conn).unwrap(), 0, "idempotent");
+    }
+
+    /// What a SIM ride can follow (#366): rides with a track, newest first,
+    /// by title or place in any case, at most so many.
+    #[test]
+    fn course_candidates_are_rides_with_a_track() {
+        let conn = db::test_db();
+        let ride = |id: &str, start: &str, title: &str, place: Option<&str>, sport: &str, track: bool| {
+            let mut a = sample_activity(id);
+            a.start_time = start.into();
+            a.title = Some(title.into());
+            a.location_name = place.map(str::to_string);
+            a.sport_type = sport.into();
+            insert_activity(&conn, &a).unwrap();
+            let point = |lat: Option<f64>| crate::models::trackpoint::TrackPoint { activity_id: id.into(), lat, lon: lat, ..Default::default() };
+            let points = if track { vec![point(None), point(Some(45.0))] } else { vec![point(None)] };
+            db::trackpoints::insert_trackpoints(&conn, &points).unwrap();
+        };
+        ride("old", "2026-01-01T08:00:00+00:00", "Col du Galibier", Some("Valloire"), "ride", true);
+        ride("new", "2026-06-01T08:00:00+00:00", "Вечерний круг", Some("Москва"), "mountain_bike", true);
+        ride("indoor", "2026-07-01T08:00:00+00:00", "Zwift", None, "indoor_ride", false);
+        ride("run", "2026-08-01T08:00:00+00:00", "Galibier run", None, "run", true);
+        // The bike leg of a triathlon is part of the race, not a ride of
+        // its own.
+        ride("leg", "2026-09-01T08:00:00+00:00", "Bike leg", None, "ride", true);
+        conn.execute("UPDATE activity SET parent_id = 'old' WHERE id = 'leg'", []).unwrap();
+        let rides = crate::models::activity::SportType::family("ride");
+        let ids = |q: &str, limit| course_candidates(&conn, rides, q, limit).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids("", 10), ["new", "old"], "rides with a track, newest first");
+        assert_eq!(ids("  galib ", 10), ["old"], "by title, any case, trimmed");
+        assert_eq!(ids("valloire", 10), ["old"], "by place");
+        assert_eq!(ids("ВЕЧЕРНИЙ", 10), ["new"], "case beyond ASCII");
+        assert_eq!(ids("москва", 10), ["new"]);
+        assert_eq!(ids("", 1), ["new"], "at most the limit");
+        assert!(ids("nowhere", 10).is_empty());
+        assert!(course_candidates(&conn, &[], "", 10).unwrap().is_empty());
+        let c = &course_candidates(&conn, rides, "", 1).unwrap()[0];
+        assert_eq!((c.title.as_deref(), c.sport_type.as_str(), c.location_name.as_deref()), (Some("Вечерний круг"), "mountain_bike", Some("Москва")));
+        assert_eq!(title_of(&conn, "old").unwrap().as_deref(), Some("Col du Galibier"));
+        assert_eq!(title_of(&conn, "none").unwrap(), None);
     }
 
     fn sample_activity(id: &str) -> Activity {

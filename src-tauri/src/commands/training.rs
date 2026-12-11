@@ -19,8 +19,8 @@ use super::import::ensure_vault_unlocked;
 use super::vault_busy_in;
 use crate::error::CommandError;
 use crate::models::training::{
-    AntKeyStatus, FinishKind, Found, FoundDevice, PendingRide, SensorRole, StickProblem, TrainingFinish, TrainingLive, TrainingPhase,
-    WorkoutList,
+    AntKeyStatus, CourseCandidate, CoursePreview, CourseSample, CourseSource, FinishKind, Found, FoundDevice, PendingRide, SensorRole,
+    StickProblem, TrainingFinish, TrainingLive, TrainingPhase, WorkoutList,
 };
 use crate::state::{AppState, SingleFlightGuard};
 use crate::trainer::awake::KeepAwake;
@@ -31,7 +31,10 @@ use crate::trainer::library::{self, ride_key};
 use crate::trainer::link::LinkFailure;
 use crate::trainer::runner::{self, Clock, Host, Order, Reply};
 use crate::trainer::ant::key as ant_key;
+use crate::trainer::course::Course;
+use crate::trainer::physics::{bike_kg_or_default, known_rider_kg, Body};
 use crate::trainer::session::Session;
+use crate::trainer::sim::SimPlan;
 use crate::trainer::workouts;
 
 /// The live values, a few times a second; null when the session is over.
@@ -592,6 +595,129 @@ pub fn training_discard_pending(
     library::discard_pending(&state, active_journal(&training)?.as_deref(), start_unix)
 }
 
+/// How many rides the course picker lists at most (#366).
+const COURSE_CANDIDATES: usize = 100;
+/// A GPX route bigger than this is no route.
+const MAX_GPX_BYTES: u64 = 50 * 1024 * 1024;
+/// The points of a course the screen draws.
+const PREVIEW_POINTS: usize = 600;
+
+/// The rides of the vault a SIM ride can follow: rides with a track,
+/// newest first, by title or place (#366).
+#[tauri::command]
+pub fn training_course_candidates(query: Option<String>, state: State<'_, AppState>) -> Result<Vec<CourseCandidate>, CommandError> {
+    ensure_vault_unlocked(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let rides = crate::models::activity::SportType::family("ride");
+    Ok(crate::db::activities::course_candidates(&conn, rides, query.as_deref().unwrap_or(""), COURSE_CANDIDATES)
+        .map_err(|e| e.to_string())?)
+}
+
+/// The course a source gives, and its name.
+fn load_course(state: &AppState, source: &CourseSource, max_gpx: u64) -> Result<(Course, Option<String>), CommandError> {
+    ensure_vault_unlocked(state)?;
+    match source {
+        CourseSource::Activity { id } => {
+            let (sport, geo, title) = {
+                let conn = state.db.lock().map_err(|e| e.to_string())?;
+                let sport = crate::db::segments::activity_sport(&conn, id).map_err(|e| e.to_string())?;
+                let geo = crate::db::trackpoints::get_track_geometry(&conn, id).map_err(|e| e.to_string())?;
+                (sport, geo, crate::db::activities::title_of(&conn, id).map_err(|e| e.to_string())?)
+            };
+            Ok((Course::from_activity(sport.as_deref().unwrap_or(""), &geo)?, title))
+        }
+        CourseSource::Gpx { path } => {
+            use std::io::Read;
+            let path = Path::new(path);
+            let too_big = || {
+                let mb = max_gpx / (1024 * 1024);
+                CommandError::coded("course.tooBig", format!("A route file can be at most {mb} MB")).param("mb", mb)
+            };
+            // A file, not a device or a pipe that never ends, and read no
+            // further than the limit: one past it is too big, however big
+            // it is or grows meanwhile.
+            if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+                return Err(format!("{} is not a file", path.display()).into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).map_err(|e| e.to_string())?.take(max_gpx + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > max_gpx {
+                return Err(too_big());
+            }
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            Ok((Course::from_gpx(&bytes)?, name))
+        }
+    }
+}
+
+/// A course as the screen draws it before the ride (#366). Off the async
+/// runtime's threads: a route file may be big.
+#[tauri::command]
+pub async fn training_course<R: Runtime>(source: CourseSource, app: AppHandle<R>) -> Result<CoursePreview, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (course, name) = load_course(&app.state::<AppState>(), &source, MAX_GPX_BYTES)?;
+        Ok(preview(&course, name))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn preview(course: &Course, name: Option<String>) -> CoursePreview {
+    let points = course
+        .sample(PREVIEW_POINTS)
+        .into_iter()
+        .map(|p| CourseSample { distance_m: p.distance_m, lat: p.lat, lon: p.lon, elevation_m: p.elevation_m, grade_pct: p.grade_pct })
+        .collect();
+    CoursePreview { name, total_m: course.total_m(), has_elevation: course.has_elevation(), points }
+}
+
+/// Ride `source` from `start_m` to `finish_m` on the bike `gear_id` (#366):
+/// the rider's weight and height from the Profile, the bike's weight from
+/// the Garage. The trainer is sent the rider's weight whenever it is known,
+/// with the bike's or an average bike's — the one the physics rides with —
+/// so it never keeps another app's.
+#[tauri::command]
+pub async fn training_start_course<R: Runtime>(
+    source: CourseSource,
+    start_m: f64,
+    finish_m: f64,
+    gear_id: Option<String>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    let handle = app.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || sim_plan(&handle.state::<AppState>(), &source, start_m, finish_m, gear_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())??;
+    tell(&app, Order::SetSim(Box::new(plan)))
+}
+
+fn sim_plan(state: &AppState, source: &CourseSource, start_m: f64, finish_m: f64, gear_id: Option<&str>) -> Result<SimPlan, CommandError> {
+    let (course, _) = load_course(state, source, MAX_GPX_BYTES)?;
+    let course = course.window(start_m, finish_m)?;
+    let (rider, bike_kg) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let rider = crate::db::rider::get(&conn).map_err(|e| e.to_string())?;
+        let bike = match gear_id {
+            Some(id) => crate::db::gear::get(&conn, id).map_err(|e| e.to_string())?.and_then(|g| g.weight_kg),
+            None => None,
+        };
+        (rider, bike)
+    };
+    let body = Body::new(rider.weight_kg, bike_kg, rider.height_cm.map(|h| h / 100.0));
+    let grams = |kg: f64| (kg * 1000.0).round() as u32;
+    let weight_g = known_rider_kg(rider.weight_kg).map(|r| (grams(r), grams(bike_kg_or_default(bike_kg))));
+    Ok(SimPlan { course, body, weight_g })
+}
+
+/// The share of the course's grade the trainer is sent, 0–100 % (#366).
+#[tauri::command]
+pub fn training_set_difficulty<R: Runtime>(pct: u32, app: AppHandle<R>) -> Result<(), CommandError> {
+    if pct > 100 {
+        return Err(CommandError::coded("training.badDifficulty", format!("A difficulty of {pct} % is out of range")).param("pct", pct));
+    }
+    tell(&app, Order::SetDifficulty(pct as u8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,6 +1041,173 @@ mod tests {
         block_on(training_discard(handle)).unwrap();
     }
 
+    /// A ride of the vault with a 1 km track climbing 5 %, titled.
+    fn ride_with_track(app: &tauri::App<tauri::test::MockRuntime>, id: &str, title: &str) {
+        use crate::models::activity::Activity;
+        use crate::models::trackpoint::TrackPoint;
+        let state = app.state::<AppState>();
+        let conn = state.db.lock().unwrap();
+        let a = Activity { id: id.into(), start_time: "2026-06-01T08:00:00+00:00".into(), sport_type: "ride".into(), title: Some(title.into()), ..Default::default() };
+        crate::db::activities::insert_activity(&conn, &a).unwrap();
+        let points: Vec<TrackPoint> = (0..=100)
+            .map(|i| TrackPoint {
+                activity_id: id.into(),
+                lat: Some(45.0 + f64::from(i) * 10.0 / 111_194.9),
+                lon: Some(7.0),
+                altitude_m: Some(100.0 + f64::from(i) * 0.5),
+                ..Default::default()
+            })
+            .collect();
+        crate::db::trackpoints::insert_trackpoints(&conn, &points).unwrap();
+    }
+
+    /// A GPX route of `km` north, flat, without elevation.
+    fn route_file(dir: &Path, km: u32) -> String {
+        let points: String = (0..=km * 10)
+            .map(|i| format!(r#"<trkpt lat="{}" lon="7"/>"#, 45.0 + f64::from(i) * 100.0 / 111_194.9))
+            .collect();
+        let path = dir.join("Planned route.gpx");
+        std::fs::write(&path, format!(r#"<?xml version="1.0"?><gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>{points}</trkseg></trk></gpx>"#)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_course_comes_from_a_ride_or_a_route_file() {
+        let vault = ScratchDir::new("training_course");
+        let app = app_at(&vault);
+        ride_with_track(&app, "r1", "Galibier");
+        let found = training_course_candidates(Some("galib".into()), app.state()).unwrap();
+        assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["r1"]);
+        assert_eq!(training_course_candidates(None, app.state()).unwrap().len(), 1);
+
+        let ride = block_on(training_course(CourseSource::Activity { id: "r1".into() }, app.handle().clone())).unwrap();
+        assert_eq!(ride.name.as_deref(), Some("Galibier"));
+        assert!(ride.has_elevation);
+        assert!((ride.total_m - 1_000.0).abs() < 2.0, "{}", ride.total_m);
+        assert!(ride.points.len() <= PREVIEW_POINTS && ride.points.len() > 50, "{}", ride.points.len());
+        let (first, last) = (ride.points[0], ride.points[ride.points.len() - 1]);
+        assert_eq!((first.distance_m, last.distance_m), (0.0, ride.total_m));
+        assert!((ride.points[ride.points.len() / 2].grade_pct - 5.0).abs() < 0.1);
+
+        let route = route_file(vault.path(), 2);
+        let planned = block_on(training_course(CourseSource::Gpx { path: route.clone() }, app.handle().clone())).unwrap();
+        assert_eq!(planned.name.as_deref(), Some("Planned route"));
+        assert!(!planned.has_elevation);
+        assert!((planned.total_m - 2_000.0).abs() < 2.0);
+
+        let none = block_on(training_course(CourseSource::Activity { id: "nope".into() }, app.handle().clone())).unwrap_err();
+        assert_eq!(none.code, Some("course.noTrack"));
+        let missing = CourseSource::Gpx { path: vault.path().join("missing.gpx").to_string_lossy().into_owned() };
+        assert_eq!(block_on(training_course(missing, app.handle().clone())).unwrap_err().code, None, "the system's own words");
+
+        // A file past the limit is read only to the limit (a sparse one: no disk).
+        let big = vault.path().join("big.gpx");
+        std::fs::File::create(&big).unwrap().set_len(MAX_GPX_BYTES + 1).unwrap();
+        let too_big = block_on(training_course(CourseSource::Gpx { path: big.to_string_lossy().into_owned() }, app.handle().clone())).unwrap_err();
+        assert_eq!(too_big, CommandError::coded("course.tooBig", "A route file can be at most 50 MB").param("mb", 50u64));
+        // Read no further than the limit, whatever the size said.
+        let state = app.state::<AppState>();
+        let small = CourseSource::Gpx { path: route_file(vault.path(), 1) };
+        assert!(load_course(&state, &small, 1024 * 1024).unwrap().0.total_m() > 0.0);
+        let err = load_course(&state, &small, 100).unwrap_err();
+        assert_eq!(err.code, Some("course.tooBig"));
+        // A folder is not a route file.
+        let folder = CourseSource::Gpx { path: vault.path().to_string_lossy().into_owned() };
+        let err = load_course(&state, &folder, MAX_GPX_BYTES).unwrap_err();
+        assert!(err.code.is_none() && err.message.ends_with("is not a file"), "{err:?}");
+    }
+
+    /// A device (or a pipe) says length 0 and never ends: it is no route file.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_not_read_forever() {
+        let vault = ScratchDir::new("training_course_fifo");
+        let app = app_at(&vault);
+        let state = app.state::<AppState>();
+        let dev = CourseSource::Gpx { path: "/dev/zero".into() };
+        let err = load_course(&state, &dev, MAX_GPX_BYTES).unwrap_err();
+        assert!(err.code.is_none() && err.message.ends_with("is not a file"), "{err:?}");
+    }
+
+    /// A vault locked by its password says so, not "no such table".
+    #[test]
+    fn a_locked_vault_says_so_to_the_course_commands() {
+        let vault = ScratchDir::new("training_course_locked");
+        let app = app_at(&vault);
+        crate::crypto::write_vault_lock(&vault, &lock(true)).unwrap();
+        assert_eq!(training_course_candidates(None, app.state()).unwrap_err().code, Some("vault.locked"));
+        let route = CourseSource::Gpx { path: route_file(vault.path(), 1) };
+        assert_eq!(block_on(training_course(route, app.handle().clone())).unwrap_err().code, Some("vault.locked"));
+    }
+
+    /// The plan takes the window, the rider's profile and the bike's weight;
+    /// the trainer is sent the weights only when both are known.
+    #[test]
+    fn a_sim_plan_is_the_window_the_rider_and_the_bike() {
+        let vault = ScratchDir::new("training_sim_plan");
+        let app = app_at(&vault);
+        let route = CourseSource::Gpx { path: route_file(vault.path(), 3) };
+        let state = app.state::<AppState>();
+        let plan = sim_plan(&state, &route, 500.0, 2_000.0, None).unwrap();
+        assert!((plan.course.total_m() - 1_500.0).abs() < 1e-6);
+        assert_eq!(plan.weight_g, None, "no profile, no bike");
+        assert_eq!(plan.body.mass_kg, Body::new(None, None, None).mass_kg);
+
+        let bike = {
+            let conn = state.db.lock().unwrap();
+            crate::db::rider::set(&conn, &crate::models::rider::RiderProfile { weight_kg: Some(72.5), height_cm: Some(180.0) }).unwrap();
+            let input = crate::models::gear::GearInput {
+                kind: crate::models::gear::GearKind::Bike,
+                name: "Road".into(),
+                brand: None,
+                model: None,
+                purchased_at: None,
+                initial_distance_m: 0.0,
+                distance_limit_m: None,
+                weight_kg: Some(8.2),
+                notes: None,
+                default_for: vec![],
+                rules: vec![],
+            };
+            crate::db::gear::insert(&conn, &input).unwrap().id
+        };
+        let plan = sim_plan(&state, &route, 0.0, 3_000.0, Some(&bike)).unwrap();
+        assert_eq!(plan.weight_g, Some((72_500, 8_200)));
+        assert_eq!(plan.body, Body::new(Some(72.5), Some(8.2), Some(1.8)));
+        // The rider without a weighed bike: the rider's weight still goes,
+        // with an average bike's, as the physics rides.
+        assert_eq!(sim_plan(&state, &route, 0.0, 3_000.0, Some("no-such-bike")).unwrap().weight_g, Some((72_500, 9_000)));
+        assert_eq!(sim_plan(&state, &route, 0.0, 3_000.0, None).unwrap().weight_g, Some((72_500, 9_000)));
+        // A window off the course is refused in its own words.
+        assert_eq!(sim_plan(&state, &route, 2_000.0, 500.0, None).unwrap_err().code, Some("course.window"));
+    }
+
+    #[test]
+    fn a_course_is_handed_to_the_ride_and_its_difficulty_is_checked() {
+        let vault = ScratchDir::new("training_start_course");
+        let app = app_at(&vault);
+        let handle = app.handle().clone();
+        let route = || CourseSource::Gpx { path: route_file(vault.path(), 2) };
+        // No session yet.
+        assert_eq!(block_on(training_start_course(route(), 0.0, 2_000.0, None, handle.clone())).unwrap_err().code, Some("training.none"));
+        assert_eq!(training_set_difficulty(101, handle.clone()).unwrap_err(), CommandError::coded("training.badDifficulty", "A difficulty of 101 % is out of range").param("pct", 101u32));
+        assert_eq!(training_set_difficulty(80, handle.clone()).unwrap_err().code, Some("training.none"));
+        assert_eq!(training_set_difficulty(100, handle.clone()).unwrap_err().code, Some("training.none"), "100 % is a difficulty");
+
+        let clock = StepClock::new();
+        clock.stop_at.store(3_000, Ordering::SeqCst);
+        start_session(&handle, Session::pairing(avanti(), None, None), clock.clone()).unwrap();
+        block_on(training_begin(handle.clone())).unwrap();
+        block_on(training_start_course(route(), 0.0, 2_000.0, None, handle.clone())).unwrap();
+        training_set_difficulty(80, handle.clone()).unwrap();
+        clock.stop_at.store(20_000, Ordering::SeqCst);
+        let live = wait_for(&app, |l| l.sim.is_some_and(|s| s.difficulty == 80 && s.distance_m > 0.0));
+        let sim = live.sim.unwrap();
+        assert!((sim.distance_m + sim.distance_left_m - 2_000.0).abs() < 2.0, "{sim:?}");
+        clock.stop_at.store(u64::MAX, Ordering::SeqCst);
+        block_on(training_discard(handle)).unwrap();
+    }
+
     #[test]
     fn a_workout_from_the_folder_is_handed_to_the_ride() {
         let vault = ScratchDir::new("training_workouts");
@@ -1025,6 +1318,27 @@ mod tests {
         // A page from elsewhere is not let in (#316: tauri ≥ 2.11).
         let foreign = invoke_from(&webview, "https://evil.example", "training_workouts", serde_json::json!({})).unwrap_err();
         assert!(foreign.to_string().contains("not allowed"), "{foreign}");
+    }
+
+    /// The course commands, called the way the screen calls them: the
+    /// source is `{"kind": "activity" | "gpx", …}`.
+    #[test]
+    fn the_course_commands_answer_over_ipc() {
+        let vault = ScratchDir::new("training_course_ipc");
+        let (_app, webview) = ipc_app(&vault, tauri::generate_handler![training_course, training_start_course]);
+        let route = route_file(vault.path(), 1);
+        let preview = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "gpx", "path": route } }))
+            .unwrap()
+            .deserialize::<serde_json::Value>()
+            .unwrap();
+        assert_eq!(preview["name"], "Planned route");
+        assert_eq!(preview["has_elevation"], false);
+        assert!(preview["points"][0]["grade_pct"].is_number());
+        let none = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "activity", "id": "x" } })).unwrap_err();
+        assert!(none.to_string().contains("course.noTrack"), "{none}");
+        let body = serde_json::json!({ "source": { "kind": "gpx", "path": route }, "startM": 0.0, "finishM": 900.0, "gearId": null });
+        let no_ride = invoke(&webview, "training_start_course", body).unwrap_err();
+        assert!(no_ride.to_string().contains("training.none"), "{no_ride}");
     }
 
     fn found(role: SensorRole, radio: crate::models::training::Radio, address: &str) -> FoundDevice {
@@ -1184,6 +1498,7 @@ mod tests {
             erg: None,
             erg_unsupported: false,
             release_unconfirmed: false,
+            sim: None,
             power_match: None,
             workout: None,
         });

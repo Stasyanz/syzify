@@ -236,6 +236,15 @@ impl Course {
         }
     }
 
+    /// At most `max` points (2 at least) evenly along the course, its ends
+    /// included: enough for a map line and an elevation profile without
+    /// handing the screen every 10 m.
+    pub fn sample(&self, max: usize) -> Vec<CoursePoint> {
+        let n = max.max(2).min(self.distance_m.len());
+        let total = self.total_m();
+        (0..n).map(|i| self.at(total * i as f64 / (n - 1) as f64, 0.0)).collect()
+    }
+
     pub fn total_m(&self) -> f64 {
         self.distance_m[self.distance_m.len() - 1]
     }
@@ -527,6 +536,20 @@ mod tests {
         };
         let end = flat.at(100.0, 0.0);
         assert_eq!((end.grade_pct, end.elevation_m, end.lat), (5.0, 5.0, 45.001));
+    }
+
+    #[test]
+    fn a_sample_spans_the_course_evenly_with_its_ends() {
+        let c = Course::from_fixes(&road(2_000.0, 10.0, |d| Some(d * 0.05))).unwrap();
+        let s = c.sample(5);
+        assert_eq!(s.len(), 5);
+        assert_eq!((s[0].distance_m, s[4].distance_m), (0.0, c.total_m()));
+        assert!((s[2].distance_m - c.total_m() / 2.0).abs() < 1e-9);
+        assert!(s.windows(2).all(|w| w[1].elevation_m > w[0].elevation_m));
+        // Never more points than the course has, never fewer than its ends.
+        let short = Course::from_fixes(&road(100.0, 10.0, |_| None)).unwrap();
+        assert_eq!(short.sample(1_000).len(), short.distance_m.len());
+        assert_eq!(c.sample(0).len(), 2);
     }
 
     #[test]

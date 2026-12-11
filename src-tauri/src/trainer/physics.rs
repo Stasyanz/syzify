@@ -60,8 +60,8 @@ impl Body {
     /// the hoods, on asphalt. A weight not given, or outside what the
     /// profile (30–250 kg) and the Garage (3–50 kg) take, is an average one.
     pub fn new(rider_kg: Option<f64>, bike_kg: Option<f64>, height_m: Option<f64>) -> Body {
-        let rider_kg = rider_kg.filter(|w| (30.0..=250.0).contains(w)).unwrap_or(DEFAULT_RIDER_KG);
-        let bike_kg = bike_kg.filter(|w| (3.0..=50.0).contains(w)).unwrap_or(DEFAULT_BIKE_KG);
+        let rider_kg = known_rider_kg(rider_kg).unwrap_or(DEFAULT_RIDER_KG);
+        let bike_kg = bike_kg_or_default(bike_kg);
         Body {
             mass_kg: rider_kg + bike_kg,
             cda_m2: cda_m2(rider_kg, height_m),
@@ -132,6 +132,17 @@ impl Body {
         }
         (v, distance)
     }
+}
+
+/// The rider's weight if it is one the profile takes (30–250 kg).
+pub fn known_rider_kg(kg: Option<f64>) -> Option<f64> {
+    kg.filter(|w| (30.0..=250.0).contains(w))
+}
+
+/// The bike's weight if it is one the Garage takes (3–50 kg), else an
+/// average bike's.
+pub fn bike_kg_or_default(kg: Option<f64>) -> f64 {
+    kg.filter(|w| (3.0..=50.0).contains(w)).unwrap_or(DEFAULT_BIKE_KG)
 }
 
 /// Bassett et al. (1999): the frontal area of a rider and bike, m², from

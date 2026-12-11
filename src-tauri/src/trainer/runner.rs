@@ -23,7 +23,7 @@ use super::journal::{Journal, Source};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure};
 use super::session::{Session, Tick, PEDALS_HOLD};
 use crate::error::CommandError;
-use crate::models::training::{LinkProblem, LinkState, LinkStatus, TrainingFinish, TrainingLive, TrainingPhase};
+use crate::models::training::{LinkProblem, LinkState, LinkStatus, SimLive, TrainingFinish, TrainingLive, TrainingPhase};
 
 /// How often the session is ticked.
 pub const TICK: Duration = Duration::from_millis(250);
@@ -142,6 +142,7 @@ struct View {
     watts_n: u64,
     counted: usize,
     erg: ErgHandle,
+    sim: SimHandle,
     /// Letting go at the end: the last answer was a refusal.
     release_unconfirmed: bool,
 }
@@ -166,9 +167,10 @@ fn problem_of(reason: &LinkFailure) -> (LinkProblem, Option<String>) {
 }
 
 impl View {
-    fn new(roles: &[Source], erg: ErgHandle) -> View {
+    fn new(roles: &[Source], erg: ErgHandle, sim: SimHandle) -> View {
         View {
             erg,
+            sim,
             release_unconfirmed: false,
             links: roles
                 .iter()
@@ -288,6 +290,11 @@ impl View {
             warnings: self.warnings.clone(),
             slept_s: if slept > SLEEP_SLACK { slept as u32 } else { 0 },
             release_unconfirmed: self.release_unconfirmed,
+            // Letting go at the end is the runner's, as for ERG.
+            sim: match phase {
+                TrainingPhase::Finishing => None,
+                _ => self.sim.view().map(SimLive::from),
+            },
             erg: match phase {
                 TrainingPhase::Pairing if session.target_power() == Some(false) => None,
                 TrainingPhase::Pairing => self.erg.ready(),
@@ -368,7 +375,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
     session.add_controller(Box::new(Erg::new(erg.clone())));
     let sim = SimHandle::default();
     session.add_controller(Box::new(Sim::new(sim.clone())));
-    let mut view = View::new(&session.roles(), erg.clone());
+    let mut view = View::new(&session.roles(), erg.clone(), sim.clone());
     // The course's end pauses the ride once; resuming after it rides on free.
     let mut paused_at_finish = false;
     loop {
@@ -1163,7 +1170,7 @@ mod tests {
 
     #[test]
     fn warnings_are_kept_once_and_the_newest_few() {
-        let mut v = View::new(&[Source::Trainer], ErgHandle::default());
+        let mut v = View::new(&[Source::Trainer], ErgHandle::default(), SimHandle::default());
         v.warn(vec!["disk full".into(), "disk full".into()]);
         v.warn(vec!["a".into(), "b".into(), "c".into()]);
         assert_eq!(v.warnings, vec!["a", "b", "c"]);

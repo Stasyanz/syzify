@@ -32,6 +32,7 @@ use super::course::Course;
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, Transport, TrainerLink};
 use super::physics::{air_density, Body};
 use super::session::{Controller, Moment};
+use crate::models::training::{SimLive, SimLiveState};
 
 /// The time a trainer takes to change its brake (the Avanti: 5–9 s): the
 /// grade it is sent is the one this far ahead at the rider's speed.
@@ -87,6 +88,29 @@ pub enum SimState {
     Finished,
     /// The trainer said it cannot simulate: the rider rides free.
     Unsupported,
+}
+
+impl From<SimView> for SimLive {
+    fn from(v: SimView) -> SimLive {
+        SimLive {
+            state: match v.state {
+                SimState::Waiting => SimLiveState::Waiting,
+                SimState::Riding => SimLiveState::Riding,
+                SimState::Paused => SimLiveState::Paused,
+                SimState::Finished => SimLiveState::Finished,
+                SimState::Unsupported => SimLiveState::Unsupported,
+            },
+            distance_m: v.distance_m,
+            distance_left_m: v.distance_left_m,
+            speed_kmh: v.speed_mps * 3.6,
+            lat: v.lat,
+            lon: v.lon,
+            elevation_m: v.elevation_m,
+            grade_pct: v.grade_pct,
+            trainer_grade_pct: v.trainer_grade_pct,
+            difficulty: v.difficulty,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -828,6 +852,35 @@ mod tests {
         }
         assert!(log.lock().unwrap().sent.is_empty());
         assert_eq!((sim.view(), sim.finished()), (None, false));
+    }
+
+    /// The screen's view of each state, the speed in km/h.
+    #[test]
+    fn the_screen_is_shown_every_state() {
+        let view = |state| SimView {
+            state,
+            distance_m: 1.0,
+            distance_left_m: 2.0,
+            speed_mps: 10.0,
+            lat: 45.0,
+            lon: 7.0,
+            elevation_m: 100.0,
+            grade_pct: 3.0,
+            trainer_grade_pct: Some(1.5),
+            difficulty: 50,
+        };
+        let states = [
+            (SimState::Waiting, SimLiveState::Waiting),
+            (SimState::Riding, SimLiveState::Riding),
+            (SimState::Paused, SimLiveState::Paused),
+            (SimState::Finished, SimLiveState::Finished),
+            (SimState::Unsupported, SimLiveState::Unsupported),
+        ];
+        for (state, shown) in states {
+            let live = SimLive::from(view(state));
+            assert_eq!(live.state, shown);
+            assert_eq!((live.speed_kmh, live.trainer_grade_pct, live.difficulty), (36.0, Some(1.5), 50));
+        }
     }
 
     #[test]

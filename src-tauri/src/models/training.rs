@@ -306,6 +306,73 @@ pub struct TrainingLive {
     /// Finishing: the trainer refused letting go (another app may control
     /// it); still asked for a few seconds.
     pub release_unconfirmed: bool,
+    /// SIM, while a course is ridden (#366).
+    pub sim: Option<SimLive>,
+}
+
+/// What a SIM ride shows (#366).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SimLive {
+    pub state: SimLiveState,
+    pub distance_m: f64,
+    pub distance_left_m: f64,
+    pub speed_kmh: f64,
+    pub lat: f64,
+    pub lon: f64,
+    pub elevation_m: f64,
+    /// The course's grade at the rider, %.
+    pub grade_pct: f64,
+    /// The grade the trainer confirmed, % (the difficulty's share).
+    pub trainer_grade_pct: Option<f64>,
+    pub difficulty: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimLiveState {
+    Waiting,
+    Riding,
+    Paused,
+    Finished,
+    Unsupported,
+}
+
+/// A ride of the vault that can be a course (#366).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CourseCandidate {
+    pub id: String,
+    pub title: Option<String>,
+    pub start_time: String,
+    pub sport_type: String,
+    pub distance_m: Option<f64>,
+    pub elev_gain_m: Option<f64>,
+    pub location_name: Option<String>,
+}
+
+/// Where a course comes from: a ride of the vault, or a GPX file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CourseSource {
+    Activity { id: String },
+    Gpx { path: String },
+}
+
+/// A course as the screen draws it, before the ride: a sample of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CoursePreview {
+    pub name: Option<String>,
+    pub total_m: f64,
+    pub has_elevation: bool,
+    pub points: Vec<CourseSample>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct CourseSample {
+    pub distance_m: f64,
+    pub lat: f64,
+    pub lon: f64,
+    pub elevation_m: f64,
+    pub grade_pct: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

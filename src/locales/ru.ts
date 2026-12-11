@@ -1091,6 +1091,8 @@ export const ru: Messages = {
   "error.course.noTrack": "Здесь нет трека, по которому можно ехать",
   "error.course.tooShort": "Курс должен быть не короче {min} м",
   "error.course.tooLong": "Курс может быть не длиннее {max} км",
+  "error.course.tooBig": "Файл маршрута может быть не больше {mb} МБ",
+  "error.training.badDifficulty": "Сложность {pct} % вне допустимого",
   "error.course.jumps": "Трек этой поездки прыгает, поэтому она не может быть курсом",
   "error.course.window": "Финиш должен быть хотя бы в {min} м после старта, и оба — на курсе",
   "error.gear.purchaseDate": "Дата покупки должна быть в формате ГГГГ-ММ-ДД",
