@@ -454,11 +454,10 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
         }
         let tick = session.tick(clock.now());
         view.absorb(tick);
-        if sim.finished() && !paused_at_finish && session.riding() {
+        // `pause` itself leaves a ride that is not riding, or paused, alone.
+        if sim.finished() && !paused_at_finish {
             paused_at_finish = true;
-            if !session.paused() {
-                view.warn(session.pause(clock.now()));
-            }
+            view.warn(session.pause(clock.now()));
         }
         let live = view.live(&session, phase_of(&session), clock);
         host.show(&live);
