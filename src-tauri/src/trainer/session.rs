@@ -57,6 +57,8 @@ pub struct Moment<'a> {
     /// as a trainer that never does). Said while pairing, before any
     /// controller was called.
     pub target_power: Option<bool>,
+    /// Whether it said it can simulate a road (SIM), the same way.
+    pub simulation: Option<bool>,
     /// The ride has pedals…
     pub has_pedals: bool,
     /// …and they were never heard yet.
@@ -370,6 +372,7 @@ impl Session {
                 paused: self.paused(),
                 profile: self.profile(),
                 target_power: self.target_power,
+                simulation: self.simulation,
                 has_pedals: self.pedals.is_some(),
                 pedals_awaited: self.pedals.is_some() && self.last_pedals.is_none(),
                 pedals_heard_in: self.last_pedals.map(|(s, _, _)| s),

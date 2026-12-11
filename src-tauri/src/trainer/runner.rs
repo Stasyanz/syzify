@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::erg::{Erg, ErgHandle, Workout};
+use super::sim::{Sim, SimHandle, SimPlan};
 use super::fit::{Ride, SubSport};
 use super::journal::{Journal, Source};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure};
@@ -80,6 +81,10 @@ pub enum Order {
     /// ERG: follow this workout from the next second (from the start of
     /// the ride, set before it).
     SetWorkout(Workout),
+    /// SIM: ride this course from its start (#365).
+    SetSim(Box<SimPlan>),
+    /// SIM: the share of the course's grade the trainer is sent, %.
+    SetDifficulty(u8),
     /// End the ride, let the trainer go, import it.
     Finish(Reply<TrainingFinish>),
     /// End the ride, let the trainer go, throw it away.
@@ -361,7 +366,11 @@ fn let_go(session: &mut Session, view: &mut View, clock: &dyn Clock, host: &mut 
 pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, host: &mut dyn Host) {
     let erg = ErgHandle::default();
     session.add_controller(Box::new(Erg::new(erg.clone())));
+    let sim = SimHandle::default();
+    session.add_controller(Box::new(Sim::new(sim.clone())));
     let mut view = View::new(&session.roles(), erg.clone());
+    // The course's end pauses the ride once; resuming after it rides on free.
+    let mut paused_at_finish = false;
     loop {
         loop {
             let order = match orders.try_recv() {
@@ -388,8 +397,26 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                     let _ = reply.send(result);
                 }
                 Order::Lap => view.warn(session.lap(now)),
-                Order::SetTarget(watts) => erg.set_target(watts),
-                Order::SetWorkout(plan) => erg.set_workout(plan),
+                // ERG and SIM never both drive the trainer: a target or a
+                // workout ends the course, a course ends ERG.
+                // ERG's target takes the trainer from the course's grade; a
+                // workout that starts free takes nothing, so SIM lets go.
+                Order::SetTarget(watts) => {
+                    if watts.is_some() {
+                        sim.clear(false);
+                    }
+                    erg.set_target(watts);
+                }
+                Order::SetWorkout(plan) => {
+                    sim.clear(plan.steps.first().is_none_or(|s| s.free()));
+                    erg.set_workout(plan);
+                }
+                Order::SetSim(plan) => {
+                    erg.set_target(None);
+                    sim.set_plan(*plan);
+                    paused_at_finish = false;
+                }
+                Order::SetDifficulty(pct) => sim.set_difficulty(pct),
                 Order::Pause => view.warn(session.pause(now)),
                 Order::Resume => view.warn(session.resume(now)),
                 Order::Leave(reply) => {
@@ -427,6 +454,12 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
         }
         let tick = session.tick(clock.now());
         view.absorb(tick);
+        if sim.finished() && !paused_at_finish && session.riding() {
+            paused_at_finish = true;
+            if !session.paused() {
+                view.warn(session.pause(clock.now()));
+            }
+        }
         let live = view.live(&session, phase_of(&session), clock);
         host.show(&live);
         clock.sleep(TICK);
@@ -810,6 +843,111 @@ mod tests {
         let seen = r.join();
         let last = seen.last.expect("shown");
         assert_eq!((last.erg, last.power_match, last.workout), (None, None, None), "letting go at the end is not ERG's");
+    }
+
+    /// A trainer whose controls are logged, by session time.
+    struct Logged {
+        inner: FakeTrainer,
+        now: Duration,
+        sent: Arc<Mutex<Vec<(Duration, Control)>>>,
+    }
+
+    impl SensorLink for Logged {
+        fn identity(&self) -> Option<&Identity> {
+            self.inner.identity()
+        }
+        fn poll(&mut self, now: Duration) -> Vec<LinkEvent> {
+            self.now = now;
+            self.inner.poll(now)
+        }
+    }
+
+    impl TrainerLink for Logged {
+        fn use_profile(&mut self, profile: &'static crate::trainer::profile::TrainerProfile) {
+            self.inner.use_profile(profile);
+        }
+        fn send(&mut self, control: Control) -> ControlId {
+            self.sent.lock().unwrap().push((self.now, control));
+            self.inner.send(control)
+        }
+    }
+
+    /// SIM through the runner (#365): the plan and the difficulty are the
+    /// screen's orders, and the course's end pauses the ride once — saving
+    /// it is the rider's; resumed, it rides on.
+    #[test]
+    fn a_sim_ride_pauses_at_the_course_s_end() {
+        use crate::trainer::course::{Course, Fix};
+        use crate::trainer::physics::Body;
+        let vault = ScratchDir::new("runner_sim");
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let trainer = Logged { inner: FakeTrainer::new(FakeConfig::elite_avanti(80)), now: Duration::ZERO, sent: sent.clone() };
+        let r = Running::start(Session::pairing(Box::new(trainer), None, None), &vault, false);
+        let grades_after = |ms: u64| sent.lock().unwrap().iter().filter(|(t, c)| *t >= Duration::from_millis(ms) && matches!(c, Control::Grade { .. })).count();
+        r.run_to(2_000);
+        // 300 m north, flat.
+        let fixes: Vec<Fix> = (0..=60).map(|i| Fix { lat: 45.0 + f64::from(i) * 5.0 / 111_194.9, lon: 7.0, elevation_m: Some(100.0) }).collect();
+        let course = Course::from_fixes(&fixes).unwrap();
+        let body = Body::new(Some(75.0), Some(9.0), Some(1.75));
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: Some((75_000, 9_000)) })));
+        r.tell(Order::SetDifficulty(80));
+        r.ask(Order::Begin).unwrap();
+        r.run_to(20_000);
+        assert_eq!(r.last().phase, TrainingPhase::Riding);
+        // About 9 m/s on the flat: the end within a minute.
+        r.run_to(90_000);
+        let at_end = r.last();
+        assert_eq!(at_end.phase, TrainingPhase::Paused, "the course's end pauses the ride");
+        let ride_s = at_end.ride_s;
+        assert!((20..60).contains(&ride_s), "{ride_s}");
+        r.run_to(100_000);
+        assert_eq!(r.last().ride_s, ride_s, "the timer stopped");
+        // Resumed by the rider, the ride goes on, and is not paused again.
+        r.tell(Order::Resume);
+        r.run_to(110_000);
+        assert_eq!(r.last().phase, TrainingPhase::Riding);
+        assert!(r.last().ride_s > ride_s);
+        r.run_to(130_000);
+        assert_eq!(r.last().phase, TrainingPhase::Riding);
+
+        // A second course pauses at its end too.
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
+        r.run_to(220_000);
+        assert_eq!(r.last().phase, TrainingPhase::Paused, "the second course's end");
+        r.tell(Order::Resume);
+
+        // ERG and SIM never both: a target ends the course (no grade after
+        // it), a course the target.
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
+        r.run_to(225_000);
+        assert!(grades_after(220_000) > 0, "a third course rides");
+        r.tell(Order::SetTarget(Some(150)));
+        r.run_to(226_000);
+        r.run_to(240_000);
+        assert!(r.last().erg.is_some(), "ERG holds");
+        assert_eq!(grades_after(226_000), 0, "SIM fell silent");
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
+        r.run_to(250_000);
+        assert_eq!(r.last().erg, None, "the course ended ERG");
+        assert!(grades_after(240_000) > 0);
+        // A workout ends the course too; one that starts free has it let go.
+        let step = |from| crate::trainer::erg::Step { secs: 600, from, to: from, cadence: None };
+        r.tell(Order::SetWorkout(Workout { name: "W".into(), steps: vec![step(0), step(150)], cues: Vec::new() }));
+        r.run_to(251_000);
+        r.run_to(265_000);
+        assert_eq!(grades_after(251_000), 0, "SIM fell silent");
+        let released = sent.lock().unwrap().iter().any(|(t, c)| *t >= Duration::from_millis(250_000) && *c == Control::Release);
+        assert!(released, "a free start lets the grade go");
+        r.tell(Order::SetSim(Box::new(SimPlan { course: course.clone(), body, weight_g: None })));
+        r.run_to(275_000);
+        r.tell(Order::SetWorkout(Workout { name: "W".into(), steps: vec![step(150)], cues: Vec::new() }));
+        r.run_to(276_000);
+        r.run_to(290_000);
+        assert!(r.last().erg.is_some(), "the workout holds");
+        assert_eq!(grades_after(276_000), 0, "SIM fell silent");
+        r.free();
+        r.ask(Order::Finish).unwrap();
+        r.join();
     }
 
     #[test]

@@ -29,3 +29,4 @@ pub mod profile;
 pub mod ride;
 pub mod runner;
 pub mod session;
+pub mod sim;
