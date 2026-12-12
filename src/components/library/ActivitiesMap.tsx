@@ -356,7 +356,7 @@ export function ActivitiesMap() {
   }
 
   return (
-    <div className={isFullscreen ? "fixed inset-0 z-50 bg-bg" : "relative h-full"}>
+    <div className={isFullscreen ? "fixed inset-0 z-50 bg-bg" : "relative h-full isolate"}>
       <MapContainer
         center={positions[0]}
         zoom={10}

@@ -585,7 +585,7 @@ function RouteMapCanvas({
 
   return (
     <div
-      className={isFullscreen ? "fixed inset-0 z-50 bg-bg" : "relative"}
+      className={isFullscreen ? "fixed inset-0 z-50 bg-bg" : "relative isolate"}
       style={isFullscreen ? undefined : { height }}
     >
       <MapContainer

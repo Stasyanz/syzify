@@ -488,8 +488,10 @@ describe("a simulated course (#190, #222)", () => {
     expect(box.getNorth()).toBeCloseTo(55.704, 6);
     expect(box.contains(L.latLng(55.701, 37.6))).toBe(true);
     expect(map.options.maxBoundsViscosity).toBe(1);
-    // The fullscreen button stays.
+    // The fullscreen button stays, inside the map's own stacking context:
+    // under a page's sticky header, not over it.
     expect(queryByTitle("Fullscreen map")).not.toBeNull();
+    expect(queryByTitle("Fullscreen map")!.closest(".isolate")).toBe(map.getContainer().parentElement);
   });
 
   it("a real map neither gets the edge nor is held around the route", () => {

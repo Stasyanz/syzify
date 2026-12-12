@@ -49,7 +49,9 @@ describe("ActivitiesMap fullscreen", () => {
     const { container } = renderMap();
     const button = await waitFor(() => screen.getByLabelText("Fullscreen map"));
     const wrapper = container.firstElementChild!;
-    expect(wrapper.className).toContain("relative h-full");
+    // Its own stacking context: the corner buttons (z-1000) stay under a
+    // page's sticky header.
+    expect(wrapper.className).toContain("relative h-full isolate");
 
     fireEvent.click(button);
     expect(wrapper.className).toContain("fixed inset-0");
