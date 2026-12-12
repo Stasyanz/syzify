@@ -13,6 +13,7 @@ import { useSimCourseStore } from "../../stores/simCourseStore";
 import { ErgPanel } from "./ErgPanel";
 import { WorkoutPicker } from "./WorkoutPicker";
 import { CoursePicker } from "./CoursePicker";
+import { PluginDevices } from "./PluginDevices";
 import { SimPanel } from "./SimPanel";
 
 function linkText(link: LinkStatus, t: Translator): string {
@@ -178,6 +179,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
       {!ending && live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
       {!ending && live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
       {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker pairing={pairing} />}
+      {!ending && <PluginDevices devices={live.devices} />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Tile label={t("training.metric.power")} value={formatPower(live.watts)} note={powerNote ?? trainerNote} />

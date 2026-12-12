@@ -16,6 +16,7 @@ vi.mock("../hooks/useTrainingLive", () => ({ useTrainingLive: () => hook.live })
 vi.mock("../lib/tauri", () => ({
   api: {
     trainingScan: vi.fn(),
+    getPlugins: vi.fn(),
     trainingConnect: vi.fn(),
     trainingBegin: vi.fn(),
     trainingLap: vi.fn(),
@@ -86,6 +87,7 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     erg: null,
     release_unconfirmed: false,
     sim: null,
+    devices: [],
     erg_unsupported: false,
     power_match: null,
     workout: null,
@@ -108,6 +110,7 @@ beforeEach(() => {
   hook.live = null;
   mocked.trainingPending.mockResolvedValue([]);
   mocked.trainingFtp.mockResolvedValue(244);
+  mocked.getPlugins.mockResolvedValue([]);
   scanned([]);
   for (const ok of [
     mocked.trainingConnect,
@@ -436,6 +439,27 @@ describe("Training during the ride", () => {
     expect(screen.getByRole("group", { name: "Average power" }).textContent).toContain("187 W");
     expect(screen.getByText("reconnecting…")).toBeTruthy();
     expect(screen.getByText("Elite Avanti")).toBeTruthy();
+    // No device plugin: no plugin devices' card.
+    expect(screen.queryByRole("region", { name: "Plugin devices" })).toBeNull();
+  });
+
+  it("shows a device plugin's device in the ride, and not while it ends (#385)", async () => {
+    const device = {
+      plugin_id: "com.remote",
+      plugin_name: "Remote",
+      status: "ready" as const,
+      problem: null,
+      label: null,
+      plugin_error: false,
+      battery_pct: 80,
+      not_shifting: false,
+    };
+    hook.live = live({ devices: [device] });
+    const page = renderPage();
+    expect(screen.getByRole("region", { name: "Plugin devices" }).textContent).toContain("Remote");
+    hook.live = live({ devices: [device], phase: "finishing" });
+    page.again();
+    expect(screen.queryByRole("region", { name: "Plugin devices" })).toBeNull();
   });
 
   it("says when there is no FTP, what the trainer measures, a sleep and a failing disk", async () => {

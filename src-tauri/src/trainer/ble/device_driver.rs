@@ -82,7 +82,7 @@ impl DeviceRadio for DeviceLink {
     }
 
     fn status(&self) -> Status {
-        self.shown.lock().map(|s| s.0.clone()).unwrap_or(Status::Failed("the link is gone".into()))
+        self.shown.lock().map(|s| s.0.clone()).unwrap_or(Status::Failed(super::device_machine::LINK_GONE.into()))
     }
 
     fn battery(&self) -> Option<u8> {

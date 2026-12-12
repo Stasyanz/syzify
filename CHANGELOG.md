@@ -30,7 +30,18 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   sent to the trainer; over Bluetooth they assume yours, so they are close
   rather than exact. Easy gears ease climbs; on flats and descents a trainer
   cannot go lighter than its own flywheel.
-- The first part of Bluetooth device plugins, for plugin authors (#385):
+- Bluetooth device plugins (#385, macOS). A plugin can bring a Bluetooth
+  device of its own into a ride, such as a remote that shifts the virtual
+  gears. On the training screen, *Find devices* lists the devices your
+  device plugins can take. Pick one and it joins the ride, with a card that
+  shows its state and battery. It joins every ride after that until you
+  forget it. The app keeps the radio: the plugin only reads and writes the
+  services it declared. A trainer or sensor is never handed to a plugin. A
+  plugin that hangs, floods or crashes is stopped, and the ride goes on.
+  Turning a plugin off, updating or removing it takes its device out of the
+  ride within a few seconds.
+
+  For plugin authors:
   - `host_random` gives any plugin random bytes from the operating system,
     for a key exchange or a nonce;
   - a manifest can declare `ble:service=` and `ride:input`, which the
@@ -43,9 +54,7 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
   A plugin that talks to a device gets no network of its own: such a
   manifest does not install, and an older plugin breaking these rules
-  cannot be turned on. The device events, and with them the rule that keeps
-  any trainer or sensor away from a plugin, come in a later version. Until
-  then the new permissions grant nothing.
+  cannot be turned on.
 
 ### Fixed
 - The Save button of Settings → Profile looks like a button now (#379), not

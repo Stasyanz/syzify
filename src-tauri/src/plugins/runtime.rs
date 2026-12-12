@@ -1011,7 +1011,8 @@ mod tests {
         assert_eq!(run_contribution(&handle, plugin_id, "device_event", "{}").unwrap_err(), format!("failed to load plugin {plugin_id}"));
         std::fs::File::create(&wasm).unwrap().set_len(crate::plugins::package::MAX_WASM + 1).unwrap();
         assert_eq!(run_contribution(&handle, plugin_id, "device_event", "{}").unwrap_err(), format!("failed to load plugin {plugin_id}"));
-        // Each call on a thread of its own, waited for 2 s: were the check
+        // Each call on a thread of its own, waited for 15 s (other tests may
+        // hold the runtime's lock that long in a full run): were the check
         // broken, the start-up would spin forever, and the test must fail,
         // not hang the run.
         for name in [None, Some("__wasm_call_ctors"), Some("_initialize"), Some("hs_init")] {
@@ -1019,7 +1020,7 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let h = handle.clone();
             std::thread::spawn(move || drop(tx.send(run_contribution(&h, plugin_id, "device_event", "{}"))));
-            let err = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("refused at once, not run").unwrap_err();
+            let err = rx.recv_timeout(std::time::Duration::from_secs(15)).expect("refused at once, not run").unwrap_err();
             assert!(err.contains("runs code at start-up"), "{name:?}: {err}");
         }
         std::fs::write(&wasm, b"(module)").unwrap();

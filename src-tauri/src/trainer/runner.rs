@@ -459,9 +459,10 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 Order::SetGears(on) => sim.set_gears(on),
                 Order::Shift(by) => sim.shift(by),
                 // A device let go stops its plugin (up to a second): off the
-                // ride's loop.
+                // ride's loop. One device per plugin: a new one replaces the
+                // one it had (its card and its Forget are per plugin).
                 Order::AddDevice(device) => {
-                    let gone: Vec<PluginDevice> = devices.extract_if(.., |d| d.plugin_id == device.plugin_id && d.address == device.address).collect();
+                    let gone: Vec<PluginDevice> = devices.extract_if(.., |d| d.plugin_id == device.plugin_id).collect();
                     let_go_off_the_loop(gone);
                     devices.push(*device);
                 }
@@ -1021,21 +1022,30 @@ mod tests {
         assert!(!r.last().devices[0].not_shifting);
 
         // The same plugin and address again: replaced, one card; another
-        // address of it stays; removed: both let go.
+        // address of it replaces that too (one device per plugin), and
+        // another plugin's stays; removed: let go.
         let (again, air_again) = FakeRadio::new();
         r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "AA", Box::new(again)))));
         until(&|l| l.devices.len() == 1 && l.devices[0].label.is_none());
-        let (other, air_other) = FakeRadio::new();
-        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "BB", Box::new(other)))));
-        until(&|l| l.devices.len() == 2);
         // Let go off the loop: waited for, up to 5 s.
         let let_go = |air: &std::sync::Arc<std::sync::Mutex<crate::trainer::plugin_device::tests::Air>>| {
             (0..1000).any(|_| air.lock().unwrap().dropped || { std::thread::sleep(Duration::from_millis(5)); false })
         };
         assert!(let_go(&air), "the first one let go");
+        let (another, air_another) = FakeRadio::new();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.q", probe(), true), "CC", Box::new(another)))));
+        until(&|l| l.devices.len() == 2);
+        let (other, air_other) = FakeRadio::new();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "BB", Box::new(other)))));
+        assert!(let_go(&air_again), "replaced by another address of the plugin");
+        assert_eq!(r.last().devices.len(), 2);
+        assert!(!air_another.lock().unwrap().dropped, "another plugin's stays");
         r.tell(Order::RemoveDevices("com.p".into()));
+        until(&|l| l.devices.len() == 1 && l.devices[0].plugin_id == "com.q");
+        assert!(let_go(&air_other));
+        r.tell(Order::RemoveDevices("com.q".into()));
         until(&|l| l.devices.is_empty());
-        assert!(let_go(&air_again) && let_go(&air_other));
+        assert!(let_go(&air_another));
         // One added to the end of the ride is let go before the answer.
         // The vault unable to tell: the device stays over a few checks.
         let (busy, air_busy) = FakeRadio::new();

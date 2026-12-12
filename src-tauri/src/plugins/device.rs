@@ -383,7 +383,7 @@ extism::host_fn!(device_random(_user_data: (); request: String) -> Vec<u8> {
 fn load(wasm: &Path) -> Result<extism::Plugin, String> {
     let reject = |why: String| {
         eprintln!("device plugin load error: {why}");
-        "the plugin could not be loaded".to_string()
+        NOT_LOADED.to_string()
     };
     let bytes = super::wasm::read_module(wasm).map_err(&reject)?;
     if runs_at_start_up(&bytes).map_err(&reject)? {
@@ -491,7 +491,7 @@ where
     F: FnOnce(&Sender<DeviceOutput>) + Send + 'static,
 {
     let told = out.clone();
-    let stopped = || DeviceOutput::Stopped("stopped responding".into());
+    let stopped = || DeviceOutput::Stopped(STOPPED_RESPONDING.into());
     builder
         .spawn(move || {
             let _end = end;
@@ -506,6 +506,11 @@ where
 fn lock(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
     inbox.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// Why a plugin stopped, as it is said (the card turns them into codes).
+pub const STOPPED_RESPONDING: &str = "stopped responding";
+pub const NOT_LOADED: &str = "the plugin could not be loaded";
+pub const MALFORMED: &str = "malformed answers";
 
 /// The plugin's thread: one event at a time until stopped or failed.
 fn run(wasm: &Path, inbox: &(Mutex<Inbox>, Condvar), out: &Sender<DeviceOutput>) {
@@ -548,7 +553,7 @@ fn run(wasm: &Path, inbox: &(Mutex<Inbox>, Condvar), out: &Sender<DeviceOutput>)
             Ok(raw) => check_answer(raw, &can_write),
             Err(e) => {
                 eprintln!("device plugin stopped: {e:?}");
-                let _ = out.send(DeviceOutput::Stopped("stopped responding".into()));
+                let _ = out.send(DeviceOutput::Stopped(STOPPED_RESPONDING.into()));
                 return;
             }
         };
@@ -576,7 +581,7 @@ fn run(wasm: &Path, inbox: &(Mutex<Inbox>, Condvar), out: &Sender<DeviceOutput>)
             Err(e) => {
                 malformed += 1;
                 if malformed >= MALFORMED_IN_A_ROW {
-                    let _ = out.send(DeviceOutput::Stopped(format!("malformed answers: {e}")));
+                    let _ = out.send(DeviceOutput::Stopped(format!("{MALFORMED}: {e}")));
                     return;
                 }
             }

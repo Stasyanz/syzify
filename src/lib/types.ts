@@ -1192,6 +1192,42 @@ export interface TrainingLive {
   release_unconfirmed: boolean;
   /** SIM, while a course is ridden (#366). */
   sim: SimLive | null;
+  /** The device plugins' devices in this session (#385). */
+  devices: PluginDeviceLive[];
+}
+
+/** A device plugin's device, as its card shows it (#385). */
+export interface PluginDeviceLive {
+  plugin_id: string;
+  plugin_name: string;
+  status: "searching" | "connecting" | "ready" | "refused" | "failed" | "stopped";
+  /** Why it failed or stopped. */
+  problem: DeviceProblem | null;
+  /** The plugin's own short word (plain text, at most 40). */
+  label: string | null;
+  plugin_error: boolean;
+  battery_pct: number | null;
+  /** Its last press found no virtual gears to shift. */
+  not_shifting: boolean;
+}
+
+/** Why a device plugin's device failed or stopped (#385): worded by the
+ * screen, the details in the log. */
+export type DeviceProblem =
+  | "stopped_responding"
+  | "not_loaded"
+  | "malformed"
+  | "bluetooth_unavailable"
+  | "subscribe_failing"
+  | "link_gone"
+  | "other";
+
+/** A device a device plugin could take, found advertising (#385). */
+export interface FoundPluginDevice {
+  plugin_id: string;
+  plugin_name: string;
+  address: string;
+  name: string | null;
 }
 
 /** What a SIM ride shows (#366). Distances are from the chosen start. */

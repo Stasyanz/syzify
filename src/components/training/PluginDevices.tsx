@@ -1,0 +1,162 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Battery, Bluetooth } from "lucide-react";
+import { api } from "../../lib/tauri";
+import { errorText } from "../../lib/errors";
+import { useT, type Translator } from "../../lib/i18n";
+import type { DeviceProblem, FoundPluginDevice, PluginDeviceLive, PluginInfo } from "../../lib/types";
+
+/** Whether a plugin is an enabled device plugin (it talks to a Bluetooth
+ * device during a ride). */
+export function isDevicePlugin(p: PluginInfo): boolean {
+  return p.enabled && p.permissions.some((perm) => perm.trim().startsWith("ble:service="));
+}
+
+function problemText(problem: DeviceProblem, t: Translator): string {
+  switch (problem) {
+    case "stopped_responding":
+      return t("training.devices.problem.stoppedResponding");
+    case "not_loaded":
+      return t("training.devices.problem.notLoaded");
+    case "malformed":
+      return t("training.devices.problem.malformed");
+    case "bluetooth_unavailable":
+      return t("training.devices.problem.bluetoothUnavailable");
+    case "subscribe_failing":
+      return t("training.devices.problem.subscribeFailing");
+    case "link_gone":
+      return t("training.devices.problem.linkGone");
+    case "other":
+      return t("training.devices.problem.other");
+  }
+}
+
+/** A device past its life: stopped, refused or failed. Its plugin may take
+ * another, which replaces it. */
+function over(d: PluginDeviceLive): boolean {
+  return d.status === "stopped" || d.status === "refused" || d.status === "failed";
+}
+
+function statusText(d: PluginDeviceLive, t: Translator): string {
+  switch (d.status) {
+    case "searching":
+      return t("training.devices.searching");
+    case "connecting":
+      return t("training.devices.connecting");
+    case "ready":
+      return t("training.devices.ready");
+    case "refused":
+      return t("training.devices.refused");
+    case "failed":
+      return t("training.devices.failed", { why: problemText(d.problem ?? "other", t) });
+    case "stopped":
+      return d.problem ? t("training.devices.stopped", { why: problemText(d.problem, t) }) : t("training.devices.stoppedPlain");
+  }
+}
+
+/** The device plugins' devices in the ride (#385): a card each, and a search
+ * for one more. Shown only with a device plugin turned on, or a device in
+ * the ride. */
+export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
+  const t = useT();
+  const { data: plugins = [] } = useQuery({ queryKey: ["plugins"], queryFn: () => api.getPlugins() });
+  const scan = useMutation({ mutationFn: () => api.trainingScanPluginDevices() });
+  const add = useMutation({
+    mutationFn: (d: FoundPluginDevice) => api.trainingAddPluginDevice(d.plugin_id, d.address),
+    // The found list has served: the card takes over.
+    onSuccess: () => scan.reset(),
+  });
+  const forget = useMutation({ mutationFn: (id: string) => api.trainingForgetPluginDevice(id) });
+  if (devices.length === 0 && !plugins.some(isDevicePlugin)) return null;
+  // The last thing done says its error: each start clears the others'.
+  const error = scan.error ?? add.error ?? forget.error;
+  const quiet = (keep: { reset: () => void }) => [scan, add, forget].forEach((m) => m !== keep && m.error != null && m.reset());
+  // One device per plugin: a plugin whose device is alive is not offered
+  // another; one whose device is over may take another, which replaces it.
+  const found = (scan.data ?? []).filter((f) => !devices.some((d) => d.plugin_id === f.plugin_id && !over(d)));
+
+  return (
+    <section className="dash-card flex flex-col gap-3" aria-label={t("training.devices.title")}>
+      <span className="text-xs uppercase tracking-wide text-faint">{t("training.devices.title")}</span>
+      {devices.map((d) => (
+        <div key={d.plugin_id} className="flex items-start justify-between gap-3" data-status={d.status}>
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-sm font-medium flex items-center gap-1.5">
+              <Bluetooth size={14} className="text-muted shrink-0" aria-hidden />
+              <span translate="no">{d.plugin_name}</span>
+            </span>
+            <span className={`text-xs ${over(d) ? "text-danger" : "text-muted"}`}>
+              {statusText(d, t)}
+            </span>
+            {d.label && (
+              <span translate="no" className={`text-xs ${d.plugin_error ? "text-danger" : "text-muted"}`}>
+                {d.label}
+              </span>
+            )}
+            {d.not_shifting && <span className="text-xs text-muted">{t("training.devices.notShifting")}</span>}
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {d.battery_pct != null && (
+              <span className="text-xs text-muted flex items-center gap-1">
+                <Battery size={14} aria-hidden />
+                <span aria-hidden>{d.battery_pct}%</span>
+                <span className="sr-only">{t("training.devices.battery", { pct: d.battery_pct })}</span>
+              </span>
+            )}
+            <button
+              className="px-2 py-1 rounded-field border border-border-2 text-xs hover:bg-card-2 disabled:opacity-50"
+              disabled={forget.isPending}
+              onClick={() => {
+                quiet(forget);
+                forget.mutate(d.plugin_id);
+              }}
+            >
+              {t("training.devices.forget")}
+            </button>
+          </div>
+        </div>
+      ))}
+      {found.length > 0 && (
+        <ul className="flex flex-col gap-2" aria-label={t("training.devices.found")}>
+          {found.map((f) => (
+            <li key={`${f.plugin_id} ${f.address}`} className="flex items-center justify-between gap-3">
+              <span className="text-sm min-w-0">
+                <span translate="no">{f.name ?? t("training.devices.unnamed")}</span>{" "}
+                <span className="text-xs text-faint" translate="no">
+                  {f.plugin_name}
+                </span>
+              </span>
+              <button
+                className="px-2 py-1 rounded-field bg-accent text-white text-xs font-medium disabled:opacity-50"
+                disabled={add.isPending}
+                onClick={() => {
+                  quiet(add);
+                  add.mutate(f);
+                }}
+              >
+                {t("training.devices.use")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {scan.isSuccess && found.length === 0 && <p className="text-xs text-muted">{t("training.devices.noneFound")}</p>}
+      <div>
+        <button
+          className="px-3 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
+          disabled={scan.isPending}
+          onClick={() => {
+            quiet(scan);
+            scan.mutate();
+          }}
+        >
+          {scan.isPending ? t("training.devices.scanning") : t("training.devices.scan")}
+        </button>
+      </div>
+      {error != null && (
+        <p className="text-sm text-danger" role="alert">
+          {errorText(error)}
+        </p>
+      )}
+    </section>
+  );
+}

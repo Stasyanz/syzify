@@ -45,6 +45,7 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     erg: null,
     release_unconfirmed: false,
     sim: null,
+    devices: [],
     erg_unsupported: false,
     power_match: null,
     workout: null,

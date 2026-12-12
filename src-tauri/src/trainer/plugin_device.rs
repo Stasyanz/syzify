@@ -14,7 +14,7 @@
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use super::ble::device_machine::Status;
-use crate::models::training::{PluginDeviceLive, PluginDeviceStatus};
+use crate::models::training::{DeviceProblem, PluginDeviceLive, PluginDeviceStatus};
 use crate::plugins::device::{DeviceEvent, DeviceOutput, DeviceRun, DeviceState, Input, Write};
 
 /// The radio side of a plugin's device.
@@ -107,6 +107,7 @@ impl PluginDevice {
 
     /// The plugin stopped: the device is let go at once.
     fn stop_with(&mut self, why: String) -> Vec<Input> {
+        eprintln!("device plugin {} stopped: {why}", self.plugin_id);
         self.stopped = Some(why);
         self.radio = None;
         self.run = None;
@@ -121,12 +122,12 @@ impl PluginDevice {
     /// What its card shows.
     pub fn live(&self) -> PluginDeviceLive {
         let (status, problem) = match (&self.stopped, self.radio.as_ref().map(|r| r.status())) {
-            (Some(why), _) => (PluginDeviceStatus::Stopped, Some(why.clone())),
+            (Some(why), _) => (PluginDeviceStatus::Stopped, Some(problem_of(why))),
             (None, Some(Status::Waiting | Status::Searching)) => (PluginDeviceStatus::Searching, None),
             (None, Some(Status::Connecting)) => (PluginDeviceStatus::Connecting, None),
             (None, Some(Status::Ready)) => (PluginDeviceStatus::Ready, None),
             (None, Some(Status::Refused)) => (PluginDeviceStatus::Refused, None),
-            (None, Some(Status::Failed(why))) => (PluginDeviceStatus::Failed, Some(why)),
+            (None, Some(Status::Failed(why))) => (PluginDeviceStatus::Failed, Some(problem_of(&why))),
             (None, None) => (PluginDeviceStatus::Stopped, None),
         };
         let plugin = self.state.as_ref();
@@ -143,9 +144,27 @@ impl PluginDevice {
     }
 }
 
+/// The code for a reason a device failed or stopped. The reasons are the
+/// host's own constants; a plugin's words (after "malformed answers: ") stay
+/// in the log, never on the card.
+fn problem_of(why: &str) -> DeviceProblem {
+    use crate::plugins::device::{MALFORMED, NOT_LOADED, STOPPED_RESPONDING};
+    use super::ble::device_machine::{BLUETOOTH_UNAVAILABLE, LINK_GONE, SUBSCRIBE_FAILING};
+    match why {
+        STOPPED_RESPONDING => DeviceProblem::StoppedResponding,
+        NOT_LOADED => DeviceProblem::NotLoaded,
+        BLUETOOTH_UNAVAILABLE => DeviceProblem::BluetoothUnavailable,
+        SUBSCRIBE_FAILING => DeviceProblem::SubscribeFailing,
+        LINK_GONE => DeviceProblem::LinkGone,
+        _ if why.starts_with(MALFORMED) => DeviceProblem::Malformed,
+        _ => DeviceProblem::Other,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::trainer::ble::device_machine::BLUETOOTH_UNAVAILABLE;
     use crate::plugins::device::Characteristic;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -294,14 +313,14 @@ pub(crate) mod tests {
         air.lock().unwrap().events.push(press(&[3]));
         poll_until(&mut d, |d, _| d.live().status == PluginDeviceStatus::Stopped);
         let live = d.live();
-        assert_eq!((live.status, live.problem.as_deref()), (PluginDeviceStatus::Stopped, Some("stopped responding")));
+        assert_eq!((live.status, live.problem), (PluginDeviceStatus::Stopped, Some(DeviceProblem::StoppedResponding)));
         assert!(air.lock().unwrap().dropped, "the radio let go");
         assert!(d.poll().is_empty(), "nothing more");
         // One whose module does not load stops at once, said so.
         let (radio, air) = FakeRadio::new();
         let mut gone = PluginDevice::start(&plugin("com.q", Path::new("/nonexistent.wasm"), true), "BB", Box::new(radio));
         poll_until(&mut gone, |d, _| d.live().status == PluginDeviceStatus::Stopped);
-        assert_eq!(gone.live().problem.as_deref(), Some("the plugin could not be loaded"));
+        assert_eq!(gone.live().problem, Some(DeviceProblem::NotLoaded));
         assert!(air.lock().unwrap().dropped);
     }
 
@@ -318,8 +337,25 @@ pub(crate) mod tests {
         assert_eq!(status(Status::Connecting), (PluginDeviceStatus::Connecting, None));
         assert_eq!(status(Status::Ready), (PluginDeviceStatus::Ready, None));
         assert_eq!(status(Status::Refused), (PluginDeviceStatus::Refused, None));
-        assert_eq!(status(Status::Failed("radio".into())), (PluginDeviceStatus::Failed, Some("radio".into())));
+        assert_eq!(status(Status::Failed("radio".into())), (PluginDeviceStatus::Failed, Some(DeviceProblem::Other)));
+        assert_eq!(
+            status(Status::Failed(BLUETOOTH_UNAVAILABLE.into())),
+            (PluginDeviceStatus::Failed, Some(DeviceProblem::BluetoothUnavailable))
+        );
         assert_eq!(d.live().plugin_name, "Probe");
+    }
+
+    /// Each reason is a code; a plugin's words never reach the card.
+    #[test]
+    fn reasons_are_codes() {
+        assert_eq!(problem_of("stopped responding"), DeviceProblem::StoppedResponding);
+        assert_eq!(problem_of("the plugin could not be loaded"), DeviceProblem::NotLoaded);
+        assert_eq!(problem_of(r#"malformed answers: not a status: "<b>pay me</b>""#), DeviceProblem::Malformed);
+        assert_eq!(problem_of("Bluetooth is unavailable"), DeviceProblem::BluetoothUnavailable);
+        assert_eq!(problem_of("subscribing to the device keeps failing"), DeviceProblem::SubscribeFailing);
+        assert_eq!(problem_of("the link is gone"), DeviceProblem::LinkGone);
+        assert_eq!(problem_of("anything else"), DeviceProblem::Other);
+        assert_eq!(problem_of("stopped responding, said a plugin"), DeviceProblem::Other, "the whole reason, not a prefix");
     }
 
     /// The plugin's thread gone without a word is a stopped plugin too.
@@ -342,7 +378,7 @@ pub(crate) mod tests {
             not_shifting: false,
         };
         assert!(d.poll().is_empty());
-        assert_eq!(d.live().problem.as_deref(), Some("stopped responding"));
+        assert_eq!(d.live().problem, Some(DeviceProblem::StoppedResponding));
         assert!(air.lock().unwrap().dropped);
         // With neither, it is stopped, said by nobody.
         d.stopped = None;

@@ -77,6 +77,11 @@ pub fn has_fitness(services: &[u128], characteristics: &[Found]) -> bool {
 }
 
 /// An advertisement, its services in full.
+/// Why a device's link failed, as it is said (the card turns them into codes).
+pub const SUBSCRIBE_FAILING: &str = "subscribing to the device keeps failing";
+pub const BLUETOOTH_UNAVAILABLE: &str = "Bluetooth is unavailable";
+pub const LINK_GONE: &str = "the link is gone";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceAdvert {
     pub address: String,
@@ -281,7 +286,7 @@ impl DeviceMachine {
             Input::SubscribeFailed { conn, .. } if ready && ours(conn) => {
                 self.subscribe_failures += 1;
                 if self.subscribe_failures >= SUBSCRIBE_TRIES {
-                    self.fail("subscribing to the device keeps failing");
+                    self.fail(SUBSCRIBE_FAILING);
                     vec![Action::Disconnect]
                 } else {
                     self.drop_connection()
@@ -315,7 +320,7 @@ impl DeviceMachine {
             | Input::Written { .. }
             | Input::Read { .. } => Vec::new(),
             Input::Unavailable => {
-                self.fail("Bluetooth is unavailable");
+                self.fail(BLUETOOTH_UNAVAILABLE);
                 Vec::new()
             }
             Input::Tick => {
@@ -347,6 +352,7 @@ impl DeviceMachine {
     }
 
     fn fail(&mut self, why: &str) {
+        eprintln!("device link failed: {why}");
         self.lose();
         self.state = State::Failed(why.to_string());
     }

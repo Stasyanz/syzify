@@ -329,8 +329,9 @@ pub struct PluginDeviceLive {
     pub plugin_id: String,
     pub plugin_name: String,
     pub status: PluginDeviceStatus,
-    /// Why it failed or stopped, when it did.
-    pub problem: Option<String>,
+    /// Why it failed or stopped, when it did: a code the screen words (the
+    /// details go to the log).
+    pub problem: Option<DeviceProblem>,
     /// The plugin's own short word on it (plain text, at most 40).
     pub label: Option<String>,
     /// The plugin says the device is in error (a refused handshake).
@@ -338,6 +339,24 @@ pub struct PluginDeviceLive {
     pub battery_pct: Option<u8>,
     /// Its last input found no virtual gears to shift.
     pub not_shifting: bool,
+}
+
+/// Why a device plugin's device failed or stopped (#385).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceProblem {
+    /// The plugin hung, crashed or ran out of its budget.
+    StoppedResponding,
+    /// Its module did not load (missing, too big, refused).
+    NotLoaded,
+    /// It kept answering what the app cannot read.
+    Malformed,
+    BluetoothUnavailable,
+    /// The device kept refusing the plugin's subscriptions.
+    SubscribeFailing,
+    /// The Bluetooth link itself is gone.
+    LinkGone,
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
