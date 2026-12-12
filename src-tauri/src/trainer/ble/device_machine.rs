@@ -818,12 +818,18 @@ mod tests {
     fn reserved_services_are_never_the_plugin_s() {
         let dfu = gatt::full_uuid(0xfe59);
         let dis = gatt::full_uuid(0x180a);
-        let mut m = DeviceMachine::new("A".into(), vec![SERVICE, dfu, dis], s(0.0));
+        let oad = 0xf000ffc0_0451_4000_b000_000000000000_u128;
+        let mut m = DeviceMachine::new("A".into(), vec![SERVICE, dfu, dis, oad], s(0.0));
         assert_eq!(m.handle(s(0.0), Input::Radio(RadioState::On)), [scan()], "it looks for its own only");
         m.handle(s(0.1), Input::Advertised(ad("A", &[SERVICE])));
         m.handle(s(0.2), Input::Connected { conn: 1 });
-        let characteristics = vec![ch(SERVICE, BUTTONS, false, false, true), ch(dfu, OTHER, true, true, true), ch(dis, COMMAND, true, false, true)];
-        let actions = m.handle(s(0.3), Input::Discovered { conn: 1, services: vec![SERVICE, dfu, dis], characteristics });
+        let characteristics = vec![
+            ch(SERVICE, BUTTONS, false, false, true),
+            ch(dfu, OTHER, true, true, true),
+            ch(dis, COMMAND, true, false, true),
+            ch(oad, 0xf000ffc1_0451_4000_b000_000000000000, true, true, true),
+        ];
+        let actions = m.handle(s(0.3), Input::Discovered { conn: 1, services: vec![SERVICE, dfu, dis, oad], characteristics });
         assert_eq!(actions, [Action::Subscribe { service: SERVICE, characteristic: BUTTONS }]);
         let DeviceEvent::Connected { characteristics } = &m.take_events()[0] else { panic!() };
         assert_eq!(characteristics.len(), 1);

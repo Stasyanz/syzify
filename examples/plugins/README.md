@@ -129,22 +129,26 @@ Capability-gated; the user grants them by enabling the plugin.
     - the ones that identify a device: Generic Access (`1800`), Generic Attribute
       (`1801`), Device Information (`180a`), Battery (`180f`);
     - User Data (`181c`);
-    - firmware updates: Nordic DFU (`fe59`, and the legacy
-      `00001530-1212-efde-1523-785feabcd123`);
+    - firmware updates over the air: Nordic DFU (`fe59`, and the legacy
+      `00001530-1212-efde-1523-785feabcd123`), Texas Instruments OAD
+      (`f000ffc0-0451-4000-b000-000000000000`), Silicon Labs OTA
+      (`1d14d6ee-fd63-4fa1-bfa4-8f47b42119f0`), Dialog SUOTA (`fef5`), the
+      Infineon (Cypress) OTA bootloader (`00060000-f8ce-11e4-abf4-0002a5d5c51b`)
+      and MCUmgr SMP (`8d53dc1d-1db7-4cd3-868b-8a527460aa84`, Zephyr and the nRF
+      Connect SDK);
   - **a device plugin has no network**: a manifest with both `ble:service=` and
     `net:host=` does not install, so what a device sends cannot leave the machine
     through that plugin. A plugin that also writes to the vault (`import:files`,
     `gear:write`) leaves what it writes there for other plugins with read
     permissions, as any import does.
 
-  With the device events, which come in a later version, the host adds a rule of
-  its own: a device that offers any fitness service (the first five above) is
-  never given to a plugin, whatever else it offers. That is what keeps a plugin
-  off the trainer: trainers also offer vendor control services, which the
-  reserved list alone cannot name. Until then, declaring the permission installs
-  and grants nothing.
+  The host adds a rule of its own when it connects: a device that offers any
+  fitness service (the first five above), or a fitness measurement or control
+  point under any service, is never given to a plugin, whatever else it offers.
+  That is what keeps a plugin off the trainer: trainers also offer vendor
+  control services, which the reserved list alone cannot name.
 - `ride:input` — send inputs to a ride under way (app 0.17.0): first a shift of the
-  virtual gears. The entry point comes with the device events.
+  virtual gears, while a SIM ride has them on.
 
 Unknown permission strings are preserved verbatim (forward-compatibility) and shown
 to the user rather than silently dropped.
@@ -309,8 +313,8 @@ manifest no longer asks for `data:secret` drops them.
 A plugin with `ble:service=` permissions is a **device plugin**: it turns a Bluetooth
 device's bytes into ride inputs. The host owns the radio. It finds the device the
 user picks, connects it, and carries out what the plugin answers. The plugin never
-scans or connects, and sees only its declared services. The pairing screen and the
-ride come in a later version; the runtime below is in place.
+scans or connects, and sees only its declared services. On the training screen
+the user finds the device plugins' devices, picks one, and can forget it later.
 
 **One instance for the ride.** For each device, the host keeps one instance of the
 plugin from the moment the device is picked until the training session ends.

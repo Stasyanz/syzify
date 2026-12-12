@@ -165,7 +165,7 @@ const BLE_BASE: &str = "-0000-1000-8000-00805f9b34fb";
 /// - User Data (the rider's weight, height, age);
 /// - firmware updates (Nordic's DFU, secure and legacy): a plugin has no
 ///   business flashing a device.
-pub const RESERVED_BLE_SERVICES: [(&str, &str); 12] = [
+pub const RESERVED_BLE_SERVICES: [(&str, &str); 17] = [
     ("1826", "Fitness Machine"),
     ("1818", "Cycling Power"),
     ("180d", "Heart Rate"),
@@ -178,6 +178,11 @@ pub const RESERVED_BLE_SERVICES: [(&str, &str); 12] = [
     ("181c", "User Data"),
     ("fe59", "Firmware update (DFU)"),
     ("00001530-1212-efde-1523-785feabcd123", "Firmware update (legacy DFU)"),
+    ("f000ffc0-0451-4000-b000-000000000000", "Firmware update (TI OAD)"),
+    ("1d14d6ee-fd63-4fa1-bfa4-8f47b42119f0", "Firmware update (Silicon Labs OTA)"),
+    ("fef5", "Firmware update (Dialog SUOTA)"),
+    ("00060000-f8ce-11e4-abf4-0002a5d5c51b", "Firmware update (Infineon OTA)"),
+    ("8d53dc1d-1db7-4cd3-868b-8a527460aa84", "Firmware update (MCUmgr SMP)"),
 ];
 
 /// A Bluetooth UUID as one spelling: the full 128 bits, lowercase, dashed.
@@ -455,6 +460,11 @@ mod tests {
             ("181c", "User Data"),
             ("fe59", "Firmware update (DFU)"),
             ("00001530-1212-efde-1523-785feabcd123", "Firmware update (legacy DFU)"),
+            ("f000ffc0-0451-4000-b000-000000000000", "Firmware update (TI OAD)"),
+            ("1d14d6ee-fd63-4fa1-bfa4-8f47b42119f0", "Firmware update (Silicon Labs OTA)"),
+            ("fef5", "Firmware update (Dialog SUOTA)"),
+            ("00060000-f8ce-11e4-abf4-0002a5d5c51b", "Firmware update (Infineon OTA)"),
+            ("8d53dc1d-1db7-4cd3-868b-8a527460aa84", "Firmware update (MCUmgr SMP)"),
         ];
         assert_eq!(RESERVED_BLE_SERVICES.len(), expected.len());
         for (uuid, name) in expected {
@@ -463,6 +473,11 @@ mod tests {
         }
         // Next to a reserved one, a vendor service on the base is another.
         assert_eq!(validate_ble_service("00001530-1212-efde-1523-785feabcd124"), Ok(()));
+        // An OTA service's own characteristics' base is not the service.
+        assert_eq!(validate_ble_service("f000ffc1-0451-4000-b000-000000000000"), Ok(()));
+        // Spelt otherwise, still refused.
+        assert!(validate_ble_service("F000FFC004514000B000000000000000").is_err());
+        assert!(validate_ble_service("0xFEF5").is_err());
         assert_eq!(validate_ble_service(VENDOR), Ok(()));
         assert_eq!(validate_ble_service("fff0"), Ok(()));
         assert!(validate_ble_service("ftms").unwrap_err().contains("invalid Bluetooth service"));
