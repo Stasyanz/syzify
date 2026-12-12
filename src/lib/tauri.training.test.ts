@@ -77,4 +77,15 @@ describe("training api wrappers (#273)", () => {
     await api.trainingShift(-1);
     expect(mocked).toHaveBeenLastCalledWith("training_shift", { by: -1 });
   });
+
+  it("finds, adds and forgets a device plugin's device (#385)", async () => {
+    await api.trainingScanPluginDevices();
+    expect(mocked).toHaveBeenLastCalledWith("training_scan_plugin_devices", { seconds: undefined });
+    await api.trainingScanPluginDevices(8);
+    expect(mocked).toHaveBeenLastCalledWith("training_scan_plugin_devices", { seconds: 8 });
+    await api.trainingAddPluginDevice("com.remote", "AA-BB");
+    expect(mocked).toHaveBeenLastCalledWith("training_add_plugin_device", { pluginId: "com.remote", address: "AA-BB" });
+    await api.trainingForgetPluginDevice("com.remote");
+    expect(mocked).toHaveBeenLastCalledWith("training_forget_plugin_device", { pluginId: "com.remote" });
+  });
 });
