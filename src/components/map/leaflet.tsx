@@ -106,8 +106,11 @@ export function MapContainer({
     };
   }, []);
 
+  // Leaflet's panes and controls carry z-indexes of 400–1000. In a stacking
+  // context of the map's own they stay inside it, under a page's sticky
+  // header (z-10) instead of over it, whatever the map's caller passes.
   return (
-    <div ref={divRef} className={className} style={style}>
+    <div ref={divRef} className={className} style={{ ...style, isolation: "isolate" }}>
       {map && <MapCtx.Provider value={map}>{children}</MapCtx.Provider>}
     </div>
   );

@@ -63,6 +63,21 @@ describe("map/leaflet wrapper", () => {
     expect(container.querySelector(".leaflet-tooltip")?.textContent).toBe("tip-content");
   });
 
+  it("keeps Leaflet's layers inside the map, under a sticky header, whatever style it is given", () => {
+    const { container } = render(
+      <>
+        <MapContainer center={[55.75, 37.62]} zoom={13} />
+        <MapContainer center={[55.75, 37.62]} zoom={13} style={{ height: 300, isolation: "auto" }} />
+      </>,
+    );
+    const maps = container.querySelectorAll<HTMLElement>(".leaflet-container");
+    expect(maps).toHaveLength(2);
+    expect(maps[0].style.isolation).toBe("isolate");
+    // The caller's style is kept, but it cannot let the layers out.
+    expect(maps[1].style.height).toBe("300px");
+    expect(maps[1].style.isolation).toBe("isolate");
+  });
+
   it("credits by default and caps nothing; a blank canvas drops the credit and caps the zoom", () => {
     let map!: L.Map;
     const { container } = render(
