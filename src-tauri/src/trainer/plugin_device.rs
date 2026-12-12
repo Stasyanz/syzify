@@ -11,7 +11,6 @@
 //!   trap, malformed answers) lets go of the device at once: the radio is
 //!   dropped, and the card says why.
 
-use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use super::ble::device_machine::Status;
@@ -35,6 +34,9 @@ pub struct PluginDevice {
     pub plugin_id: String,
     plugin_name: String,
     pub address: String,
+    /// The plugin's manifest when the device joined: a plugin no longer
+    /// allowed with it (off, updated, uninstalled) has its device let go.
+    pub manifest: String,
     radio: Option<Box<dyn DeviceRadio>>,
     run: Option<DeviceRun>,
     outputs: Receiver<DeviceOutput>,
@@ -57,18 +59,19 @@ impl PluginDevice {
     /// permissions; `can_input` is whether it holds `ride:input`; and it is
     /// removed from the ride (`Order::RemoveDevices`) when it is turned off,
     /// updated or uninstalled.
-    pub fn start(plugin_id: &str, plugin_name: &str, address: &str, wasm: &Path, radio: Box<dyn DeviceRadio>, can_input: bool) -> PluginDevice {
+    pub fn start(plugin: &crate::plugins::devices::DevicePlugin, address: &str, radio: Box<dyn DeviceRadio>) -> PluginDevice {
         let (tx, outputs) = channel();
         PluginDevice {
-            plugin_id: plugin_id.to_string(),
-            plugin_name: plugin_name.to_string(),
+            plugin_id: plugin.id.clone(),
+            plugin_name: plugin.name.clone(),
             address: address.to_string(),
+            manifest: plugin.manifest.clone(),
             radio: Some(radio),
-            run: Some(DeviceRun::start(wasm, tx)),
+            run: Some(DeviceRun::start(&plugin.wasm, tx)),
             outputs,
             state: None,
             stopped: None,
-            can_input,
+            can_input: plugin.can_input,
             not_shifting: false,
         }
     }
@@ -144,6 +147,7 @@ impl PluginDevice {
 pub(crate) mod tests {
     use super::*;
     use crate::plugins::device::Characteristic;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -194,6 +198,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// The probe as a device plugin.
+    pub fn plugin(id: &str, wasm: &Path, can_input: bool) -> crate::plugins::devices::DevicePlugin {
+        crate::plugins::devices::DevicePlugin {
+            id: id.into(),
+            name: "Probe".into(),
+            services: vec![],
+            can_input,
+            wasm: wasm.to_path_buf(),
+            manifest: format!("{id} manifest"),
+        }
+    }
+
     pub fn probe() -> &'static Path {
         let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/plugins/device-probe/plugin.wasm");
         assert!(Path::new(wasm).exists(), "missing {wasm}; build examples/plugins/device-probe");
@@ -223,7 +239,7 @@ pub(crate) mod tests {
     fn device(can_input: bool) -> (PluginDevice, Arc<Mutex<Air>>) {
         let (radio, air) = FakeRadio::new();
         air.lock().unwrap().events.push(connected());
-        let mut d = PluginDevice::start("com.p", "Probe", "AA", probe(), Box::new(radio), can_input);
+        let mut d = PluginDevice::start(&plugin("com.p", probe(), can_input), "AA", Box::new(radio));
         poll_until(&mut d, |d, _| d.live().label.is_some());
         assert_eq!(d.live().label.as_deref(), Some("1 characteristics"));
         (d, air)
@@ -232,7 +248,7 @@ pub(crate) mod tests {
     #[test]
     fn the_radio_s_events_reach_the_plugin_and_its_answers_are_carried_out() {
         let (mut d, air) = device(true);
-        assert_eq!((d.plugin_id.as_str(), d.address.as_str()), ("com.p", "AA"));
+        assert_eq!((d.plugin_id.as_str(), d.address.as_str(), d.manifest.as_str()), ("com.p", "AA", "com.p manifest"));
         // Its write goes to the radio.
         air.lock().unwrap().events.push(press(&[1, 7]));
         poll_until(&mut d, |_, _| !air.lock().unwrap().writes.is_empty());
@@ -283,7 +299,7 @@ pub(crate) mod tests {
         assert!(d.poll().is_empty(), "nothing more");
         // One whose module does not load stops at once, said so.
         let (radio, air) = FakeRadio::new();
-        let mut gone = PluginDevice::start("com.q", "Q", "BB", Path::new("/nonexistent.wasm"), Box::new(radio), true);
+        let mut gone = PluginDevice::start(&plugin("com.q", Path::new("/nonexistent.wasm"), true), "BB", Box::new(radio));
         poll_until(&mut gone, |d, _| d.live().status == PluginDeviceStatus::Stopped);
         assert_eq!(gone.live().problem.as_deref(), Some("the plugin could not be loaded"));
         assert!(air.lock().unwrap().dropped);
@@ -316,6 +332,7 @@ pub(crate) mod tests {
             plugin_id: "com.r".into(),
             plugin_name: "R".into(),
             address: "CC".into(),
+            manifest: String::new(),
             radio: Some(Box::new(radio)),
             run: Some(DeviceRun::start(probe(), channel().0)),
             outputs,

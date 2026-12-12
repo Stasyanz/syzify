@@ -1319,6 +1319,8 @@ export const en = {
   // {pct} is a percentage.
   "error.training.badDifficulty": "A difficulty of {pct} % is out of range",
   "error.training.badShift": "A shift of {by} gears is out of range",
+  "error.training.noDevicePlugin": "{id} is not a device plugin the ride can use: turn it on, or check its permissions",
+  "error.training.badDevice": "That is not a device address",
   "error.course.jumps": "This ride jumps along its track, so it cannot be a course",
   "error.course.window": "The finish must be at least {min} m after the start, both on the course",
   "error.gear.purchaseDate": "Purchase date must be YYYY-MM-DD",

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::erg::{Erg, ErgHandle, Workout};
 use super::plugin_device::PluginDevice;
+use crate::plugins::devices::Allowed;
 use crate::plugins::device::Input;
 use super::sim::{Sim, SimHandle, SimPlan, SimShaper};
 use super::fit::{Ride, SubSport};
@@ -121,7 +122,16 @@ pub trait Host {
     /// The session is over, however it ended: let go of the vault and the
     /// Mac.
     fn done(&mut self);
+    /// Whether the device plugin `plugin_id` may still run a device, with
+    /// the manifest it joined with (it was not turned off, updated nor
+    /// uninstalled, and its consent holds). Never waits on the vault: busy,
+    /// it answers Unknown. Asked every 2 s, so a plugin turned off or updated
+    /// may run its device that long more.
+    fn plugin_still_allowed(&mut self, plugin_id: &str, manifest: &str) -> Allowed;
 }
+
+/// How often the devices' plugins are checked, in ticks (2 s).
+const DEVICE_CHECK_TICKS: u32 = 8;
 
 /// The refusal to leave a ride that runs.
 pub fn riding() -> CommandError {
@@ -395,6 +405,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
     let mut view = View::new(&session.roles(), erg.clone(), sim.clone());
     // Device plugins' devices: dropped with the session, which lets them go.
     let mut devices: Vec<PluginDevice> = Vec::new();
+    let mut ticks_to_check = DEVICE_CHECK_TICKS;
     // The course's end pauses the ride once; resuming after it rides on free.
     let mut paused_at_finish = false;
     loop {
@@ -505,6 +516,14 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
             paused_at_finish = true;
             view.warn(session.pause(clock.now()));
         }
+        // A device whose plugin may no longer run (turned off, updated,
+        // uninstalled, its consent gone) is let go.
+        ticks_to_check -= 1;
+        if ticks_to_check == 0 {
+            ticks_to_check = DEVICE_CHECK_TICKS;
+            let gone: Vec<PluginDevice> = devices.extract_if(.., |d| host.plugin_still_allowed(&d.plugin_id, &d.manifest) == Allowed::No).collect();
+            let_go_off_the_loop(gone);
+        }
         // Device inputs shift the virtual gears, while a SIM ride has them.
         let gears = sim.view().is_some_and(|v| v.gears.is_some());
         for device in devices.iter_mut() {
@@ -605,6 +624,10 @@ mod tests {
         phases: Vec<TrainingPhase>,
         finished: Vec<Ride>,
         calls: Vec<&'static str>,
+        /// Device plugins no longer allowed, and ones the vault cannot tell
+        /// about.
+        disallowed: Vec<String>,
+        unknown: Vec<String>,
     }
 
     /// A host that writes the journal into a scratch vault and records
@@ -649,6 +672,17 @@ mod tests {
         }
         fn done(&mut self) {
             self.seen.lock().unwrap().calls.push("done");
+        }
+        /// As the vault would: the probe plugins' manifest is "<id> manifest".
+        fn plugin_still_allowed(&mut self, plugin_id: &str, manifest: &str) -> Allowed {
+            let seen = self.seen.lock().unwrap();
+            if seen.unknown.iter().any(|d| d == plugin_id) {
+                Allowed::Unknown
+            } else if seen.disallowed.iter().any(|d| d == plugin_id) || manifest != format!("{plugin_id} manifest") {
+                Allowed::No
+            } else {
+                Allowed::Yes
+            }
         }
     }
 
@@ -944,13 +978,13 @@ mod tests {
     fn a_device_plugin_s_presses_shift_the_virtual_gears() {
         use crate::trainer::course::{Course, Fix};
         use crate::trainer::physics::Body;
-        use crate::trainer::plugin_device::tests::{connected, press, probe, FakeRadio};
+        use crate::trainer::plugin_device::tests::{connected, plugin, press, probe, FakeRadio};
         use crate::trainer::plugin_device::PluginDevice;
         let vault = ScratchDir::new("runner_device");
         let r = Running::start(Session::pairing(Box::new(FakeTrainer::new(FakeConfig::elite_avanti(80))), None, None), &vault, false);
         let (radio, air) = FakeRadio::new();
         air.lock().unwrap().events.push(connected());
-        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "AA", probe(), Box::new(radio), true))));
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "AA", Box::new(radio)))));
         // Time runs on in steps while the plugin answers on its own thread.
         let mut t = 0u64;
         let mut until = |what: &dyn Fn(&TrainingLive) -> bool| {
@@ -989,10 +1023,10 @@ mod tests {
         // The same plugin and address again: replaced, one card; another
         // address of it stays; removed: both let go.
         let (again, air_again) = FakeRadio::new();
-        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "AA", probe(), Box::new(again), true))));
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "AA", Box::new(again)))));
         until(&|l| l.devices.len() == 1 && l.devices[0].label.is_none());
         let (other, air_other) = FakeRadio::new();
-        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "BB", probe(), Box::new(other), true))));
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "BB", Box::new(other)))));
         until(&|l| l.devices.len() == 2);
         // Let go off the loop: waited for, up to 5 s.
         let let_go = |air: &std::sync::Arc<std::sync::Mutex<crate::trainer::plugin_device::tests::Air>>| {
@@ -1003,9 +1037,39 @@ mod tests {
         until(&|l| l.devices.is_empty());
         assert!(let_go(&air_again) && let_go(&air_other));
         // One added to the end of the ride is let go before the answer.
+        // The vault unable to tell: the device stays over a few checks.
+        let (busy, air_busy) = FakeRadio::new();
+        r.seen.lock().unwrap().unknown.push("com.busy".into());
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.busy", probe(), true), "EE", Box::new(busy)))));
+        until(&|l| l.devices.len() == 1);
+        // Three checks' worth of ticks.
+        let ticks = std::cell::Cell::new(0);
+        until(&|_| {
+            ticks.set(ticks.get() + 1);
+            ticks.get() > 3 * DEVICE_CHECK_TICKS
+        });
+        assert_eq!(r.last().devices.len(), 1, "unknown is not no");
+        r.tell(Order::RemoveDevices("com.busy".into()));
+        until(&|l| l.devices.is_empty());
+        assert!(let_go(&air_busy));
+        // Updated: the same plugin with another manifest is let go.
+        let (updated, air_updated) = FakeRadio::new();
+        let mut newer = plugin("com.up", probe(), true);
+        newer.manifest = "com.up manifest, an older one".into();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&newer, "FF", Box::new(updated)))));
+        until(&|l| l.devices.is_empty());
+        assert!(let_go(&air_updated));
+        // A plugin no longer allowed (turned off, updated): its device is
+        // let go within a check.
+        let (off, air_off) = FakeRadio::new();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.off", probe(), true), "DD", Box::new(off)))));
+        until(&|l| l.devices.len() == 1);
+        r.seen.lock().unwrap().disallowed.push("com.off".into());
+        until(&|l| l.devices.is_empty());
+        assert!(let_go(&air_off));
         let (last, air_last) = FakeRadio::new();
         air_last.lock().unwrap().slow_drop = true;
-        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "CC", probe(), Box::new(last), true))));
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start(&plugin("com.p", probe(), true), "CC", Box::new(last)))));
         until(&|l| l.devices.len() == 1);
         r.free();
         r.ask(Order::Discard).unwrap();

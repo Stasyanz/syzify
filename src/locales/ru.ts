@@ -1096,6 +1096,8 @@ export const ru: Messages = {
   "error.course.tooBig": "Файл маршрута может быть не больше {mb} МБ",
   "error.training.badDifficulty": "Сложность {pct} % вне допустимого",
   "error.training.badShift": "Сдвиг на {by} вне диапазона передач",
+  "error.training.noDevicePlugin": "{id} — не плагин устройства, который может работать в заезде: включите его или проверьте его права",
+  "error.training.badDevice": "Это не адрес устройства",
   "error.course.jumps": "Трек этой поездки прыгает, поэтому она не может быть курсом",
   "error.course.window": "Финиш должен быть хотя бы в {min} м после старта, и оба — на курсе",
   "error.gear.purchaseDate": "Дата покупки должна быть в формате ГГГГ-ММ-ДД",

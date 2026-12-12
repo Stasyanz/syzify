@@ -1001,6 +1001,8 @@ export const it: Messages = {
   "error.course.tooBig": "Un file di percorso può essere al massimo di {mb} MB",
   "error.training.badDifficulty": "Una difficoltà del {pct} % è fuori intervallo",
   "error.training.badShift": "Un cambio di {by} rapporti è fuori intervallo",
+  "error.training.noDevicePlugin": "{id} non è un plugin di dispositivo utilizzabile nell'uscita: attivalo o controlla i suoi permessi",
+  "error.training.badDevice": "Questo non è l'indirizzo di un dispositivo",
   "error.course.jumps": "La traccia di questa uscita fa dei salti, quindi non può essere un percorso",
   "error.course.window": "L'arrivo deve essere almeno {min} m dopo la partenza, entrambi sul percorso",
   "error.gear.purchaseDate": "La data di acquisto deve essere nel formato AAAA-MM-GG",

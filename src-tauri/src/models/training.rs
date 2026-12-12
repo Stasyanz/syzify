@@ -53,6 +53,17 @@ pub enum Radio {
     Ant,
 }
 
+/// A device a device plugin could take, found advertising (#385).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FoundPluginDevice {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    /// The address the OS gave it, to pick it by.
+    pub address: String,
+    /// The name it advertised, if any.
+    pub name: Option<String>,
+}
+
 /// A device that advertised during a search, for the screen to offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FoundDevice {

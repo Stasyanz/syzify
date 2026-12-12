@@ -43,8 +43,9 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::device_machine::{Action, Conn, DeviceAdvert, DeviceMachine, Found, Input, RadioState, Status};
-use super::driver::{adapter, advertiser, scan_for, BOUNDED, NEXT_LINK, TICK};
+use super::device_machine::{Action, Conn, DeviceAdvert, DeviceMachine, Found, Input, PluginDevice as FoundDevice, PluginFinder, RadioState, Status};
+use super::driver::{adapter, advertiser, failure, scan_for, BOUNDED, NEXT_LINK, TICK};
+use crate::trainer::link::LinkFailure;
 use crate::plugins::device::{DeviceEvent, Write};
 use crate::trainer::plugin_device::DeviceRadio;
 
@@ -87,6 +88,27 @@ impl DeviceRadio for DeviceLink {
     fn battery(&self) -> Option<u8> {
         self.shown.lock().ok().and_then(|s| s.1)
     }
+}
+
+/// Scans for the device plugins' services for `window` and lists the
+/// devices `finder` takes (never a fitness device). Shares the scan with
+/// any running link.
+pub async fn find_plugin_devices(window: std::time::Duration, mut finder: PluginFinder) -> Result<Vec<FoundDevice>, LinkFailure> {
+    let central = adapter().await?;
+    let mut events = central.events().await.map_err(failure)?;
+    let link = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+    let services = finder.services();
+    scan_for(&central, |s| s.start(link, services)).await;
+    let deadline = tokio::time::Instant::now() + window;
+    while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
+        if let Some(id) = advertiser(&event) {
+            if let Some(ad) = advert(&central, id).await {
+                finder.saw(&ad);
+            }
+        }
+    }
+    scan_for(&central, |s| s.stop(link)).await;
+    Ok(finder.into_found(&[]))
 }
 
 fn radio_state(state: CentralState) -> RadioState {
