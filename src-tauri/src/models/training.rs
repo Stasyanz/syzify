@@ -308,6 +308,38 @@ pub struct TrainingLive {
     pub release_unconfirmed: bool,
     /// SIM, while a course is ridden (#366).
     pub sim: Option<SimLive>,
+    /// The device plugins' devices in this session (#385).
+    pub devices: Vec<PluginDeviceLive>,
+}
+
+/// A device plugin's device, as its card shows it (#385).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginDeviceLive {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub status: PluginDeviceStatus,
+    /// Why it failed or stopped, when it did.
+    pub problem: Option<String>,
+    /// The plugin's own short word on it (plain text, at most 40).
+    pub label: Option<String>,
+    /// The plugin says the device is in error (a refused handshake).
+    pub plugin_error: bool,
+    pub battery_pct: Option<u8>,
+    /// Its last input found no virtual gears to shift.
+    pub not_shifting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDeviceStatus {
+    Searching,
+    Connecting,
+    Ready,
+    /// A fitness device: never a plugin's.
+    Refused,
+    Failed,
+    /// The plugin stopped (or was turned off): the device was let go.
+    Stopped,
 }
 
 /// What a SIM ride shows (#366).

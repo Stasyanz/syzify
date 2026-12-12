@@ -1539,6 +1539,7 @@ mod tests {
             erg_unsupported: false,
             release_unconfirmed: false,
             sim: None,
+            devices: vec![],
             power_match: None,
             workout: None,
         });

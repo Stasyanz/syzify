@@ -22,3 +22,5 @@ pub mod scan;
 
 #[cfg(target_os = "macos")]
 pub mod driver;
+#[cfg(target_os = "macos")]
+pub mod device_driver;

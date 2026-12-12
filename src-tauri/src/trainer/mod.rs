@@ -22,6 +22,7 @@ pub mod journal;
 pub mod library;
 pub mod pedals;
 pub mod physics;
+pub mod plugin_device;
 pub mod link;
 pub mod power_match;
 pub mod workouts;

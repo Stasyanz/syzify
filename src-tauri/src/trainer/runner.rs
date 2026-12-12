@@ -17,6 +17,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::erg::{Erg, ErgHandle, Workout};
+use super::plugin_device::PluginDevice;
+use crate::plugins::device::Input;
 use super::sim::{Sim, SimHandle, SimPlan, SimShaper};
 use super::fit::{Ride, SubSport};
 use super::journal::{Journal, Source};
@@ -91,6 +93,12 @@ pub enum Order {
     SetGears(bool),
     /// SIM: so many gears harder (negative: easier).
     Shift(i8),
+    /// A device plugin's device joins the session (#385); one of the same
+    /// plugin and address already in it is replaced.
+    AddDevice(Box<PluginDevice>),
+    /// A plugin's devices leave the session (it was turned off, the user
+    /// unpaired it): let go at once.
+    RemoveDevices(String),
     /// End the ride, let the trainer go, import it.
     Finish(Reply<TrainingFinish>),
     /// End the ride, let the trainer go, throw it away.
@@ -301,6 +309,8 @@ impl View {
                 TrainingPhase::Finishing => None,
                 _ => self.sim.view().map(SimLive::from),
             },
+            // The runner fills them in: it holds the devices.
+            devices: Vec::new(),
             erg: match phase {
                 TrainingPhase::Pairing if session.target_power() == Some(false) => None,
                 TrainingPhase::Pairing => self.erg.ready(),
@@ -383,6 +393,8 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
     session.add_controller(Box::new(Sim::new(sim.clone())));
     session.set_shaper(Box::new(SimShaper::new(sim.clone())));
     let mut view = View::new(&session.roles(), erg.clone(), sim.clone());
+    // Device plugins' devices: dropped with the session, which lets them go.
+    let mut devices: Vec<PluginDevice> = Vec::new();
     // The course's end pauses the ride once; resuming after it rides on free.
     let mut paused_at_finish = false;
     loop {
@@ -391,6 +403,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 Ok(order) => order,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
+                    devices.clear();
                     host.done();
                     return;
                 }
@@ -434,6 +447,17 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 Order::ClearSim => sim.clear(true),
                 Order::SetGears(on) => sim.set_gears(on),
                 Order::Shift(by) => sim.shift(by),
+                // A device let go stops its plugin (up to a second): off the
+                // ride's loop.
+                Order::AddDevice(device) => {
+                    let gone: Vec<PluginDevice> = devices.extract_if(.., |d| d.plugin_id == device.plugin_id && d.address == device.address).collect();
+                    let_go_off_the_loop(gone);
+                    devices.push(*device);
+                }
+                Order::RemoveDevices(plugin_id) => {
+                    let gone: Vec<PluginDevice> = devices.extract_if(.., |d| d.plugin_id == plugin_id).collect();
+                    let_go_off_the_loop(gone);
+                }
                 Order::Pause => view.warn(session.pause(now)),
                 Order::Resume => view.warn(session.resume(now)),
                 Order::Leave(reply) => {
@@ -442,6 +466,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                         continue;
                     }
                     drop(session);
+                    devices.clear();
                     host.done();
                     let _ = reply.send(Ok(()));
                     return;
@@ -453,6 +478,9 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                     view.warn(warnings);
                     let_go(&mut session, &mut view, clock, host);
                     drop(session);
+                    // The devices are let go before the answer: whoever waits
+                    // for it finds them free too.
+                    devices.clear();
                     let result = host.finish(&ride, journal.as_deref());
                     host.done();
                     let _ = reply.send(result);
@@ -462,6 +490,7 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                     let (_, journal, _) = session.end(now);
                     let_go(&mut session, &mut view, clock, host);
                     drop(session);
+                    devices.clear();
                     let result = host.discard(journal.as_deref());
                     host.done();
                     let _ = reply.send(result);
@@ -476,9 +505,29 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
             paused_at_finish = true;
             view.warn(session.pause(clock.now()));
         }
-        let live = view.live(&session, phase_of(&session), clock);
+        // Device inputs shift the virtual gears, while a SIM ride has them.
+        let gears = sim.view().is_some_and(|v| v.gears.is_some());
+        for device in devices.iter_mut() {
+            for input in device.poll() {
+                let Input::Shift(by) = input;
+                if gears {
+                    sim.shift(by);
+                }
+                device.shifted(gears);
+            }
+        }
+        let mut live = view.live(&session, phase_of(&session), clock);
+        live.devices = devices.iter().map(PluginDevice::live).collect();
         host.show(&live);
         clock.sleep(TICK);
+    }
+}
+
+/// Devices replaced or removed mid-ride: their plugins stop (each up to a
+/// second) on a thread of their own, not the ride's.
+fn let_go_off_the_loop(gone: Vec<PluginDevice>) {
+    if !gone.is_empty() {
+        std::thread::spawn(move || drop(gone));
     }
 }
 
@@ -886,6 +935,82 @@ mod tests {
             self.sent.lock().unwrap().push((self.now, control));
             self.inner.send(control)
         }
+    }
+
+    /// A device plugin's device in the session (#385): its card is shown,
+    /// its presses shift the virtual gears while a SIM ride has them (and
+    /// say they shift nothing otherwise), and removing it lets it go.
+    #[test]
+    fn a_device_plugin_s_presses_shift_the_virtual_gears() {
+        use crate::trainer::course::{Course, Fix};
+        use crate::trainer::physics::Body;
+        use crate::trainer::plugin_device::tests::{connected, press, probe, FakeRadio};
+        use crate::trainer::plugin_device::PluginDevice;
+        let vault = ScratchDir::new("runner_device");
+        let r = Running::start(Session::pairing(Box::new(FakeTrainer::new(FakeConfig::elite_avanti(80))), None, None), &vault, false);
+        let (radio, air) = FakeRadio::new();
+        air.lock().unwrap().events.push(connected());
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "AA", probe(), Box::new(radio), true))));
+        // Time runs on in steps while the plugin answers on its own thread.
+        let mut t = 0u64;
+        let mut until = |what: &dyn Fn(&TrainingLive) -> bool| {
+            for _ in 0..400 {
+                t += 250;
+                r.run_to(t);
+                if what(&r.last()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(what(&r.last()), "never: {:?} {:?} {:?}", r.last().phase, r.last().sim, r.last().devices);
+        };
+        until(&|l| l.devices.first().is_some_and(|d| d.label.as_deref() == Some("1 characteristics")));
+        assert_eq!(r.last().devices[0].plugin_id, "com.p");
+
+        // No SIM ride with gears: a press shifts nothing, and says so.
+        air.lock().unwrap().events.push(press(&[2, 1]));
+        until(&|l| l.devices[0].not_shifting);
+
+        // A SIM ride with gears: a press is a gear harder.
+        r.ask(Order::Begin).unwrap();
+        let fixes: Vec<Fix> = (0..=400).map(|i| Fix { lat: 45.0 + f64::from(i) * 5.0 / 111_194.9, lon: 7.0, elevation_m: Some(100.0) }).collect();
+        let course = Course::from_fixes(&fixes).unwrap();
+        r.tell(Order::SetSim(Box::new(SimPlan { course, body: Body::new(Some(75.0), Some(9.0), Some(1.75)), weight_g: None })));
+        r.tell(Order::SetGears(true));
+        r.tell(Order::Shift(-1));
+        until(&|l| l.sim.and_then(|s| s.gears).and_then(|g| g.gear).is_some());
+        let gear = r.last().sim.and_then(|s| s.gears).and_then(|g| g.gear).unwrap();
+        // One press, one gear: presses closer than 150 ms (real time) are one.
+        std::thread::sleep(crate::plugins::device::INPUT_GAP * 2);
+        air.lock().unwrap().events.push(press(&[2, 1]));
+        until(&|l| l.sim.and_then(|s| s.gears).and_then(|g| g.gear) == Some(gear + 1));
+        assert!(!r.last().devices[0].not_shifting);
+
+        // The same plugin and address again: replaced, one card; another
+        // address of it stays; removed: both let go.
+        let (again, air_again) = FakeRadio::new();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "AA", probe(), Box::new(again), true))));
+        until(&|l| l.devices.len() == 1 && l.devices[0].label.is_none());
+        let (other, air_other) = FakeRadio::new();
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "BB", probe(), Box::new(other), true))));
+        until(&|l| l.devices.len() == 2);
+        // Let go off the loop: waited for, up to 5 s.
+        let let_go = |air: &std::sync::Arc<std::sync::Mutex<crate::trainer::plugin_device::tests::Air>>| {
+            (0..1000).any(|_| air.lock().unwrap().dropped || { std::thread::sleep(Duration::from_millis(5)); false })
+        };
+        assert!(let_go(&air), "the first one let go");
+        r.tell(Order::RemoveDevices("com.p".into()));
+        until(&|l| l.devices.is_empty());
+        assert!(let_go(&air_again) && let_go(&air_other));
+        // One added to the end of the ride is let go before the answer.
+        let (last, air_last) = FakeRadio::new();
+        air_last.lock().unwrap().slow_drop = true;
+        r.tell(Order::AddDevice(Box::new(PluginDevice::start("com.p", "Probe", "CC", probe(), Box::new(last), true))));
+        until(&|l| l.devices.len() == 1);
+        r.free();
+        r.ask(Order::Discard).unwrap();
+        assert!(air_last.lock().unwrap().dropped, "let go before the answer");
+        r.join();
     }
 
     /// SIM through the runner (#365): the plan and the difficulty are the

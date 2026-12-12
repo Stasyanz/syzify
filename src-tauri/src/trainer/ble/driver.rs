@@ -35,10 +35,10 @@ use crate::trainer::link::{Control, ControlId, Identity, LinkEvent, LinkFailure,
 use crate::trainer::profile::TrainerProfile;
 
 /// How often the machine is told that time passed (timeouts, silence).
-const TICK: Duration = Duration::from_millis(250);
+pub(super) const TICK: Duration = Duration::from_millis(250);
 /// A subscription or a disconnect that takes longer has failed. (Never a
 /// connect: see trap 2.)
-const BOUNDED: Duration = Duration::from_secs(5);
+pub(super) const BOUNDED: Duration = Duration::from_secs(5);
 
 /// A trainer, pedals or a strap over BLE. Dropping it ends the link.
 pub struct BleLink {
@@ -108,9 +108,9 @@ static ADAPTER: OnceCell<Adapter> = OnceCell::const_new();
 static SCANS: Mutex<Scans> = Mutex::const_new(Scans::new());
 
 /// Numbers the links, for the scan coordinator.
-static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
+pub(super) static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
-async fn adapter() -> Result<Adapter, LinkFailure> {
+pub(super) async fn adapter() -> Result<Adapter, LinkFailure> {
     ADAPTER
         .get_or_try_init(|| async {
             let manager = Manager::new().await.map_err(failure)?;
@@ -121,7 +121,7 @@ async fn adapter() -> Result<Adapter, LinkFailure> {
         .cloned()
 }
 
-fn failure(e: btleplug::Error) -> LinkFailure {
+pub(super) fn failure(e: btleplug::Error) -> LinkFailure {
     match e {
         btleplug::Error::PermissionDenied => LinkFailure::PermissionDenied,
         other => LinkFailure::Other(other.to_string()),
@@ -203,7 +203,7 @@ struct Radio {
 }
 
 /// The peripheral an advertising event is about.
-fn advertiser(event: &CentralEvent) -> Option<&PeripheralId> {
+pub(super) fn advertiser(event: &CentralEvent) -> Option<&PeripheralId> {
     match event {
         CentralEvent::DeviceDiscovered(id)
         | CentralEvent::DeviceUpdated(id)
@@ -224,11 +224,11 @@ async fn advert(central: &Adapter, id: &PeripheralId) -> Option<Advert> {
 
 /// Changes what one link looks for and tells the radio, all under the
 /// coordinator's lock.
-async fn scan_for(central: &Adapter, change: impl FnOnce(&mut Scans) -> ScanOrder) {
+pub(super) async fn scan_for(central: &Adapter, change: impl FnOnce(&mut Scans) -> ScanOrder) {
     let mut scans = SCANS.lock().await;
     match change(&mut scans) {
         ScanOrder::Scan(services) => {
-            let services = services.into_iter().map(|s| Uuid::from_u128(gatt::full_uuid(s))).collect();
+            let services = services.into_iter().map(Uuid::from_u128).collect();
             if let Err(e) = central.start_scan(ScanFilter { services }).await {
                 eprintln!("[ble] scan failed: {e}");
             }
@@ -249,7 +249,7 @@ pub async fn find_devices(window: Duration) -> Result<Vec<Found>, LinkFailure> {
     // One scan coordinator entry per service: they share the union scan.
     let links: Vec<(u64, u16)> = SERVICES.iter().map(|&s| (NEXT_LINK.fetch_add(1, Ordering::Relaxed), s)).collect();
     for &(link, service) in &links {
-        scan_for(&central, |s| s.start(link, service)).await;
+        scan_for(&central, |s| s.start(link, vec![gatt::full_uuid(service)])).await;
     }
     let mut found = Discovery::default();
     let deadline = tokio::time::Instant::now() + window;
@@ -286,7 +286,7 @@ impl Radio {
             match action {
                 Action::StartScan { service } => {
                     let link = self.link;
-                    self.scan(|s| s.start(link, service)).await;
+                    self.scan(|s| s.start(link, vec![gatt::full_uuid(service)])).await;
                 }
                 Action::StopScan => {
                     let link = self.link;

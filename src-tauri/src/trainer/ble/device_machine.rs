@@ -29,7 +29,7 @@
 use std::time::Duration;
 
 use super::gatt;
-use crate::models::plugin::canonical_ble_uuid;
+use crate::models::plugin::{canonical_ble_uuid, validate_ble_service};
 use crate::plugins::device::{Characteristic, DeviceEvent, Write};
 
 /// Discovery is retried this many times on a connection before it is let go.
@@ -120,6 +120,8 @@ pub enum Input {
     Written { conn: Conn, service: u128, characteristic: u128, ok: bool },
     Read { conn: Conn, service: u128, characteristic: u128, value: Vec<u8> },
     Tick,
+    /// No adapter, or no way to hear it: the link cannot run.
+    Unavailable,
 }
 
 /// What the driver should do, in order.
@@ -176,8 +178,10 @@ pub struct DeviceMachine {
 
 impl DeviceMachine {
     /// The device at `address`, for a plugin declaring `services` (full
-    /// UUIDs; their spellings are the permission's business).
-    pub fn new(address: String, services: Vec<u128>, at: Duration) -> DeviceMachine {
+    /// UUIDs). The reserved services are checked again here, as access is
+    /// granted (ADR 0005): one is dropped, whatever let it through.
+    pub fn new(address: String, mut services: Vec<u128>, at: Duration) -> DeviceMachine {
+        services.retain(|&s| validate_ble_service(&uuid_string(s)).is_ok());
         DeviceMachine {
             address,
             services,
@@ -241,11 +245,14 @@ impl DeviceMachine {
         let ours = |conn: Conn| current == Some(conn);
         let ready = matches!(self.state, State::Ready { .. });
         match input {
-            // Switched off: lost, waiting for it to come back on.
+            // Switched off: lost, waiting for it to come back on. A connect
+            // under way, or a connection, is let go (a pending connect must
+            // not complete later on its own).
             Input::Radio(RadioState::Off) => {
+                let up = self.needs_disconnect();
                 self.lose();
                 self.state = State::Waiting;
-                Vec::new()
+                if up { vec![Action::Disconnect] } else { Vec::new() }
             }
             Input::Radio(RadioState::On) if self.state == State::Waiting => {
                 self.state = State::Scanning;
@@ -307,6 +314,10 @@ impl DeviceMachine {
             | Input::Notified { .. }
             | Input::Written { .. }
             | Input::Read { .. } => Vec::new(),
+            Input::Unavailable => {
+                self.fail("Bluetooth is unavailable");
+                Vec::new()
+            }
             Input::Tick => {
                 if ready && at.saturating_sub(self.last_tick) >= TICK_EVERY {
                     self.last_tick = at;
@@ -778,7 +789,7 @@ mod tests {
     #[test]
     fn the_radio_switched_off_and_on_finds_the_device_again() {
         let mut m = ready();
-        assert!(m.handle(s(1.0), Input::Radio(RadioState::Off)).is_empty());
+        assert_eq!(m.handle(s(1.0), Input::Radio(RadioState::Off)), [Action::Disconnect]);
         assert_eq!(m.status(), Status::Waiting);
         assert_eq!(m.take_events(), [DeviceEvent::Disconnected]);
         assert!(m.write(Write { characteristic: uuid_string(COMMAND), bytes: vec![1], with_response: true }).is_empty());
@@ -786,9 +797,37 @@ mod tests {
         reconnect(&mut m, 2);
         assert_eq!(m.status(), Status::Ready);
         let mut w = machine();
-        w.handle(s(0.0), Input::Radio(RadioState::Off));
+        assert!(w.handle(s(0.0), Input::Radio(RadioState::Off)).is_empty(), "nothing to let go");
         assert!(w.take_events().is_empty());
         assert_eq!(w.status(), Status::Waiting);
+        // Off while connecting: that connect is let go too.
+        let mut c = connecting();
+        assert_eq!(c.handle(s(1.0), Input::Radio(RadioState::Off)), [Action::Disconnect]);
+        assert!(c.take_events().is_empty(), "the plugin never heard it connected");
+    }
+
+    /// The reserved services are dropped as access is granted, whatever
+    /// let them through: never a firmware update or a device's identity.
+    #[test]
+    fn reserved_services_are_never_the_plugin_s() {
+        let dfu = gatt::full_uuid(0xfe59);
+        let dis = gatt::full_uuid(0x180a);
+        let mut m = DeviceMachine::new("A".into(), vec![SERVICE, dfu, dis], s(0.0));
+        assert_eq!(m.handle(s(0.0), Input::Radio(RadioState::On)), [scan()], "it looks for its own only");
+        m.handle(s(0.1), Input::Advertised(ad("A", &[SERVICE])));
+        m.handle(s(0.2), Input::Connected { conn: 1 });
+        let characteristics = vec![ch(SERVICE, BUTTONS, false, false, true), ch(dfu, OTHER, true, true, true), ch(dis, COMMAND, true, false, true)];
+        let actions = m.handle(s(0.3), Input::Discovered { conn: 1, services: vec![SERVICE, dfu, dis], characteristics });
+        assert_eq!(actions, [Action::Subscribe { service: SERVICE, characteristic: BUTTONS }]);
+        let DeviceEvent::Connected { characteristics } = &m.take_events()[0] else { panic!() };
+        assert_eq!(characteristics.len(), 1);
+    }
+
+    #[test]
+    fn a_radio_that_cannot_run_is_said_so() {
+        let mut m = machine();
+        assert!(m.handle(s(0.0), Input::Unavailable).is_empty());
+        assert_eq!(m.status(), Status::Failed("Bluetooth is unavailable".into()));
     }
 
     #[test]
