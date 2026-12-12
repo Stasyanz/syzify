@@ -180,11 +180,11 @@ describe("RiderProfile", () => {
   });
 
   it("says what is wrong: not a number here, out of range from the backend", async () => {
-    mocked.getRiderProfile.mockResolvedValue({ weight_kg: null, height_cm: null });
+    mocked.getRiderProfile.mockResolvedValue({ weight_kg: 70, height_cm: null });
     renderBlock();
-    await waitFor(() => expect(mocked.getRiderProfile).toHaveBeenCalled());
-    // Let the loaded profile fill the fields before typing over them.
-    await act(async () => {});
+    // Wait for the loaded profile in the field, which its effect sets: typing
+    // before that would be overwritten by a slow load in a busy run.
+    await waitFor(() => expect(field("Weight").value).toBe("70"));
     fireEvent.change(field("Weight"), { target: { value: "heavy" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("Enter a number, or leave the field empty")).toBeTruthy();
