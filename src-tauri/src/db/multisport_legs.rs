@@ -58,6 +58,20 @@ pub fn refresh_merged_leg(conn: &Connection, leg_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// After a merged leg's elevation gain changed (the #411 recount): its row in
+/// the container's breakdown, and the container's summed gain, follow — as
+/// the merge sums them. Nothing for an activity that is no merged leg.
+pub fn refresh_merged_leg_climb(conn: &Connection, leg_id: &str) -> Result<()> {
+    const LEG_ROW: &str = "UPDATE multisport_leg SET total_ascent_m = (SELECT elev_gain_m FROM activity WHERE id = ?1) \
+         WHERE source_activity_id = ?1";
+    const CONTAINER: &str = "UPDATE activity SET elev_gain_m = \
+         (SELECT SUM(l.elev_gain_m) FROM activity l WHERE l.parent_id = activity.id) \
+         WHERE id = (SELECT parent_id FROM activity WHERE id = ?1)";
+    conn.execute(LEG_ROW, params![leg_id])?;
+    conn.execute(CONTAINER, params![leg_id])?;
+    Ok(())
+}
+
 /// Whether the activity is a multisport whole: a merged container (it has
 /// adopted children) or a FIT-native one (it has leg rows). A container
 /// carries no parent_id itself, so this is how it is recognized. Its

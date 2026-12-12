@@ -36,7 +36,6 @@ pub fn parse_tcx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
     let mut _lap_count = 0;
     let mut total_distance = 0.0;
     let mut total_time = 0.0;
-    let mut total_ascent = 0.0f64;
     let mut max_speed = 0.0f64;
     let mut hr_sum = 0.0;
     let mut hr_count = 0u32;
@@ -47,7 +46,6 @@ pub fn parse_tcx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
     let mut lap_time = 0.0f64;
     let mut lap_distance = 0.0f64;
     let mut lap_calories = 0.0f64;
-    let mut prev_alt: Option<f64> = None;
 
     let mut buf = Vec::new();
 
@@ -105,16 +103,6 @@ pub fn parse_tcx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
                 let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 match name.as_str() {
                     "Trackpoint" => {
-                        // Track elevation gain
-                        if let Some(alt) = current_tp.altitude_m {
-                            if let Some(prev) = prev_alt {
-                                let diff = alt - prev;
-                                if diff > 0.5 {
-                                    total_ascent += diff;
-                                }
-                            }
-                            prev_alt = Some(alt);
-                        }
                         // Track HR stats
                         if let Some(hr) = current_tp.hr {
                             hr_sum += hr as f64;
@@ -265,7 +253,8 @@ pub fn parse_tcx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
     if total_distance > 0.0 || total_time > 0.0 {
         session_metrics.total_distance_m = Some(total_distance);
         session_metrics.total_elapsed_time_s = Some(total_time);
-        session_metrics.total_ascent_m = Some(total_ascent);
+        // No ascent here: TCX carries none, and the import counts it from the
+        // track by the one rule every source shares (#411).
         if max_speed > 0.0 {
             session_metrics.max_speed_mps = Some(max_speed);
         }

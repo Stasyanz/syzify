@@ -57,6 +57,17 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   cannot be turned on.
 
 ### Fixed
+- Elevation gain counts slow climbs again (#411). For a file without its
+  own totals (GPX, TCX, a ride on the trainer), the app counted the climb
+  from the track, and dropped every one-second step under half a metre. A
+  steady climb recorded once a second came out near zero: 7 m of a 330 m
+  ride. A climb or a descent now counts once it passes 3 m, so small noise
+  adds nothing. Rides on the trainer save their climb in the file too.
+  Activities counted the old way are counted again once, after the update:
+  GPX and TCX files and rides on the trainer always, other files only where
+  the old count stands; totals a watch wrote are left as they are. On a
+  track whose heights came from GPS alone the figure may come out lower:
+  more of its jitter is left out now.
 - The Save button of Settings → Profile looks like a button now (#379), not
   plain text next to the fields.
 - A plugin can no longer hang the app at start-up (#392). Code a plugin's

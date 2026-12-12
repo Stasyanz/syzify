@@ -3,6 +3,7 @@ pub mod crypto;
 // Public like `parser`/`crypto`: dev examples (one-off vault maintenance)
 // call the real db layer instead of duplicating its logic.
 pub mod db;
+pub mod elevation;
 pub mod error;
 mod export;
 mod geocoding;
@@ -177,6 +178,22 @@ pub(crate) fn run_startup_backfills(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("Failed to backfill effort power: {}", e))?;
         db::settings::set_setting(conn, EFFORT_POWER_FLAG, "1")
             .map_err(|e| format!("Failed to mark effort-power backfill done: {}", e))?;
+    }
+
+    // Elevation counted by the rules before #411 (a slow climb sampled every
+    // second came out near zero), counted again. Totals that came with a file
+    // are left alone. v1 was an earlier draft of this recount that ran in a
+    // development build; v2 runs the final one wherever v1 did or not (the
+    // recount is safe to run twice).
+    const ELEVATION_FLAG: &str = "elevation_recounted_v2";
+    if db::settings::get_setting(conn, ELEVATION_FLAG)
+        .map_err(|e| format!("Failed to read settings: {}", e))?
+        .is_none()
+    {
+        import::pipeline::recount_elevation(conn)
+            .map_err(|e| format!("Failed to recount elevation: {}", e))?;
+        db::settings::set_setting(conn, ELEVATION_FLAG, "1")
+            .map_err(|e| format!("Failed to mark the elevation recount done: {}", e))?;
     }
     Ok(())
 }
@@ -970,6 +987,14 @@ mod startup_backfill_tests {
             db::settings::get_setting(&conn, "virtual_runs_refiled_v1").unwrap().as_deref(),
             Some("1")
         );
+    }
+
+    /// The elevation recount (#411) runs once at startup and marks itself done.
+    #[test]
+    fn startup_recounts_elevation_once() {
+        let conn = db::test_db();
+        run_startup_backfills(&conn).unwrap();
+        assert_eq!(db::settings::get_setting(&conn, "elevation_recounted_v2").unwrap().as_deref(), Some("1"));
     }
 
     /// A vault that ran the previous backfill, holding a virtual run with a

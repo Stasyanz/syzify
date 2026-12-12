@@ -1356,34 +1356,8 @@ pub(crate) fn compute_metrics(trackpoints: &[crate::models::trackpoint::TrackPoi
         }
     }
 
-    // Elevation gain/loss with smoothing to reduce GPS noise
-    let mut elev_gain = 0.0;
-    let mut elev_loss = 0.0;
-    let alts: Vec<f64> = trackpoints.iter().filter_map(|tp| tp.altitude_m).collect();
-    if alts.len() > 2 {
-        // Simple moving average smoothing (window of 5)
-        let smoothed: Vec<f64> = if alts.len() >= 5 {
-            (0..alts.len())
-                .map(|i| {
-                    let start = i.saturating_sub(2);
-                    let end = if i + 2 < alts.len() { i + 3 } else { alts.len() };
-                    let sum: f64 = alts[start..end].iter().sum();
-                    sum / (end - start) as f64
-                })
-                .collect()
-        } else {
-            alts.clone()
-        };
-
-        for i in 1..smoothed.len() {
-            let diff = smoothed[i] - smoothed[i - 1];
-            if diff > 0.5 {
-                elev_gain += diff;
-            } else if diff < -0.5 {
-                elev_loss += diff.abs();
-            }
-        }
-    }
+    // Elevation gain/loss (#411): one rule for every source without totals.
+    let climb = crate::elevation::climb(&altitudes(trackpoints));
 
     // Speed
     let speeds: Vec<f64> = trackpoints.iter().filter_map(|tp| tp.speed_mps).collect();
@@ -1428,16 +1402,8 @@ pub(crate) fn compute_metrics(trackpoints: &[crate::models::trackpoint::TrackPoi
     ComputedMetrics {
         distance_m: Some(total_distance),
         duration_s,
-        elev_gain_m: if alts.len() > 1 {
-            Some(elev_gain)
-        } else {
-            None
-        },
-        elev_loss_m: if alts.len() > 1 {
-            Some(elev_loss)
-        } else {
-            None
-        },
+        elev_gain_m: climb.map(|c| c.0),
+        elev_loss_m: climb.map(|c| c.1),
         avg_speed_mps: avg_speed,
         max_speed_mps: if max_speed.is_finite() {
             Some(max_speed)
@@ -1450,28 +1416,163 @@ pub(crate) fn compute_metrics(trackpoints: &[crate::models::trackpoint::TrackPoi
     }
 }
 
+/// The altitudes of `points`, in track order, the points without one left out.
+fn altitudes(points: &[crate::models::trackpoint::TrackPoint]) -> Vec<f64> {
+    points.iter().filter_map(|tp| tp.altitude_m).collect()
+}
+
+/// Where a simulated course's jumps (#261) cut `points` into stretches that
+/// count alone, as on the distance axis: None for any other sport, or for a
+/// course without a jump.
+fn jump_cuts(points: &[crate::models::trackpoint::TrackPoint], sport: &str) -> Option<Vec<usize>> {
+    if !crate::models::activity::has_simulated_course(sport) {
+        return None;
+    }
+    let jumps = gps_clean::teleported_points(points);
+    if jumps.is_empty() {
+        return None;
+    }
+    Some(std::iter::once(0).chain(jumps).chain(std::iter::once(points.len())).collect())
+}
+
+/// The gain and loss of `points` by `rule`, a simulated course's stretches
+/// summed (see [`jump_cuts`]). The import counts by [`crate::elevation::climb`];
+/// the #411 backfill also counts by the old rules, to recognise what they stored.
+pub(crate) fn elevation_of_sport(
+    points: &[crate::models::trackpoint::TrackPoint],
+    sport: &str,
+    rule: fn(&[f64]) -> Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    match jump_cuts(points, sport) {
+        None => rule(&altitudes(points)),
+        Some(cuts) => cuts
+            .windows(2)
+            .filter_map(|w| rule(&altitudes(&points[w[0]..w[1]])))
+            .reduce(|a, b| (a.0 + b.0, a.1 + b.1)),
+    }
+}
+
+/// Two stored figures the same, to the precision a REAL keeps a sum.
+fn same_figure(stored: Option<f64>, counted: Option<f64>) -> bool {
+    matches!((stored, counted), (Some(a), Some(b)) if (a - b).abs() < 0.01)
+}
+
+/// A figure in whole metres: a device's total, as a FIT session carries it.
+/// The old rule's sums are fractions; a whole one is left to be a device's.
+fn whole_metres(v: Option<f64>) -> bool {
+    v.is_some_and(|x| x.fract() == 0.0)
+}
+
+/// The points the elevation recount reads: time and place (for a simulated
+/// course's jumps) and altitude, in track order — not the whole row.
+fn climb_points(conn: &rusqlite::Connection, activity_id: &str) -> Result<Vec<crate::models::trackpoint::TrackPoint>, String> {
+    let mut stmt = conn
+        .prepare_cached("SELECT t, lat, lon, altitude_m FROM trackpoint WHERE activity_id = ?1 ORDER BY id ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([activity_id], |r| {
+            Ok(crate::models::trackpoint::TrackPoint {
+                activity_id: activity_id.to_string(),
+                t: r.get(0)?,
+                lat: r.get(1)?,
+                lon: r.get(2)?,
+                altitude_m: r.get(3)?,
+                ..Default::default()
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// #411, once: elevation counted by the rule before it (each one-second step
+/// under 0.5 m dropped) is counted again by [`crate::elevation::climb`]. By
+/// where the figure came from:
+/// - a GPX or TCX file carries no totals: always counted again, 0 included;
+/// - a ride the app recorded on a trainer (its FIT carried none before #411):
+///   always counted again;
+/// - another FIT: only a figure equal to what the old rule gives for the
+///   activity's own track, and not in whole metres (a device's total is);
+/// - anything else is left.
+///
+/// A merged leg that changed carries its container along. One transaction.
+/// Returns how many activities changed.
+pub(crate) fn recount_elevation(conn: &rusqlite::Connection) -> Result<usize, String> {
+    type Row = (String, String, Option<f64>, Option<f64>, Option<String>, Option<String>);
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let rows: Vec<Row> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT a.id, a.sport_type, a.elev_gain_m, a.elev_loss_m, a.source_device,
+                        (SELECT r.format FROM raw_file r WHERE r.activity_id = a.id ORDER BY r.rowid LIMIT 1)
+                 FROM activity a
+                 WHERE a.elev_gain_m IS NOT NULL OR a.elev_loss_m IS NOT NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    let mut changed = 0;
+    for (id, sport, gain, loss, device, format) in rows {
+        let always = match format.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("gpx" | "tcx") => true,
+            Some("fit") => device.as_deref() == Some(crate::trainer::fit::PRODUCT_NAME),
+            _ => continue,
+        };
+        // A FIT whose figures are a device's whole metres has nothing to read.
+        if !always && (gain.is_none() || whole_metres(gain)) && (loss.is_none() || whole_metres(loss)) {
+            continue;
+        }
+        let points = climb_points(&tx, &id)?;
+        let Some(new) = elevation_of_sport(&points, &sport, crate::elevation::climb) else {
+            continue;
+        };
+        let (next_gain, next_loss) = if always {
+            (Some(new.0), Some(new.1))
+        } else {
+            let old = elevation_of_sport(&points, &sport, crate::elevation::legacy::import_climb);
+            let replace = |stored: Option<f64>, counted: Option<f64>, fresh: f64| {
+                if !whole_metres(stored) && same_figure(stored, counted) { Some(fresh) } else { stored }
+            };
+            (replace(gain, old.map(|o| o.0), new.0), replace(loss, old.map(|o| o.1), new.1))
+        };
+        if next_gain != gain || next_loss != loss {
+            tx.execute(
+                "UPDATE activity SET elev_gain_m = ?1, elev_loss_m = ?2 WHERE id = ?3",
+                rusqlite::params![next_gain, next_loss, id],
+            )
+            .map_err(|e| e.to_string())?;
+            changed += 1;
+        }
+    }
+    // Every merged leg's row and container follow its gain: those changed
+    // now, and any an earlier run changed without them.
+    let legs: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM activity WHERE parent_id IS NOT NULL").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    for leg in legs {
+        crate::db::multisport_legs::refresh_merged_leg_climb(&tx, &leg).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(changed)
+}
+
 /// [`compute_metrics`], with a simulated course's jumps (#261) left out of the
 /// distance and the climbing: each stretch between two jumps counts alone, as
 /// on the distance axis.
 fn metrics_of_sport(points: &[crate::models::trackpoint::TrackPoint], sport: &str) -> ComputedMetrics {
     let mut metrics = compute_metrics(points);
-    if !crate::models::activity::has_simulated_course(sport) {
+    let Some(cuts) = jump_cuts(points, sport) else {
         return metrics;
-    }
-    let jumps = gps_clean::teleported_points(points);
-    if jumps.is_empty() {
-        return metrics;
-    }
-    let cuts: Vec<usize> =
-        std::iter::once(0).chain(jumps).chain(std::iter::once(points.len())).collect();
-    let stretches: Vec<ComputedMetrics> =
-        cuts.windows(2).map(|w| compute_metrics(&points[w[0]..w[1]])).collect();
-    let sum = |of: fn(&ComputedMetrics) -> Option<f64>| {
-        stretches.iter().filter_map(of).reduce(|a, b| a + b)
     };
-    metrics.distance_m = sum(|m| m.distance_m);
-    metrics.elev_gain_m = sum(|m| m.elev_gain_m);
-    metrics.elev_loss_m = sum(|m| m.elev_loss_m);
+    metrics.distance_m =
+        cuts.windows(2).filter_map(|w| compute_metrics(&points[w[0]..w[1]]).distance_m).reduce(|a, b| a + b);
+    let climb = elevation_of_sport(points, sport, crate::elevation::climb);
+    metrics.elev_gain_m = climb.map(|c| c.0);
+    metrics.elev_loss_m = climb.map(|c| c.1);
     metrics
 }
 
@@ -1952,6 +2053,198 @@ mod tests {
         let m = compute_metrics(&tps);
         assert!(m.elev_gain_m.unwrap() > 50.0); // should have significant gain
         assert!(m.elev_loss_m.unwrap() < 5.0);  // minimal loss
+    }
+
+    /// A slow climb sampled every second counts whole (#411): 330 m, where the
+    /// old per-step rule counted next to nothing.
+    #[test]
+    fn a_slow_climb_counts_whole() {
+        let tps: Vec<TrackPoint> = (0..1942)
+            .map(|i| make_tp("a", None, Some(36.6), Some(32.0), Some(110.0 + i as f64 * 0.17), None, None))
+            .collect();
+        let m = compute_metrics(&tps);
+        assert!((m.elev_gain_m.unwrap() - 330.0).abs() < 3.0, "{:?}", m.elev_gain_m);
+        assert_eq!(m.elev_loss_m, Some(0.0));
+    }
+
+    /// The #411 recount, by where a figure came from: GPX and TCX and the
+    /// app's own trainer rides always (0 included); another FIT only where
+    /// the old rule's figure stands, never a device's whole metres; a merged
+    /// leg carries its container along; once is enough.
+    #[test]
+    fn the_elevation_recount_goes_by_where_a_figure_came_from() {
+        use crate::elevation::{climb, legacy};
+        let conn = crate::db::test_db();
+        let climbing: Vec<f64> = (0..1942).map(|i| 110.0 + i as f64 * 0.17).collect();
+        let store = |id: &str, format: &str, device: Option<&str>, gain: Option<f64>, loss: Option<f64>, alts: &[f64]| {
+            let a = crate::models::activity::Activity {
+                id: id.to_string(),
+                start_time: "2026-12-12T10:00:00+00:00".to_string(),
+                sport_type: "ride".to_string(),
+                elev_gain_m: gain,
+                elev_loss_m: loss,
+                source_device: device.map(str::to_string),
+                ..Default::default()
+            };
+            crate::db::activities::insert_activity(&conn, &a).unwrap();
+            conn.execute(
+                "INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES (?1, ?1, 'raw/x', ?2, ?1)",
+                rusqlite::params![id, format],
+            )
+            .unwrap();
+            let tps: Vec<TrackPoint> =
+                alts.iter().map(|&alt| make_tp(id, None, Some(36.6), Some(32.0), Some(alt), None, None)).collect();
+            crate::db::trackpoints::insert_trackpoints(&conn, &tps).unwrap();
+        };
+        // Up and down, so the old rule has a fractional gain and loss to match.
+        let mut bumpy: Vec<f64> = (0..300).map(|i| 100.0 + (i as f64 / 10.0).sin() * 20.0).collect();
+        bumpy.extend(climbing.iter().copied());
+        let old = legacy::import_climb(&bumpy).unwrap();
+        let new = climb(&bumpy).unwrap();
+        assert!(old.0.fract() != 0.0 && old.1.fract() != 0.0 && (new.0 - old.0).abs() > 1.0);
+        let old_slow = legacy::import_climb(&climbing).unwrap();
+        assert_eq!(old_slow.0, 0.0, "the slow climb the old rule made 0");
+
+        // GPX: always, its old 0 included.
+        store("gpx", "gpx", None, Some(old_slow.0), Some(0.0), &climbing);
+        // TCX: always, whatever its parser stored.
+        store("tcx", "TCX", None, Some(12.5), Some(3.0), &bumpy);
+        // The app's own trainer ride: always.
+        store("sim", "fit", Some("Syzify"), Some(7.0), Some(1.0), &climbing);
+        // Another FIT with the old rule's figures: both replaced.
+        store("import", "fit", Some("Garmin Edge"), Some(old.0), Some(old.1), &bumpy);
+        // A watch's totals, whole metres: left, without reading the track.
+        store("watch", "fit", Some("Garmin FR265"), Some(345.0), Some(12.0), &bumpy);
+        // A whole-metre figure equal to the old rule's by chance: left.
+        // Three points are not averaged: steps of 3 m make the old 6 m whole.
+        let whole = vec![10.0, 13.0, 16.0];
+        let whole_old = legacy::import_climb(&whole).unwrap();
+        assert_eq!(whole_old.0.fract(), 0.0);
+        store("chance", "fit", None, Some(whole_old.0), None, &whole);
+        // A whole gain beside a fractional loss, both the old rule's: the
+        // loss is replaced, the whole gain is left (it may be a device's).
+        // Quarter metres keep the arithmetic exact: old gain 6, loss 1.25.
+        let mixed = vec![10.0, 10.25, 16.25, 15.0];
+        let mixed_old = legacy::import_climb(&mixed).unwrap();
+        let mixed_new = climb(&mixed).unwrap();
+        assert_eq!(mixed_old, (6.0, 1.25));
+        assert_eq!(mixed_new.0, 6.25, "the new rule's gain differs, so keeping it shows");
+        store("mixed", "fit", None, Some(mixed_old.0), Some(mixed_old.1), &mixed);
+        // A FIT's old 0: left (it may be a device's).
+        store("flat", "fit", None, Some(0.0), Some(0.0), &climbing);
+        // No track, or a format with nothing to recount: left.
+        store("bare", "gpx", None, Some(7.0), None, &[]);
+        store("csv", "csv", None, Some(7.5), None, &climbing);
+
+        // "mixed" is touched only in its loss, to the same 1.25: no change.
+        assert_eq!(recount_elevation(&conn).unwrap(), 4);
+        let figures = |id: &str| -> (Option<f64>, Option<f64>) {
+            conn.query_row("SELECT elev_gain_m, elev_loss_m FROM activity WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        let slow = climb(&climbing).unwrap();
+        assert_eq!(figures("gpx"), (Some(slow.0), Some(slow.1)));
+        assert!(slow.0 > 300.0);
+        assert_eq!(figures("tcx"), (Some(new.0), Some(new.1)));
+        assert_eq!(figures("sim"), (Some(slow.0), Some(slow.1)));
+        assert_eq!(figures("import"), (Some(new.0), Some(new.1)));
+        assert_eq!(figures("watch"), (Some(345.0), Some(12.0)));
+        assert_eq!(figures("chance"), (Some(whole_old.0), None));
+        assert_eq!(figures("mixed"), (Some(6.0), Some(mixed_new.1)));
+        assert_eq!(figures("flat"), (Some(0.0), Some(0.0)));
+        assert_eq!(figures("bare"), (Some(7.0), None));
+        assert_eq!(figures("csv"), (Some(7.5), None));
+        // Once is enough: nothing changes the second time.
+        assert_eq!(recount_elevation(&conn).unwrap(), 0);
+    }
+
+    /// A merged triathlon leg recounted (#411) carries its container: the
+    /// leg's row in the breakdown and the container's summed gain follow.
+    #[test]
+    fn a_recounted_leg_carries_its_container() {
+        let mut conn = crate::db::test_db();
+        let climbing: Vec<f64> = (0..1942).map(|i| 110.0 + i as f64 * 0.17).collect();
+        for (id, sport, start, alts) in [
+            ("swim", "swim", "2026-06-01T08:00:00+00:00", vec![]),
+            ("bike", "ride", "2026-06-01T08:40:00+00:00", climbing.clone()),
+            ("run", "run", "2026-06-01T10:00:00+00:00", vec![]),
+        ] {
+            let a = crate::models::activity::Activity {
+                id: id.to_string(),
+                start_time: start.to_string(),
+                sport_type: sport.to_string(),
+                distance_m: Some(1000.0),
+                duration_s: Some(1800.0),
+                elev_gain_m: Some(if id == "bike" { 0.0 } else { 5.0 }),
+                ..Default::default()
+            };
+            crate::db::activities::insert_activity(&conn, &a).unwrap();
+            conn.execute(
+                "INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES (?1, ?1, 'raw/x', 'gpx', ?1)",
+                [id],
+            )
+            .unwrap();
+            let tps: Vec<TrackPoint> =
+                alts.iter().map(|&alt| make_tp(id, None, Some(36.6), Some(32.0), Some(alt), None, None)).collect();
+            crate::db::trackpoints::insert_trackpoints(&conn, &tps).unwrap();
+        }
+        let ids = ["swim".to_string(), "bike".to_string(), "run".to_string()];
+        crate::db::multisport_legs::merge_into_triathlon(&mut conn, "tri", &ids).unwrap();
+        recount_elevation(&conn).unwrap();
+        let bike: f64 = conn.query_row("SELECT elev_gain_m FROM activity WHERE id = 'bike'", [], |r| r.get(0)).unwrap();
+        assert!(bike > 300.0);
+        let leg: f64 = conn
+            .query_row("SELECT total_ascent_m FROM multisport_leg WHERE source_activity_id = 'bike'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leg, bike);
+        let container: f64 = conn.query_row("SELECT elev_gain_m FROM activity WHERE id = 'tri'", [], |r| r.get(0)).unwrap();
+        assert!((container - (bike + 10.0)).abs() < 1e-9, "{container}");
+        // A container an earlier run left behind (its leg changed, not it) is
+        // set right too, though no leg changes now.
+        conn.execute("UPDATE activity SET elev_gain_m = 999 WHERE id = 'tri'", []).unwrap();
+        conn.execute("UPDATE multisport_leg SET total_ascent_m = 1 WHERE source_activity_id = 'bike'", []).unwrap();
+        assert_eq!(recount_elevation(&conn).unwrap(), 0);
+        let container: f64 = conn.query_row("SELECT elev_gain_m FROM activity WHERE id = 'tri'", [], |r| r.get(0)).unwrap();
+        assert!((container - (bike + 10.0)).abs() < 1e-9, "{container}");
+        let leg: f64 = conn
+            .query_row("SELECT total_ascent_m FROM multisport_leg WHERE source_activity_id = 'bike'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leg, bike);
+    }
+
+    /// A virtual ride with a jump (#261), recorded by the app: recounted
+    /// stretch by stretch, the jump's height counting for nothing.
+    #[test]
+    fn a_recount_leaves_a_jump_out() {
+        let conn = crate::db::test_db();
+        let a = crate::models::activity::Activity {
+            id: "vr".to_string(),
+            start_time: "2026-12-12T10:00:00+00:00".to_string(),
+            sport_type: "virtual_ride".to_string(),
+            elev_gain_m: Some(1.0),
+            elev_loss_m: Some(1.0),
+            source_device: Some("Syzify".to_string()),
+            ..Default::default()
+        };
+        crate::db::activities::insert_activity(&conn, &a).unwrap();
+        conn.execute(
+            "INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES ('vr', 'vr', 'raw/x', 'fit', 'vr')",
+            [],
+        )
+        .unwrap();
+        // 60 s up 30 m, then a jump 50 km away and 200 m higher, then 60 s up 30 m.
+        let tps: Vec<TrackPoint> = (0..120)
+            .map(|i| {
+                let (lat, base) = if i < 60 { (36.6, 100.0) } else { (37.05, 300.0) };
+                let t = format!("2026-12-12T10:{:02}:{:02}+00:00", i / 60, i % 60);
+                make_tp("vr", Some(&t), Some(lat), Some(32.0), Some(base + (i % 60) as f64 * 0.5), None, None)
+            })
+            .collect();
+        crate::db::trackpoints::insert_trackpoints(&conn, &tps).unwrap();
+        recount_elevation(&conn).unwrap();
+        let gain: f64 = conn.query_row("SELECT elev_gain_m FROM activity WHERE id = 'vr'", [], |r| r.get(0)).unwrap();
+        // Two climbs of ~29.5 m; with the jump it would be ~260.
+        assert!(gain > 50.0 && gain < 70.0, "{gain}");
     }
 
     #[test]

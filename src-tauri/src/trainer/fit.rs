@@ -279,10 +279,52 @@ struct Totals {
     max_power: Option<u16>,
     /// Power-weighted share of the right pedal, in %, as a device averages it.
     balance_right: Option<f64>,
+    /// Metres climbed and descended (a ride on a course, #411): by the rule the
+    /// import counts with, so the file's totals are the library's.
+    ascent: Option<u16>,
+    descent: Option<u16>,
 }
 
 fn mean<T: Copy + Into<f64>>(values: &[T]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().map(|&v| v.into()).sum::<f64>() / values.len() as f64)
+}
+
+/// A jump between two seconds farther than this, metres, is no riding: a
+/// course left for another (#411).
+const JUMP_M: f64 = 200.0;
+
+/// Whether the rider moved more than [`JUMP_M`] from `a` to `b`.
+fn jumped(a: &Sample, b: &Sample) -> bool {
+    match (a.lat, a.lon, b.lat, b.lon) {
+        (Some(lat0), Some(lon0), Some(lat1), Some(lon1)) => {
+            let kx = (lat0.to_radians()).cos() * 111_320.0;
+            ((lon1 - lon0) * kx).hypot((lat1 - lat0) * 111_320.0) > JUMP_M
+        }
+        _ => false,
+    }
+}
+
+/// What `samples` climbed and descended (#411), course by course: the
+/// altitudes are counted in runs, a run ending where the altitude stops (a
+/// stretch ridden free) or the place jumps (another course), so the gap
+/// between two courses' heights counts for nothing.
+fn climb_of(samples: &[Sample]) -> Option<(f64, f64)> {
+    let mut runs: Vec<Vec<f64>> = Vec::new();
+    let mut prev: Option<&Sample> = None;
+    for s in samples {
+        let Some(alt) = s.altitude_m else {
+            prev = None;
+            continue;
+        };
+        if prev.is_none_or(|p| jumped(p, s)) {
+            runs.push(Vec::new());
+        }
+        if let Some(run) = runs.last_mut() {
+            run.push(f64::from(alt));
+        }
+        prev = Some(s);
+    }
+    runs.iter().filter_map(|r| crate::elevation::climb(r)).reduce(|a, b| (a.0 + b.0, a.1 + b.1))
 }
 
 /// Totals of `samples`; `base` is the distance where they begin (the end of
@@ -297,6 +339,8 @@ fn totals(samples: &[Sample], base: f32) -> Totals {
     let cadence: Vec<u8> = samples.iter().filter_map(|s| s.cadence_rpm).filter(|&c| c > 0 && c != u8::MAX).collect();
     let speed: Vec<f32> = samples.iter().filter_map(|s| s.speed_mps).collect();
     let distance = samples.iter().rev().find_map(|s| s.distance_m).map(|d| (d - base).max(0.0));
+    let climb = climb_of(samples);
+    let metres = |m: f64| m.round().clamp(0.0, f64::from(u16::MAX - 1)) as u16;
     Totals {
         start: first,
         // A sample covers the second after it.
@@ -311,6 +355,8 @@ fn totals(samples: &[Sample], base: f32) -> Totals {
         avg_power: mean(&watts).map(|v| v.round() as u16),
         max_power: watts.iter().copied().max(),
         balance_right: balance(samples),
+        ascent: climb.map(|c| metres(c.0)),
+        descent: climb.map(|c| metres(c.1)),
     }
 }
 
@@ -484,6 +530,8 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
             (25, 1, ENUM),
             (39, 1, ENUM),
             (34, 2, UINT16),
+            (21, 2, UINT16),
+            (22, 2, UINT16),
         ],
     );
     let mut base = 0.0;
@@ -503,6 +551,8 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
                 V::U8(Some(SPORT_CYCLING)),
                 V::U8(Some(ride.sub_sport as u8)),
                 V::U16(balance_100(t.balance_right)),
+                V::U16(t.ascent),
+                V::U16(t.descent),
             ],
         );
     }
@@ -532,6 +582,8 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
             (25, 2, UINT16),
             (26, 2, UINT16),
             (37, 2, UINT16),
+            (22, 2, UINT16),
+            (23, 2, UINT16),
         ],
     );
     let session = totals(&ride.samples, 0.0);
@@ -548,6 +600,8 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
             V::U16(Some(0)),
             V::U16(Some(laps.len() as u16)),
             V::U16(balance_100(session.balance_right)),
+            V::U16(session.ascent),
+            V::U16(session.descent),
         ],
     );
 
@@ -641,6 +695,79 @@ mod tests {
             Value::Float32(x) => Some(*x as f64),
             _ => None,
         }
+    }
+
+    /// Altitudes without a place (no course to jump from) count as one run.
+    #[test]
+    fn a_climb_without_places_is_one_run() {
+        let mut r = ride(120);
+        for s in &mut r.samples {
+            s.altitude_m = Some(100.0 + s.t as f32 * 0.5);
+        }
+        let (gain, loss) = climb_of(&r.samples).unwrap();
+        // The averaging takes about a metre off the end.
+        assert!((gain - 59.5).abs() < 1.5, "{gain}");
+        assert_eq!(loss, 0.0);
+        assert_eq!(climb_of(&ride(10).samples), None);
+    }
+
+    /// A ride on a course carries what it climbed and descended in its laps
+    /// and session (#411), counted as the import counts; a ride without
+    /// altitudes carries none, and the import then counts nothing either.
+    #[test]
+    fn a_ride_on_a_course_carries_its_climb() {
+        // 330 m up at 0.17 m a second, then 30 m down: the slow climb the old
+        // per-step rule lost.
+        let mut r = ride(2_100);
+        for s in &mut r.samples {
+            let t = f64::from(s.t);
+            let alt = if t < 1_942.0 { 110.0 + t * 0.17 } else { 110.0 + 1_942.0 * 0.17 - (t - 1_942.0) * 0.19 };
+            s.lat = Some(45.0);
+            s.lon = Some(7.0 + t * 1e-5);
+            s.altitude_m = Some(alt as f32);
+        }
+        r.lap_starts = vec![1_000];
+        let bytes = encode(&r);
+        let records = fitparser::from_bytes(&bytes).expect("a valid FIT file");
+        let session = of(&records, MesgNum::Session);
+        let ascent = number(field(session[0], "total_ascent")).unwrap();
+        let descent = number(field(session[0], "total_descent")).unwrap();
+        assert!((ascent - 330.0).abs() <= 3.0, "{ascent}");
+        assert!((descent - 30.0).abs() <= 4.0, "{descent}");
+        let laps = of(&records, MesgNum::Lap);
+        assert_eq!(laps.len(), 2);
+        assert!(number(field(laps[0], "total_ascent")).unwrap() > 160.0);
+        assert!(number(field(laps[1], "total_descent")).unwrap() > 25.0);
+        // The import takes the file's totals.
+        let parsed = crate::parser::fit::parse_fit_bytes(&bytes, "a").unwrap();
+        let sm = parsed.session_metrics.as_ref().unwrap();
+        assert_eq!((sm.total_ascent_m, sm.total_descent_m), (Some(ascent), Some(descent)));
+
+        // Two courses, a free stretch between them, and a jump: each course
+        // counts alone, the heights between them nothing.
+        let mut two = ride(240);
+        for s in &mut two.samples {
+            let t = f64::from(s.t);
+            (s.lat, s.lon, s.altitude_m) = match s.t {
+                0..=59 => (Some(45.0), Some(7.0 + t * 1e-5), Some((100.0 + t * 0.5) as f32)),
+                60..=89 => (None, None, None),
+                90..=149 => (Some(45.0), Some(7.0 + t * 1e-5), Some((600.0 + (t - 90.0) * 0.5) as f32)),
+                _ => (Some(46.0), Some(8.0 + t * 1e-5), Some((50.0 + (t - 150.0) * 0.5) as f32)),
+            };
+        }
+        let records = fitparser::from_bytes(&encode(&two)).expect("a valid FIT file");
+        let session = of(&records, MesgNum::Session);
+        let ascent = number(field(session[0], "total_ascent")).unwrap();
+        // Three climbs of ~30, ~30 and ~45 m; no jump's 500 or 550 m.
+        assert!(ascent > 90.0 && ascent < 110.0, "{ascent}");
+        assert!(number(field(session[0], "total_descent")).unwrap() < 5.0);
+
+        // No altitude: no climb in the file.
+        let flat = encode(&ride(60));
+        let records = fitparser::from_bytes(&flat).expect("a valid FIT file");
+        let session = of(&records, MesgNum::Session);
+        assert_eq!(number(field(session[0], "total_ascent")), None);
+        assert_eq!(number(field(session[0], "total_descent")), None);
     }
 
     /// A SIM ride (#367): its places on the course and the course's
