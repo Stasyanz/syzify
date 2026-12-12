@@ -110,11 +110,11 @@ pub fn remembered(conn: &Connection, id: &str) -> Result<Option<String>, String>
 /// Remember the device the plugin `id` was given; None forgets it.
 pub fn remember(conn: &Connection, id: &str, address: Option<&str>) -> Result<(), String> {
     let key = format!("{DEVICE}{id}");
-    match address {
+    let done = match address {
         Some(a) => db::settings::set_setting(conn, &key, a),
         None => db::settings::delete_setting(conn, &key),
-    }
-    .map_err(|e| e.to_string())
+    };
+    done.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
