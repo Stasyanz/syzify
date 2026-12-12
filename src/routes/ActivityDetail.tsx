@@ -452,6 +452,7 @@ export function ActivityDetailPage() {
                 key={`${id}-${focusedLeg?.leg_number ?? "all"}`}
                 trackpoints={viewTrackpoints!}
                 sport={focusedLeg?.sport_type ?? activity.sport_type}
+                sourceDevice={activity.source_device}
                 activityId={activity.id}
                 location={
                   activity.start_lat != null && activity.start_lon != null

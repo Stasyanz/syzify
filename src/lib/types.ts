@@ -623,6 +623,19 @@ export function hasSimulatedCourse(sport: string): boolean {
   return sport === "virtual_ride" || sport === "virtual_run";
 }
 
+/** The file's creator a ride the app recorded on a trainer carries
+ * (`PRODUCT_NAME` in src-tauri/src/trainer/fit.rs). */
+export const APP_DEVICE = "Syzify";
+
+/** Whether an activity's points are on the ground, so they draw a map,
+ * name a place and take a destination point (#413). A virtual sport's are
+ * a simulator's world, except a ride the app recorded on a trainer along a
+ * real route (SIM, #341). Segments still leave such a ride out. Mirrors
+ * `on_real_ground` in src-tauri/src/models/activity.rs. */
+export function onRealGround(sport: string, sourceDevice: string | null | undefined): boolean {
+  return !hasSimulatedCourse(sport) || sourceDevice === APP_DEVICE;
+}
+
 /** Sports whose recorded "elevation gain" is instrument noise — the water
  * sports, and a trainer with no course, where a watch's barometer drifts
  * in a room all the same (#189). Mirrors `elevation_is_noise` in

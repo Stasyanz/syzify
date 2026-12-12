@@ -889,7 +889,7 @@ pub fn delete_activity(conn: &Connection, id: &str) -> Result<()> {
     tx.execute(
         &format!(
             "DELETE FROM segment WHERE source_activity_id = ?1 AND NOT {}",
-            crate::db::segments::on_real_ground("segment")
+            crate::db::segments::segment_on_real_ground("segment")
         ),
         params![id],
     )?;
@@ -1107,12 +1107,19 @@ pub fn scrub_simulated_course(
     let simulated = format!("NOT ({not_simulated}) {only_clause}");
     let params_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     let names = if clear_names {
+        // A ride the app recorded along a real route keeps its place's name
+        // (#413); its efforts go all the same.
+        let app = crate::trainer::fit::PRODUCT_NAME.to_string();
+        let mut name_params = params_refs.clone();
+        name_params.push(&app);
         conn.execute(
             &format!(
                 "UPDATE activity SET location_name = NULL
-                 WHERE {simulated} AND start_lat IS NULL AND COALESCE(location_name, '') <> ''"
+                 WHERE {simulated} AND start_lat IS NULL AND COALESCE(location_name, '') <> ''
+                 AND COALESCE(source_device, '') <> ?{}",
+                name_params.len()
             ),
-            params_refs.as_slice(),
+            name_params.as_slice(),
         )?
     } else {
         0
@@ -1283,7 +1290,10 @@ pub fn get_activity_start_locations(
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1;
     push_facet_conditions(filters, "a.", &mut conditions, &mut params, &mut idx);
-    // A simulated course has no place on the map of real ones (#190).
+    // A simulated course has no place on the map of real ones (#190). Nor
+    // does a ride the app recorded along a real route (#413), though its own
+    // map and place name are real: it was ridden indoors, and on this map it
+    // would stand on the start of the ride it was made from.
     conditions.push(not_simulated_clause("a.", &mut params, &mut idx));
     let where_sql = format!("WHERE {}", conditions.join(" AND "));
 
@@ -1342,12 +1352,12 @@ pub fn set_geocoded_name(conn: &Connection, id: &str, name: &str) -> Result<bool
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
         vec![Box::new(name.to_string()), Box::new(id.to_string())];
     let mut idx = 3;
-    let not_simulated = not_simulated_clause("", &mut params, &mut idx);
+    let on_ground = real_ground_clause("", &mut params, &mut idx);
     let params_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     let changed = conn.execute(
         &format!(
             "UPDATE activity SET location_name = ?1
-             WHERE id = ?2 AND location_name IS NULL AND {not_simulated}"
+             WHERE id = ?2 AND location_name IS NULL AND {on_ground}"
         ),
         params_refs.as_slice(),
     )?;
@@ -1387,19 +1397,33 @@ fn not_simulated_clause(
     format!("{prefix}sport_type NOT IN ({})", marks.join(", "))
 }
 
+/// `(<not simulated> OR <prefix>source_device = ?N)`: activities on the
+/// ground (#413), a ride the app recorded along a real route included. The
+/// SQL face of [`crate::models::activity::on_real_ground`].
+fn real_ground_clause(
+    prefix: &str,
+    params: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    idx: &mut usize,
+) -> String {
+    let not_simulated = not_simulated_clause(prefix, params, idx);
+    params.push(Box::new(crate::trainer::fit::PRODUCT_NAME.to_string()));
+    *idx += 1;
+    format!("({not_simulated} OR {prefix}source_device = ?{})", *idx - 1)
+}
+
 /// Activities still to be named by the background geocoder: never looked
 /// up (`location_name` NULL — "" is the cleared marker). A virtual ride is
 /// left out (#190): its start point would name an island in the Pacific.
 pub fn get_activities_without_location(conn: &Connection) -> Result<Vec<(String, f64, f64)>> {
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let mut idx = 1;
-    let not_simulated = not_simulated_clause("a.", &mut params, &mut idx);
+    let on_ground = real_ground_clause("a.", &mut params, &mut idx);
     let mut stmt = conn.prepare(&format!(
         "SELECT a.id,
                 (SELECT lat FROM trackpoint WHERE activity_id = a.id AND lat IS NOT NULL ORDER BY rowid ASC LIMIT 1),
                 (SELECT lon FROM trackpoint WHERE activity_id = a.id AND lon IS NOT NULL ORDER BY rowid ASC LIMIT 1)
          FROM activity a
-         WHERE a.location_name IS NULL AND {not_simulated}"
+         WHERE a.location_name IS NULL AND {on_ground}"
     ))?;
     let params_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     let rows = stmt.query_map(params_refs.as_slice(), |row| {
@@ -2032,8 +2056,15 @@ mod tests {
         row("cleared", "virtual_ride", Some(""), None);
         row("unnamed", "virtual_ride", None, None);
         row("road", "ride", Some("Alanya"), None);
+        // A SIM ride the app recorded (#413): its geocoded name is a real
+        // place's and stays; its efforts go, as any indoor ride's.
+        let mut sim = sample_activity("sim");
+        sim.sport_type = "virtual_ride".to_string();
+        sim.location_name = Some("Konaklı".to_string());
+        sim.source_device = Some("Syzify".to_string());
+        insert_activity(&conn, &sim).unwrap();
         conn.execute("INSERT INTO segment (id, name, sport, source_activity_id, created_at, distance_m, start_lat, start_lon, end_lat, end_lon, min_lat, max_lat, min_lon, max_lon) VALUES ('s', 'S', 'ride', 'road', '', 100, 0, 0, 0, 0, 0, 0, 0, 0)", []).unwrap();
-        for id in ["geocoded", "road"] {
+        for id in ["geocoded", "road", "sim"] {
             conn.execute(
                 "INSERT INTO segment_effort (segment_id, activity_id, start_idx, end_idx, elapsed_s, distance_m) VALUES ('s', ?1, 0, 1, 10, 100)",
                 params![id],
@@ -2042,8 +2073,8 @@ mod tests {
         }
 
         // The geocoder off: a name without coordinates is the user's, and
-        // only the efforts go.
-        assert_eq!(scrub_simulated_course(&conn, None, false).unwrap(), (0, 1));
+        // only the efforts go (the SIM ride's too).
+        assert_eq!(scrub_simulated_course(&conn, None, false).unwrap(), (0, 2));
         let name = |id: &str| -> Option<String> {
             conn.query_row("SELECT location_name FROM activity WHERE id = ?1", params![id], |r| r.get(0)).unwrap()
         };
@@ -2056,6 +2087,7 @@ mod tests {
         .unwrap();
         assert_eq!(scrub_simulated_course(&conn, None, true).unwrap(), (1, 1));
         assert_eq!(name("geocoded"), None);
+        assert_eq!(name("sim").as_deref(), Some("Konaklı"));
         assert_eq!(name("typed").as_deref(), Some("Watopia"));
         assert_eq!(name("cleared").as_deref(), Some(""));
         assert_eq!(name("road").as_deref(), Some("Alanya"));
@@ -2824,7 +2856,19 @@ mod tests {
         row("cleared", "run", Some(""));
         row("zwift", "virtual_ride", None);
         row("zrun", "virtual_run", None);
+        // A SIM ride the app recorded along a real route (#413): named.
+        let mut sim = sample_activity("sim");
+        sim.sport_type = "virtual_ride".to_string();
+        sim.source_device = Some("Syzify".to_string());
+        insert_activity(&conn, &sim).unwrap();
+        // The geocoder asks for activities with a first point.
+        for id in ["sim", "zwift"] {
+            conn.execute("INSERT INTO trackpoint (activity_id, lat, lon) VALUES (?1, 36.6, 32.0)", params![id]).unwrap();
+        }
 
+        let waiting: Vec<String> = get_activities_without_location(&conn).unwrap().into_iter().map(|w| w.0).collect();
+        assert!(waiting.contains(&"sim".to_string()) && !waiting.contains(&"zwift".to_string()), "{waiting:?}");
+        assert!(set_geocoded_name(&conn, "sim", "Konaklı").unwrap());
         assert!(set_geocoded_name(&conn, "waiting", "Alanya").unwrap());
         assert!(!set_geocoded_name(&conn, "typed", "Alanya").unwrap());
         assert!(!set_geocoded_name(&conn, "cleared", "Alanya").unwrap());

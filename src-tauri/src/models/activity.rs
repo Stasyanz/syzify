@@ -251,6 +251,17 @@ pub fn has_simulated_course(sport: &str) -> bool {
     SIMULATED_COURSE_SPORTS.contains(&sport)
 }
 
+/// Whether an activity's points are on the ground, so they draw a map, name
+/// a place and take a destination point (#413). A virtual sport's are a
+/// simulator's world, except a ride the app recorded on a trainer along a
+/// real route (SIM, #341): its file's creator is the app, and its points are
+/// the route's. Segments are another matter: they still leave such a ride
+/// out (an indoor ride's speed is computed, not ridden). Mirrors
+/// `onRealGround` in src/lib/types.ts.
+pub fn on_real_ground(sport: &str, source_device: Option<&str>) -> bool {
+    !has_simulated_course(sport) || source_device == Some(crate::trainer::fit::PRODUCT_NAME)
+}
+
 /// The sports behind [`has_simulated_course`], for SQL filters that take
 /// them as parameters — one list, so a kind added here reaches every
 /// query at once.
@@ -534,6 +545,17 @@ mod tests {
             assert!(has_simulated_course(sport), "{sport}: the SQL list and the predicate agree");
             assert_eq!(SportType::from_str(sport).as_str(), *sport, "{sport} is a known slug");
         }
+    }
+
+    #[test]
+    fn a_ride_the_app_recorded_is_on_real_ground() {
+        assert!(on_real_ground("ride", None));
+        assert!(on_real_ground("ride", Some("Garmin Edge 840")));
+        assert!(!on_real_ground("virtual_ride", None));
+        assert!(!on_real_ground("virtual_ride", Some("Zwift")));
+        assert!(!on_real_ground("virtual_run", Some("syzify")), "the creator's name, exactly");
+        assert!(on_real_ground("virtual_ride", Some("Syzify")));
+        assert!(on_real_ground("virtual_run", Some("Syzify")));
     }
 
     #[test]

@@ -519,6 +519,18 @@ describe("a simulated course (#190, #222)", () => {
     expect(map.getZoom()).toBe(18);
   });
 
+  it("a ride the app recorded along a real route is on the map, destination menu and all (#413)", () => {
+    const { map, queryByText } = mount({ sport: "virtual_ride", sourceDevice: "Syzify" });
+    expect(tileLayers(map)).toBeGreaterThan(0);
+    expect(queryByText("Simulated course — not a place on the map")).toBeNull();
+    act(() => void map.fire("contextmenu", { latlng: L.latLng(55.7011, 37.6) }));
+    expect(menuButton()).toBeDefined();
+    cleanup();
+    // Another creator's virtual ride stays a simulator's course.
+    const zwift = mount({ sport: "virtual_ride", sourceDevice: "Zwift" });
+    expect(tileLayers(zwift.map)).toBe(0);
+  });
+
   it("a virtual run gets the same canvas (#192)", () => {
     const { map, getByText } = mount({ sport: "virtual_run" });
     expect(tileLayers(map)).toBe(0);

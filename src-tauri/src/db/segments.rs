@@ -230,7 +230,7 @@ pub fn find_similar(
            AND start_lat BETWEEN ?2 AND ?3
            AND (?6 = 1 OR start_lon BETWEEN ?4 AND ?5)
            AND {}",
-        on_real_ground("s")
+        segment_on_real_ground("s")
     ))?;
     let rows = stmt.query_map(
         params![
@@ -284,7 +284,10 @@ pub fn find_similar(
 /// could even catch a real ride. Every read that lists, matches or shows
 /// segments takes this one predicate. The slugs are compile-time
 /// constants, so they go into the SQL as literals.
-pub(crate) fn on_real_ground(alias: &str) -> String {
+/// (Not [`crate::models::activity::on_real_ground`], an activity's: a ride
+/// the app recorded along a real route is on the ground for its map, #413,
+/// yet a segment saved from it is left out all the same.)
+pub(crate) fn segment_on_real_ground(alias: &str) -> String {
     let sports = crate::models::activity::SIMULATED_COURSE_SPORTS
         .iter()
         .map(|s| {
@@ -300,11 +303,11 @@ pub(crate) fn on_real_ground(alias: &str) -> String {
 }
 
 /// Every saved segment with its effort aggregates, newest first — except
-/// one drawn on a simulated course ([`on_real_ground`]). It is left out,
+/// one drawn on a simulated course ([`segment_on_real_ground`]). It is left out,
 /// not deleted: a sport changed back on its source brings it back, and
 /// deleting the source takes it along (`delete_activity`).
 pub fn list_segments(conn: &Connection) -> Result<Vec<crate::models::segment::SegmentSummaryRow>> {
-    let real = on_real_ground("s");
+    let real = segment_on_real_ground("s");
     let mut stmt = conn.prepare(&format!(
         "SELECT s.id, s.name, s.sport, s.distance_m, s.avg_grade_pct, s.elev_delta_m,
                 s.created_at,

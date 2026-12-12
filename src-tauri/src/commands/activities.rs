@@ -415,14 +415,18 @@ pub async fn set_activity_location_point<R: tauri::Runtime>(
 }
 
 /// Refuse a place for an activity whose course is simulated (#190): a point
-/// of a virtual world names no place.
+/// of a virtual world names no place. A ride the app recorded along a real
+/// route is on the ground and takes one (#413).
 /// Uncoded: the UI shows no map for a simulated course, so only a caller
 /// of the bare command meets it.
 fn refuse_simulated_course(conn: &rusqlite::Connection, id: &str) -> Result<(), CommandError> {
-    let sport = db::segments::activity_sport(conn, id)
+    use rusqlite::OptionalExtension;
+    let (sport, device): (String, Option<String>) = conn
+        .query_row("SELECT sport_type, source_device FROM activity WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "activity not found".to_string())?;
-    if crate::models::activity::has_simulated_course(&sport) {
+    if !crate::models::activity::on_real_ground(&sport, device.as_deref()) {
         return Err(format!(
             "A {}'s course is simulated — its points name no place",
             crate::models::activity::SportType::from_str(&sport).label().to_lowercase()
@@ -1411,6 +1415,16 @@ mod tests {
             )
             .unwrap();
         }
+        // A SIM ride the app recorded along a real route (#413) takes one.
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO activity (id, start_time, sport_type, source_device) VALUES ('sim', '2026-12-12T10:00:00+00:00', 'virtual_ride', 'Syzify')",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(set_activity_location_point_core(&state, "sim", 36.62, 31.98).is_ok());
         let err = match set_activity_location_point_core(&state, "zw", -11.64, 166.95) {
             Ok(_) => panic!("a virtual ride took a destination point"),
             Err(e) => e,

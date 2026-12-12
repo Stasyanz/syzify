@@ -175,7 +175,7 @@ pub fn match_activity(conn: &Connection, activity_id: &str) -> Result<usize> {
 
     let mut stmt = conn.prepare(&format!(
         "SELECT id, min_lat, max_lat, min_lon, max_lon FROM segment s WHERE sport = ?1 AND {}",
-        crate::db::segments::on_real_ground("s")
+        crate::db::segments::segment_on_real_ground("s")
     ))?;
     let segs: Vec<(String, f64, f64, f64, f64)> = stmt
         .query_map(params![sport], |r| {
@@ -272,7 +272,7 @@ pub fn backfill_all_segments(conn: &Connection) -> Result<usize> {
         // The filter only spares a pass over activities whose sport has
         // nothing but hidden segments; match_activity applies it as well.
         "SELECT DISTINCT a.id FROM activity a JOIN segment s ON s.sport = a.sport_type WHERE {}",
-        crate::db::segments::on_real_ground("s")
+        crate::db::segments::segment_on_real_ground("s")
     ))?;
     let act_ids: Vec<String> = stmt
         .query_map([], |r| r.get(0))?
@@ -351,7 +351,7 @@ pub fn efforts_for_activity(conn: &Connection, activity_id: &str) -> Result<Vec<
          JOIN segment s ON s.id = se.segment_id
          WHERE se.activity_id = ?1 AND {}
          ORDER BY se.start_idx ASC",
-        crate::db::segments::on_real_ground("s")
+        crate::db::segments::segment_on_real_ground("s")
     ))?;
     let rows = stmt.query_map(params![activity_id], |r| {
         Ok(SegmentEffortRow {

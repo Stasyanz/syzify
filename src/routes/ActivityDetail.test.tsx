@@ -21,7 +21,14 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../lib/activityInvalidation", () => ({ invalidateActivityData: vi.fn() }));
 // The page's panels each have tests of their own; here only the page's own
 // handlers matter, so the heavy children render nothing.
-vi.mock("../components/activity/RouteMap", () => ({ RouteMap: () => null }));
+// The map renders nothing but keeps what the page hands it (#413).
+const routeMap = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }));
+vi.mock("../components/activity/RouteMap", () => ({
+  RouteMap: (p: Record<string, unknown>) => {
+    routeMap.props.push(p);
+    return null;
+  },
+}));
 vi.mock("../components/activity/ChartPanel", () => ({ ChartPanel: () => null }));
 vi.mock("../components/activity/SegmentEffortsPanel", () => ({ SegmentEffortsPanel: () => null }));
 vi.mock("../components/activity/PowerCurvePanel", () => ({ PowerCurvePanel: () => null }));
@@ -111,6 +118,24 @@ beforeEach(() => {
   vi.mocked(api.getAdjacentActivities).mockResolvedValue({ prev_id: null, next_id: null });
   vi.mocked(api.listGear).mockResolvedValue([]);
   vi.mocked(api.getActivityRecordBadges).mockResolvedValue([]);
+});
+
+describe("ActivityDetailPage's map (#413)", () => {
+  it("hands the map the file's creator, so a ride the app recorded is drawn on the ground", async () => {
+    routeMap.props.length = 0;
+    const base = detail();
+    vi.mocked(api.getActivityDetail).mockResolvedValue(
+      detail({
+        is_multisport: false,
+        activity: { ...base.activity, sport_type: "virtual_ride", title: "Route", source_device: "Syzify" } as Activity,
+      }),
+    );
+    renderPage();
+    await waitFor(() => expect(routeMap.props.length).toBeGreaterThan(0));
+    const last = routeMap.props[routeMap.props.length - 1];
+    expect(last.sport).toBe("virtual_ride");
+    expect(last.sourceDevice).toBe("Syzify");
+  });
 });
 
 describe("ActivityDetailPage in the interface language (#232)", () => {

@@ -14,7 +14,7 @@ import {
 import L from "leaflet";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Map, Mountain, Bike, Satellite, Moon, Layers, Maximize, Minimize, MapPin } from "lucide-react";
-import { hasSimulatedCourse, type TrackPointColumns } from "../../lib/types";
+import { onRealGround, type TrackPointColumns } from "../../lib/types";
 import { useActivityStore } from "../../stores/activityStore";
 import { useToastStore } from "../../stores/toastStore";
 import { formatDistance, formatElevation, formatPaceOrSpeed, formatHR } from "../../lib/format";
@@ -29,6 +29,9 @@ import { useT } from "../../lib/i18n";
 interface Props {
   trackpoints: TrackPointColumns;
   sport: string;
+  /** The file's creator: a ride the app recorded on a trainer along a real
+   * route is drawn on the map though its sport is virtual (#413). */
+  sourceDevice?: string | null;
   activityId: string;
   /** The activity's location point (`start_lat`/`start_lon`), if any —
    * shown as the destination flag when it lies on the route. */
@@ -458,10 +461,11 @@ export function RouteMap(props: Props) {
     );
   }
   // A simulator's track would draw a virtual world onto a real island
-  // (#190): its shape goes on a blank canvas instead (#222). The key
-  // remounts the canvas when an edit moves the sport across that line —
+  // (#190): its shape goes on a blank canvas instead (#222). A ride the app
+  // recorded along a real route is on the ground, map and all (#413). The
+  // key remounts the canvas when an edit moves the sport across that line —
   // the Leaflet instance's options are fixed at creation.
-  const simulated = hasSimulatedCourse(props.sport);
+  const simulated = !onRealGround(props.sport, props.sourceDevice);
   return (
     <RouteMapCanvas
       key={simulated ? "course" : "map"}

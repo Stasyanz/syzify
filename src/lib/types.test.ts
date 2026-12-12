@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cadenceUnit, elevationIsNoise, hasSimulatedCourse, isCyclingSport, isPaceSport, isSportType, isTrainerRide, isWaterSport, sportLabel, SPORT_TYPES, triathlonDiscipline } from "./types";
+import { cadenceUnit, elevationIsNoise, hasSimulatedCourse, onRealGround, isCyclingSport, isPaceSport, isSportType, isTrainerRide, isWaterSport, sportLabel, SPORT_TYPES, triathlonDiscipline } from "./types";
 import { translate, useLanguageStore, type Translator } from "./i18n";
 
 describe("sportLabel (#233)", () => {
@@ -107,6 +107,19 @@ describe("hasSimulatedCourse", () => {
     expect(hasSimulatedCourse("run")).toBe(false);
     expect(hasSimulatedCourse("indoor_ride")).toBe(false);
     expect(hasSimulatedCourse("ride")).toBe(false);
+  });
+});
+
+describe("onRealGround (#413)", () => {
+  it("is any sport on the ground, and a virtual one the app recorded along a real route", () => {
+    expect(onRealGround("ride", null)).toBe(true);
+    expect(onRealGround("ride", "Garmin Edge 840")).toBe(true);
+    expect(onRealGround("virtual_ride", null)).toBe(false);
+    expect(onRealGround("virtual_ride", undefined)).toBe(false);
+    expect(onRealGround("virtual_ride", "Zwift")).toBe(false);
+    expect(onRealGround("virtual_run", "syzify")).toBe(false);
+    expect(onRealGround("virtual_ride", "Syzify")).toBe(true);
+    expect(onRealGround("virtual_run", "Syzify")).toBe(true);
   });
 });
 

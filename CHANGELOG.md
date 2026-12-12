@@ -57,6 +57,11 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   cannot be turned on.
 
 ### Fixed
+- A ride on a route (SIM) shows the map under its track again (#413). It is
+  saved as a virtual ride, and virtual rides were all taken for a game's
+  world, drawn on a blank canvas with no place. A ride the app recorded is
+  on the real route, so it now gets the map, the name of its place and a
+  destination point. Like any indoor ride, it still counts on no segment.
 - Elevation gain counts slow climbs again (#411). For a file without its
   own totals (GPX, TCX, a ride on the trainer), the app counted the climb
   from the track, and dropped every one-second step under half a metre. A
