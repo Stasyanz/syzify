@@ -420,10 +420,7 @@ pub async fn set_activity_location_point<R: tauri::Runtime>(
 /// Uncoded: the UI shows no map for a simulated course, so only a caller
 /// of the bare command meets it.
 fn refuse_simulated_course(conn: &rusqlite::Connection, id: &str) -> Result<(), CommandError> {
-    use rusqlite::OptionalExtension;
-    let (sport, device): (String, Option<String>) = conn
-        .query_row("SELECT sport_type, source_device FROM activity WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
+    let (sport, device) = crate::db::activities::sport_and_device(conn, id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "activity not found".to_string())?;
     if !crate::models::activity::on_real_ground(&sport, device.as_deref()) {

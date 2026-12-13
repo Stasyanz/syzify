@@ -31,6 +31,10 @@ const STRING: u8 = 0x07;
 
 /// The file's creator as importers show it (file_id product_name).
 pub const PRODUCT_NAME: &str = "Syzify";
+/// The creator of a SIM ride along a virtual world's course (#417): its
+/// points are no places, so it is no [`PRODUCT_NAME`], which says a virtual
+/// ride is on real ground (`models::activity::on_real_ground`).
+pub const VIRTUAL_PRODUCT_NAME: &str = "Syzify Virtual";
 const SOURCE_ANTPLUS: u8 = 1;
 const SOURCE_BLE: u8 = 3;
 
@@ -121,6 +125,17 @@ pub struct Sample {
     /// The course's elevation there, m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altitude_m: Option<f32>,
+    /// The course is a virtual world's (#417): `lat` and `lon` are no place
+    /// on the ground. In every such second, so a journal that lost some lines
+    /// still tells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
+}
+
+/// The file's creator for a ride of `samples`. One stretch in a virtual
+/// world is enough: the ride has one map or none.
+fn creator_of(samples: &[Sample]) -> &'static str {
+    if samples.iter().any(|s| s.simulated) { VIRTUAL_PRODUCT_NAME } else { PRODUCT_NAME }
 }
 
 /// A ride with a place on a course is a ride through a virtual route,
@@ -392,7 +407,7 @@ pub fn encode(ride: &Ride) -> Vec<u8> {
             V::U16(Some(MANUFACTURER_DEVELOPMENT)),
             V::U16(Some(0)),
             V::U32(Some(at(first))),
-            V::Str(Some(PRODUCT_NAME.into())),
+            V::Str(Some(creator_of(&ride.samples).into())),
         ],
     );
 
@@ -654,6 +669,7 @@ mod tests {
                 lat: None,
                 lon: None,
                 altitude_m: None,
+                simulated: false,
             })
             .collect();
         Ride {
@@ -799,6 +815,30 @@ mod tests {
         let p = &parsed.trackpoints[10];
         assert!((p.lat.unwrap() - 45.001).abs() < 1e-6 && (p.lon.unwrap() - 7.0).abs() < 1e-6);
         assert!((p.altitude_m.unwrap() - 1_010.0).abs() < 0.3);
+    }
+
+    /// A virtual world's course (#417): the file's creator says its points are
+    /// no places, one such stretch among real ones included.
+    #[test]
+    fn a_ride_through_a_virtual_world_is_not_on_real_ground() {
+        let creator = |marked: std::ops::Range<u32>| {
+            let mut r = ride(60);
+            for s in &mut r.samples {
+                (s.lat, s.lon) = (Some(-11.6), Some(166.9));
+                s.simulated = marked.contains(&s.t);
+            }
+            r.sub_sport = sub_sport_of(r.sub_sport, &r.samples);
+            let parsed = crate::parser::fit::parse_fit_bytes(&encode(&r), "a").unwrap();
+            let sub = parsed.session_metrics.as_ref().and_then(|m| m.sub_sport.clone());
+            let sport = crate::models::activity::SportType::resolve(parsed.sport_type.as_deref(), sub.as_deref());
+            let device = parsed.source_device;
+            (crate::models::activity::on_real_ground(sport.as_str(), device.as_deref()), device)
+        };
+        assert_eq!(creator(0..0), (true, Some(PRODUCT_NAME.into())));
+        assert_eq!(creator(0..60), (false, Some(VIRTUAL_PRODUCT_NAME.into())));
+        assert_eq!(creator(10..11), (false, Some(VIRTUAL_PRODUCT_NAME.into())));
+        // It fits the field, its closing NUL included.
+        assert!(VIRTUAL_PRODUCT_NAME.len() < usize::from(NAME_BYTES));
     }
 
     #[test]

@@ -1308,6 +1308,7 @@ export const ru: Messages = {
   "training.view.fullscreen": "На весь экран",
   "training.view.roadAhead": "Дорога впереди, цвет — уклон",
   "training.view.keys": "Клавиши: пробел — пауза, F — на весь экран, M — 2D или 3D, ↑ ↓ — масштаб, Z — приблизить или отдалить до предела. S — спутник, со своим ключом.",
+  "training.view.keysFlat": "Клавиши: пробел — пауза, F — на весь экран, ↑ ↓ — масштаб, Z — приблизить или отдалить до предела.",
   "training.view.failed": "3D-вид здесь не нарисовать, поэтому карта плоская. {why}",
   "training.view.map": "Карта",
   "training.view.satellite": "Спутник",

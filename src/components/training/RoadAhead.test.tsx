@@ -17,6 +17,7 @@ const track: SimTrack = {
   start_on_source_m: 0,
   total_m: 3_000,
   has_elevation: true,
+  simulated: false,
   points: [],
   profile: {
     distance_m,

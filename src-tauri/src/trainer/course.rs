@@ -14,11 +14,15 @@
 //!   and the noise stays as low. The elevation shown is averaged over
 //!   [`SMOOTH_M`].
 //! - A route without elevation is a flat course.
+//! - A ride through a virtual world (Watopia) is a course like any other, but
+//!   its points are no places: [`Course::simulated`] says so to the screen
+//!   and to the ride saved along it (#417).
 //! - [`Course::window`] moves the start and the finish for one ride; the
 //!   window is cut from the prepared course, so a climb reads the same
 //!   whichever side of it the rider starts. The source is never changed.
 
 use crate::error::CommandError;
+use crate::models::activity::{on_real_ground, SportType};
 use crate::models::trackpoint::TrackGeometry;
 
 /// The distance between two points of a prepared course, in metres.
@@ -68,6 +72,8 @@ pub struct Course {
     has_elevation: bool,
     /// Where this course starts on the one it was cut from (0 for a whole one).
     start_on_source_m: f64,
+    /// Its points are a virtual world's, not places on the ground.
+    simulated: bool,
 }
 
 impl Course {
@@ -134,13 +140,24 @@ impl Course {
 
         let grade_pct = if has_elevation { grades(&distance_m, &elevation_m) } else { vec![0.0; distance_m.len()] };
         let elevation_m = smoothed(&distance_m, &elevation_m, SMOOTH_M / 2.0);
-        Ok(Course { distance_m, lat, lon, elevation_m, grade_pct, has_elevation, start_on_source_m: 0.0 })
+        Ok(Course { distance_m, lat, lon, elevation_m, grade_pct, has_elevation, start_on_source_m: 0.0, simulated: false })
     }
 
-    /// The course along an activity's track. A simulated course that jumps
+    /// This course with its points on the ground or not.
+    fn on_ground(self, on_ground: bool) -> Course {
+        Course { simulated: !on_ground, ..self }
+    }
+
+    /// Whether its points are a virtual world's: no map under them.
+    pub fn simulated(&self) -> bool {
+        self.simulated
+    }
+
+    /// The course along an activity's track, `device` being what recorded it:
+    /// with the sport it tells a virtual world from the ground. A simulated course that jumps
     /// (a route starting over, #261) is refused: riding across the jump
     /// would be a cliff.
-    pub fn from_activity(sport: &str, geo: &TrackGeometry) -> Result<Course, CommandError> {
+    pub fn from_activity(sport: &str, device: Option<&str>, geo: &TrackGeometry) -> Result<Course, CommandError> {
         if crate::models::activity::has_simulated_course(sport)
             && !crate::import::gps_clean::teleported_fixes(&geo.t, &geo.lat, &geo.lon).is_empty()
         {
@@ -152,11 +169,12 @@ impl Course {
                 _ => None,
             })
             .collect();
-        Course::from_fixes(&fixes)
+        Ok(Course::from_fixes(&fixes)?.on_ground(on_real_ground(sport, device)))
     }
 
     /// The course along a GPX file's tracks or, when it has none, its routes
-    /// (a planned route is often a `<rte>`).
+    /// (a planned route is often a `<rte>`). A ride exported from a virtual
+    /// world is told by its type, as the import tells it.
     pub fn from_gpx(bytes: &[u8]) -> Result<Course, CommandError> {
         let raw = std::str::from_utf8(bytes).map_err(|e| format!("GPX is not valid UTF-8: {e}"))?;
         let cleaned = crate::parser::gpx::strip_track_level_time(raw);
@@ -167,7 +185,8 @@ impl Course {
         if fixes.is_empty() {
             fixes = gpx.routes.iter().flat_map(|r| &r.points).map(fix).collect();
         }
-        Course::from_fixes(&fixes)
+        let sport = crate::parser::gpx::sport_of(&gpx).map_or("", |s| SportType::from_str(&s).as_str());
+        Ok(Course::from_fixes(&fixes)?.on_ground(on_real_ground(sport, gpx.creator.as_deref())))
     }
 
     /// This course from `start_m` to `finish_m`, as a course of its own that
@@ -191,6 +210,7 @@ impl Course {
             grade_pct: Vec::new(),
             has_elevation: self.has_elevation,
             start_on_source_m: self.start_on_source_m + start_m,
+            simulated: self.simulated,
         };
         let mut push = |course: &Course, d: f64| {
             let (i, k) = course.locate(d);
@@ -640,6 +660,7 @@ mod tests {
             grade_pct: vec![0.0, 5.0, 9.0],
             has_elevation: true,
             start_on_source_m: 0.0,
+            simulated: false,
         };
         let end = flat.at(100.0, 0.0);
         assert_eq!((end.grade_pct, end.elevation_m, end.lat), (5.0, 5.0, 45.001));
@@ -697,7 +718,7 @@ mod tests {
         geo.lon.insert(10, None);
         geo.altitude_m.insert(10, Some(999.0));
         geo.t.insert(10, Some(9.5));
-        let c = Course::from_activity("ride", &geo).unwrap();
+        let c = Course::from_activity("ride", None, &geo).unwrap();
         assert!((c.at(500.0, 0.0).grade_pct - 3.0).abs() < 0.01);
         assert_eq!(c, Course::from_fixes(&fixes).unwrap());
 
@@ -705,14 +726,43 @@ mod tests {
         let mut jumping = fixes.clone();
         jumping.extend(road(500.0, 8.0, |_| Some(0.0)));
         let geo = geometry(&jumping, |i| Some(i as f64));
-        let e = Course::from_activity("virtual_ride", &geo).unwrap_err();
+        let e = Course::from_activity("virtual_ride", None, &geo).unwrap_err();
         assert_eq!(e.code, Some("course.jumps"));
         assert_eq!(e.message, "This ride jumps along its track, so it cannot be a course");
         // On real ground the same track is for the GPS cleaning to judge.
-        assert!(Course::from_activity("ride", &geo).is_ok());
+        assert!(Course::from_activity("ride", None, &geo).is_ok());
         // An indoor ride without a track.
         let none = TrackGeometry { t: vec![Some(0.0)], lat: vec![None], lon: vec![None], altitude_m: vec![None] };
-        assert_eq!(Course::from_activity("indoor_ride", &none).unwrap_err().code, Some("course.noTrack"));
+        assert_eq!(Course::from_activity("indoor_ride", None, &none).unwrap_err().code, Some("course.noTrack"));
+    }
+
+    /// Watopia is a course to ride, and no place on the ground (#417).
+    #[test]
+    fn a_course_knows_a_virtual_world_from_the_ground() {
+        use crate::trainer::fit::{PRODUCT_NAME, VIRTUAL_PRODUCT_NAME};
+        let fixes = road(1_000.0, 8.0, |d| Some(d * 0.03));
+        let geo = geometry(&fixes, |i| Some(i as f64));
+        let simulated = |sport: &str, device: Option<&str>| {
+            let course = Course::from_activity(sport, device, &geo).unwrap();
+            assert_eq!(course.window(100.0, 900.0).unwrap().simulated(), course.simulated(), "a stretch of it as well");
+            course.simulated()
+        };
+        assert!(simulated("virtual_ride", Some("Zwift")));
+        assert!(simulated("virtual_ride", None));
+        assert!(!simulated("ride", Some("Garmin edge_830")));
+        // A ride the app recorded: along a real route, and along Watopia.
+        assert!(!simulated("virtual_ride", Some(PRODUCT_NAME)));
+        assert!(simulated("virtual_ride", Some(VIRTUAL_PRODUCT_NAME)));
+
+        let gpx = |creator: &str, about: &str| {
+            let head = format!(r#"<?xml version="1.0"?><gpx version="1.1" creator="{creator}" xmlns="http://www.topografix.com/GPX/1/1">"#);
+            let file = format!("{head}<trk>{about}<trkseg>{}</trkseg></trk></gpx>", gpx_points("trkpt", &fixes));
+            Course::from_gpx(file.as_bytes()).unwrap().simulated()
+        };
+        assert!(!gpx("planner", ""), "a planned route");
+        assert!(!gpx("StravaGPX", "<type>cycling</type>"));
+        assert!(gpx("StravaGPX", "<type>VirtualRide</type>"));
+        assert!(!gpx(PRODUCT_NAME, "<type>virtual_ride</type>"));
     }
 
     fn gpx_points(tag: &str, fixes: &[Fix]) -> String {

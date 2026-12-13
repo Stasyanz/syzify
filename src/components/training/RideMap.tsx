@@ -61,11 +61,13 @@ function useSatellite(view3d: boolean): Course3DProps["satellite"] {
  * panel and full screen alike. It draws the ride's own track once the backend
  * gave it (every bend, from 0 at the stretch's start), until then the
  * picker's sample of the whole route. Where 3D cannot be drawn, the flat map
- * stands in and says why. */
+ * stands in and says why. A virtual world's course (#417) is flat always:
+ * there is no terrain and no imagery of it. */
 export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: RiddenCourse; /** The whole screen, edge to edge. */ fill?: boolean }) {
   const t = useT();
-  const view3d = useRideViewStore((s) => s.view3d);
   const { track } = useSimTrack(sim);
+  const simulated = (track ?? course.preview).simulated;
+  const view3d = useRideViewStore((s) => s.view3d) && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
   const satellite = useSatellite(view3d && failed === null);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
@@ -94,7 +96,7 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
   }
   return (
     <div className="relative" style={{ height }}>
-      <CourseMap points={points} window={window} rider={{ lat: sim.lat, lon: sim.lon }} fill={fill} />
+      <CourseMap points={points} window={window} rider={{ lat: sim.lat, lon: sim.lon }} simulated={simulated} fill={fill} />
       {view3d && (
         <p className="absolute bottom-2 left-2 z-10 rounded bg-bg/80 px-2 py-1 text-xs" role="status">
           {t("training.view.failed", { why: failed ?? "" })}

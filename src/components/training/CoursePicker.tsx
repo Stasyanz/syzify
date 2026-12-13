@@ -163,7 +163,7 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
               {course.name}
             </p>
           )}
-          <CourseMap points={course.points} window={ends} />
+          <CourseMap points={course.points} window={ends} simulated={course.simulated} />
           <CourseProfile points={course.points} window={ends} label={t("training.course.profile")} />
           {!course.has_elevation && <p className="text-sm text-muted">{t("training.course.flat")}</p>}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

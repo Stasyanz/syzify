@@ -1211,6 +1211,7 @@ export const it: Messages = {
   "training.view.fullscreen": "Schermo intero",
   "training.view.roadAhead": "La strada davanti, colorata per pendenza",
   "training.view.keys": "Tasti: spazio pausa, F schermo intero, M 2D o 3D, ↑ ↓ zoom, Z zoom al massimo o al minimo. S satellite, con la tua chiave.",
+  "training.view.keysFlat": "Tasti: spazio pausa, F schermo intero, ↑ ↓ zoom, Z zoom al massimo o al minimo.",
   "training.view.failed": "La vista 3D non può essere disegnata qui: questa è la mappa piana. {why}",
   "training.view.map": "Mappa",
   "training.view.satellite": "Satellite",

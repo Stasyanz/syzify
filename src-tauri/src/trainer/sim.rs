@@ -562,6 +562,7 @@ impl Shaper for SimShaper {
                 let there = plan.course.at(at.distance_m, 0.0);
                 second.sample.lat = Some(there.lat);
                 second.sample.lon = Some(there.lon);
+                second.sample.simulated = plan.course.simulated();
                 second.sample.altitude_m = plan.course.has_elevation().then_some(there.elevation_m as f32);
                 second.sample.speed_mps = Some(at.speed_mps as f32);
                 self.on_course = true;
@@ -1310,6 +1311,49 @@ mod tests {
             assert!(near(back.lat, kept.lat) && near(back.lon, kept.lon), "{back:?} vs {kept:?}");
             assert_eq!(Sample { lat: None, lon: None, ..*back }, Sample { lat: None, lon: None, ..*kept });
         }
+    }
+
+    /// A ride along a virtual world's course (#417), recovered from its
+    /// journal and saved: on no real ground, so it waits for no place's name;
+    /// and ridden again, it is such a course once more.
+    #[test]
+    fn a_ride_through_a_virtual_world_is_saved_as_one() {
+        use crate::models::trackpoint::TrackGeometry;
+        use crate::trainer::journal::{fixed, Journal};
+        let saved = |sport: &str| {
+            let n = 400;
+            let along = |i: i32| f64::from(i) * 5.0 / M_PER_DEG;
+            let geo = TrackGeometry {
+                t: (0..=n).map(|i| Some(f64::from(i))).collect(),
+                lat: (0..=n).map(|i| Some(-11.64 + along(i))).collect(),
+                lon: vec![Some(166.95); n as usize + 1],
+                altitude_m: vec![Some(20.0); n as usize + 1],
+            };
+            let course = Course::from_activity(sport, Some("Zwift"), &geo).unwrap();
+            let vault = crate::test_support::ScratchDir::new("sim_virtual_world");
+            let journal = Journal::create(&vault, 1_794_420_000, SubSport::IndoorCycling, fixed(None)).unwrap();
+            let path = journal.path().to_path_buf();
+            let trainer = FakeTrainer::new(FakeConfig::steady(85));
+            let mut session = Session::new(Duration::ZERO, 1_794_420_000, SubSport::IndoorCycling, Box::new(trainer), None, None, Some(journal));
+            let sim = SimHandle::default();
+            sim.set_plan(plan(course, None));
+            session.add_controller(Box::new(Sim::new(sim.clone())));
+            session.set_shaper(Box::new(SimShaper::new(sim)));
+            for q in 1..=480 {
+                session.tick(ms(q * 250));
+            }
+            drop(session);
+            let conn = crate::db::test_db();
+            crate::trainer::ride::finish_journal(&conn, &vault, &path, None).unwrap();
+            let id: String = conn.query_row("SELECT id FROM activity", [], |r| r.get(0)).unwrap();
+            let (sport, device) = crate::db::activities::sport_and_device(&conn, &id).unwrap().unwrap();
+            assert_eq!(sport, "virtual_ride");
+            let unnamed = crate::db::activities::get_activities_without_location(&conn).unwrap().len();
+            let again = crate::db::trackpoints::get_track_geometry(&conn, &id).unwrap();
+            (unnamed, Course::from_activity(&sport, device.as_deref(), &again).unwrap().simulated())
+        };
+        assert_eq!(saved("virtual_ride"), (0, true));
+        assert_eq!(saved("ride"), (1, false), "along a real route: named, and real again");
     }
 
     /// A new course over one under way, with no second off a course between

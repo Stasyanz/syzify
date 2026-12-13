@@ -19,6 +19,9 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The ride saves as a new virtual ride (#367) along the route: its track and
   elevation, your simulated speed and distance, and your watts, cadence and
   heart rate. The ride the route came from is not changed.
+  A route through a virtual world, such as a Zwift ride, is drawn on a blank
+  canvas, not on a map of the ocean, and has no 3D view (#417). The ride saved
+  along it gets no map and no place name either.
 - See the route you ride in 3D (#408): the map draped over the real terrain,
   with the camera behind you turning as the road does. *Full screen* puts
   the map, 3D or flat, behind large numbers: grade, speed, what is left,

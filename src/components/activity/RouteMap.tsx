@@ -11,6 +11,7 @@ import {
   useMap,
   useMapEvents,
 } from "../map/leaflet";
+import { KeepCourseInView } from "../map/KeepCourseInView";
 import L from "leaflet";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Map, Mountain, Bike, Satellite, Moon, Layers, Maximize, Minimize, MapPin } from "lucide-react";
@@ -424,22 +425,6 @@ function useRoutePositions(trackpoints: TrackPointColumns) {
     const lines: L.LatLngExpression[][] = fixRuns(trackpoints);
     return { positions: lines.flat(), lines };
   }, [trackpoints]);
-}
-
-/** A blank canvas has no streets to find the way back by: the view may not
- * leave the course's surroundings, so a pan or a zoom out cannot lose it.
- * At runtime, not at creation: the course is known by then anyway. */
-function KeepCourseInView({ positions }: { positions: L.LatLngExpression[] }) {
-  const map = useMap();
-  useEffect(() => {
-    map.options.maxBoundsViscosity = 1;
-    map.setMaxBounds(L.latLngBounds(positions).pad(1));
-    // An empty box lifts the hold, should this ever unmount without its map.
-    return () => {
-      map.setMaxBounds(undefined);
-    };
-  }, [map, positions]);
-  return null;
 }
 
 /** The notice (no GPS track) or the canvas. The decision is a separate

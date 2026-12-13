@@ -367,7 +367,12 @@ mod tests {
         let Entry::Second(back) = serde_json::from_str::<Entry>(&line).unwrap() else { panic!("not a second") };
         assert_eq!(back.sample, placed);
         let plain = serde_json::to_string(&Entry::Second(Second::default())).unwrap();
-        assert!(!plain.contains("lat") && !plain.contains("altitude"));
+        assert!(!plain.contains("lat") && !plain.contains("altitude") && !plain.contains("simulated"));
+        // A virtual world's place (#417) says so, and a real one writes nothing.
+        assert!(!line.contains("simulated") && !back.sample.simulated);
+        let virtual_place = Entry::Second(Second { sample: Sample { simulated: true, ..placed }, ..Second::default() });
+        let line = serde_json::to_string(&virtual_place).unwrap();
+        assert_eq!(serde_json::from_str::<Entry>(&line).unwrap(), virtual_place);
 
         let vault = ScratchDir::new("journal_place");
         let mut j = Journal::create(&vault, START, SubSport::IndoorCycling, fixed(None)).unwrap();

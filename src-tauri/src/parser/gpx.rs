@@ -56,6 +56,14 @@ pub fn parse_gpx(path: &str, activity_id: &str) -> Result<ParsedActivity, String
     parse_gpx_bytes(raw.as_bytes(), activity_id)
 }
 
+/// GPX `<type>` if present; otherwise inferred from the track name's first
+/// word (Runkeeper names tracks "Running …"/"Cycling …" with no <type>).
+/// Callers normalize this via SportType::from_str.
+pub(crate) fn sport_of(gpx: &gpx::Gpx) -> Option<String> {
+    let track = gpx.tracks.first()?;
+    track.type_.clone().or_else(|| track.name.as_deref().and_then(|n| n.split_whitespace().next().map(str::to_string)))
+}
+
 /// Parse GPX from in-memory bytes (e.g. decompressed from a .gz import).
 pub fn parse_gpx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity, String> {
     let raw = std::str::from_utf8(bytes).map_err(|e| format!("GPX is not valid UTF-8: {}", e))?;
@@ -112,16 +120,7 @@ pub fn parse_gpx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
 
     Ok(ParsedActivity {
         start_time,
-        // GPX `<type>` if present; otherwise infer from the track name's first
-        // word (Runkeeper names tracks "Running …"/"Cycling …" with no <type>).
-        // The pipeline normalizes this via SportType::from_str.
-        sport_type: gpx_data.tracks.first().and_then(|t| {
-            t.type_.clone().or_else(|| {
-                t.name
-                    .as_deref()
-                    .and_then(|n| n.split_whitespace().next().map(str::to_string))
-            })
-        }),
+        sport_type: sport_of(&gpx_data),
         title,
         source_device: gpx_data.creator.clone(),
         trackpoints,

@@ -1250,6 +1250,7 @@ export const en = {
   "training.view.fullscreen": "Full screen",
   "training.view.roadAhead": "The road ahead, colored by grade",
   "training.view.keys": "Keys: Space pause, F full screen, M 2D or 3D, ↑ ↓ zoom, Z zoom all the way in or out. S satellite, with your own key.",
+  "training.view.keysFlat": "Keys: Space pause, F full screen, ↑ ↓ zoom, Z zoom all the way in or out.",
   "training.view.failed": "The 3D view cannot be drawn here, so this is the flat map. {why}",
   "training.view.map": "Map",
   "training.view.satellite": "Satellite",

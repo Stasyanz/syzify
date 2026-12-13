@@ -1303,6 +1303,8 @@ export interface SimTrack {
   start_on_source_m: number;
   total_m: number;
   has_elevation: boolean;
+  /** A virtual world's course (#417): its points are no places. */
+  simulated: boolean;
   points: CourseSample[];
   profile: RoadProfile;
 }
@@ -1319,6 +1321,8 @@ export interface CoursePreview {
   name: string | null;
   total_m: number;
   has_elevation: boolean;
+  /** A virtual world's course (#417): its points are no places. */
+  simulated: boolean;
   points: CourseSample[];
 }
 

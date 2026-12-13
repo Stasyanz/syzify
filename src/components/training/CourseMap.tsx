@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import L from "leaflet";
 import { CircleMarker, MapContainer, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "../map/leaflet";
+import { KeepCourseInView } from "../map/KeepCourseInView";
 import { protocolBase } from "../../lib/protocolUrl";
 import { useT } from "../../lib/i18n";
 import type { CourseSample } from "../../lib/types";
@@ -10,10 +11,15 @@ import { OSM_CREDIT } from "./mapCredits";
 /** Pixels kept free around a course fitted into the map. */
 const FIT_PADDING: [number, number] = [20, 20];
 
-/** Fits the line into the map; the zoom it fits at. */
+/** The closest zoom without tiles, which would cap it: a map still 0×0 fits
+ * to an infinite one. */
+const SIMULATED_MAX_ZOOM = 18;
+
+/** Fits the line into the map; the zoom it fits at. On a map held to its
+ * course (`KeepCourseInView`) at once: the hold would cut a move short. */
 function fit(map: L.Map, positions: [number, number][]): number {
   const bounds = L.latLngBounds(positions);
-  map.fitBounds(bounds, { padding: FIT_PADDING });
+  map.fitBounds(bounds, { padding: FIT_PADDING, animate: map.options.maxZoom == null ? undefined : false });
   return map.getBoundsZoom(bounds, false, L.point(FIT_PADDING).multiplyBy(2));
 }
 
@@ -82,16 +88,20 @@ function FollowRider({
 }
 
 /** A course on the map: all of it faint, the ride's part between `window`'s
- * start and finish in the app's color, and the rider. */
+ * start and finish in the app's color, and the rider. A virtual world's
+ * course (#417) is on a blank canvas: its points are no places. */
 export function CourseMap({
   points,
   window,
   rider,
+  simulated,
   fill = false,
 }: {
   points: CourseSample[];
   window: { start: number; finish: number };
   rider?: { lat: number; lon: number };
+  /** The course is a virtual world's. */
+  simulated: boolean;
   /** The whole screen, edge to edge; else a card on a page. */
   fill?: boolean;
 }) {
@@ -104,24 +114,34 @@ export function CourseMap({
   const fitted = useRef(0);
   if (all.length < 2) return null;
   return (
-    <div className={`overflow-hidden ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 260 }} data-testid="course-map">
+    <div className={`relative isolate overflow-hidden ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 260 }} data-testid="course-map">
       {/* On a ride the arrows and +/− shift the gears: Leaflet would keep them once the map was clicked. */}
       <MapContainer
+        // Leaflet reads the credit and the zoom's cap once, as it is made.
+        key={simulated ? "course" : "map"}
         center={all[0]}
         zoom={13}
         style={{ height: "100%", width: "100%" }}
         scrollWheelZoom={false}
         zoomControl={false}
         keyboard={rider == null}
+        attributionControl={!simulated}
+        maxZoom={simulated ? SIMULATED_MAX_ZOOM : undefined}
       >
         <ZoomControl zoomInTitle={t("common.map.zoomIn")} zoomOutTitle={t("common.map.zoomOut")} />
-        <TileLayer url={`${protocolBase("tile")}osm/{z}/{x}/{y}.png`} attribution={OSM_CREDIT} />
+        {!simulated && <TileLayer url={`${protocolBase("tile")}osm/{z}/{x}/{y}.png`} attribution={OSM_CREDIT} />}
         <Polyline positions={all} color="#9ca3af" weight={3} />
         {ride.length > 1 && <Polyline positions={ride} color="#d8521d" weight={4} />}
         {rider && <CircleMarker center={[rider.lat, rider.lon]} radius={7} color="#ffffff" weight={2} fillColor="#d8521d" fillOpacity={1} />}
         <FitTo positions={ride.length > 1 ? ride : all} fitted={fitted} />
         {rider && <FollowRider rider={rider} positions={ride.length > 1 ? ride : all} fitted={fitted} />}
+        {simulated && <KeepCourseInView positions={all} />}
       </MapContainer>
+      {simulated && (
+        <div className="absolute bottom-2 left-2 z-[1000] pointer-events-none rounded bg-card px-1.5 py-0.5 text-xs text-muted">
+          {t("activity.map.simulated")}
+        </div>
+      )}
     </div>
   );
 }

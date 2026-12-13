@@ -23,7 +23,9 @@ const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 // The map is Leaflet's (CourseMap.test): here only what it is handed.
 vi.mock("./CourseMap", () => ({
-  CourseMap: ({ window }: { window: { start: number; finish: number } }) => <div data-testid="map">{`${window.start}-${window.finish}`}</div>,
+  CourseMap: ({ window, simulated }: { window: { start: number; finish: number }; simulated: boolean }) => (
+    <div data-testid="map" data-simulated={String(simulated)}>{`${window.start}-${window.finish}`}</div>
+  ),
 }));
 
 const mocked = vi.mocked(api);
@@ -40,7 +42,7 @@ const galibier: CourseCandidate = {
 
 function preview(over: Partial<CoursePreview> = {}): CoursePreview {
   const points = Array.from({ length: 11 }, (_, i) => ({ distance_m: i * 200, lat: 45 + i * 0.002, lon: 7, elevation_m: 100 + i * 10, grade_pct: 5 }));
-  return { name: "Col du Galibier", total_m: 2_000, has_elevation: true, points, ...over };
+  return { name: "Col du Galibier", total_m: 2_000, has_elevation: true, simulated: false, points, ...over };
 }
 
 function bike(id: string, over: Partial<GearItem> = {}): GearItem {
@@ -114,6 +116,13 @@ describe("CoursePicker helpers", () => {
 });
 
 describe("CoursePicker", () => {
+  it.each([true, false])("draws a virtual world's course as one (%s, #417)", async (simulated) => {
+    mocked.trainingCourse.mockResolvedValue(preview({ simulated }));
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect((await screen.findByTestId("map")).dataset.simulated).toBe(String(simulated));
+  });
+
   it("finds a ride, draws it, moves its start and finish and rides it on the chosen bike", async () => {
     renderPicker();
     await screen.findByText("Col du Galibier");

@@ -31,7 +31,7 @@ const live = (over: Partial<TrainingLive> = {}) =>
 beforeEach(() => {
   act(() => useLanguageStore.getState().setPref("en"));
   useRideViewStore.setState({ fullscreen: true, view3d: true, refusal: null });
-  useSimCourseStore.setState({ course: { preview: { name: null, total_m: 1_000, has_elevation: true, points: [] }, start: 0, finish: 1_000 } });
+  useSimCourseStore.setState({ course: { preview: { name: null, total_m: 1_000, has_elevation: true, simulated: false, points: [] }, start: 0, finish: 1_000 } });
 });
 afterEach(() => {
   cleanup();

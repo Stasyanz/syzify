@@ -73,11 +73,13 @@ export function SimPanel({ sim }: { sim: SimLive }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [gearsOn, shiftBy]);
+  // A virtual world has no 3D view (#417).
+  const simulated = course?.preview.simulated ?? false;
   // F: full screen; M: 3D or flat (#408). A held key switches once.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const full = isLetterKey(e, "f");
-      if ((!full && !isLetterKey(e, "m")) || e.repeat || !isRideKey(e)) return;
+      if ((!full && (simulated || !isLetterKey(e, "m"))) || e.repeat || !isRideKey(e)) return;
       e.preventDefault();
       const view = useRideViewStore.getState();
       if (full) view.setFullscreen(!view.fullscreen);
@@ -85,7 +87,7 @@ export function SimPanel({ sim }: { sim: SimLive }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [simulated]);
   const setCourse = useSimCourseStore((s) => s.setCourse);
   const ended = useRef(false);
   const end = useMutation({
@@ -101,7 +103,7 @@ export function SimPanel({ sim }: { sim: SimLive }) {
   const lostCourse = course == null;
   useEffect(() => {
     if (lostCourse && track && !ended.current) {
-      setCourse({ preview: { name: null, total_m: track.total_m, has_elevation: track.has_elevation, points: track.points }, start: 0, finish: track.total_m });
+      setCourse({ preview: { name: null, total_m: track.total_m, has_elevation: track.has_elevation, simulated: track.simulated, points: track.points }, start: 0, finish: track.total_m });
     }
   }, [lostCourse, track, setCourse]);
 
@@ -130,13 +132,15 @@ export function SimPanel({ sim }: { sim: SimLive }) {
             <button type="button" className={VIEW_BUTTON} onClick={() => setFullscreen(true)}>
               {t("training.view.fullscreen")}
             </button>
-            <button type="button" className={VIEW_BUTTON} onClick={() => setView3d(!view3d)} translate="no">
-              {view3d ? "2D" : "3D"}
-            </button>
+            {!simulated && (
+              <button type="button" className={VIEW_BUTTON} onClick={() => setView3d(!view3d)} translate="no">
+                {view3d ? "2D" : "3D"}
+              </button>
+            )}
           </div>
           {/* One map at a time: full screen has its own. */}
           {!fullscreen && <RideMap sim={sim} course={course} />}
-          <span className="text-xs text-muted">{t("training.view.keys")}</span>
+          <span className="text-xs text-muted">{t(simulated ? "training.view.keysFlat" : "training.view.keys")}</span>
           <CourseProfile points={course.preview.points} window={course} at={at} label={t("training.course.profile")} />
         </>
       )}

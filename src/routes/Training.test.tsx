@@ -892,7 +892,7 @@ describe("A route (#366)", () => {
    * then the ride; a refused route starts no ride. */
   it("rides the route picked when Start is pressed", async () => {
     const points = Array.from({ length: 5 }, (_, i) => ({ distance_m: i * 500, lat: 45 + i * 0.004, lon: 7, elevation_m: 100, grade_pct: 0 }));
-    const preview = { name: "Loop", total_m: 2_000, has_elevation: true, points };
+    const preview = { name: "Loop", total_m: 2_000, has_elevation: true, simulated: false, points };
     const ride = { id: "r1", title: "Loop", start_time: "2026-07-01T08:00:00+02:00", sport_type: "ride" as const, distance_m: 2_000, elev_gain_m: 0, location_name: null };
     mocked.trainingCourseCandidates.mockResolvedValue([ride]);
     mocked.trainingCourse.mockResolvedValue(preview);

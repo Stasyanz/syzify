@@ -244,6 +244,8 @@ const RECORDING_APPS: Record<string, { label: string; form: DeviceForm }> = {
   strava: { label: "Strava", form: "generic" },
   runkeeper: { label: "Runkeeper", form: "generic" }, // i18n-ignore
   komoot: { label: "komoot", form: "generic" }, // i18n-ignore
+  // This app's own rides: "Syzify", and "Syzify Virtual" through a virtual world (#417).
+  syzify: { label: "Syzify", form: "generic" },
 };
 
 /** "WorkOutDoors (Apple Watch app)", "Strava app" — in the interface language. */

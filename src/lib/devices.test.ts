@@ -159,6 +159,8 @@ describe("describeDevice", () => {
     // Old and new Runkeeper exports spell the creator differently; one label.
     expect(describeDevice("RunKeeper")?.label).toBe("Runkeeper");
     expect(describeDevice("Runkeeper - http://www.runkeeper.com")?.label).toBe("Runkeeper");
+    // This app's rides are one device, on the ground or in a virtual world (#417).
+    for (const own of ["Syzify", "Syzify Virtual"]) expect(describeDevice(own)).toEqual({ label: "Syzify", full_name: "Syzify app", form: "generic" });
     // The FIT fallback "<maker> <product id>" is not an app creator string.
     expect(describeDevice("Strava 123")).toMatchObject({ label: "Strava 123", full_name: "Strava 123" });
   });

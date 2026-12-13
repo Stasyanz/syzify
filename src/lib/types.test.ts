@@ -119,6 +119,7 @@ describe("onRealGround (#413)", () => {
     expect(onRealGround("virtual_ride", "Zwift")).toBe(false);
     expect(onRealGround("virtual_run", "syzify")).toBe(false);
     expect(onRealGround("virtual_ride", "Syzify")).toBe(true);
+    expect(onRealGround("virtual_ride", "Syzify Virtual")).toBe(false); // through a virtual world (#417)
     expect(onRealGround("virtual_run", "Syzify")).toBe(true);
   });
 });

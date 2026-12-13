@@ -442,6 +442,8 @@ pub struct CoursePreview {
     pub name: Option<String>,
     pub total_m: f64,
     pub has_elevation: bool,
+    /// Its points are a virtual world's (#417): no map and no terrain.
+    pub simulated: bool,
     pub points: Vec<CourseSample>,
 }
 
@@ -455,6 +457,8 @@ pub struct SimTrack {
     pub start_on_source_m: f64,
     pub total_m: f64,
     pub has_elevation: bool,
+    /// As [`CoursePreview`] says it.
+    pub simulated: bool,
     pub points: Vec<CourseSample>,
     /// The road's heights and grades, all of them: `points` leaves out what a
     /// line on a map does not need.

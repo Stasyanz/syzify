@@ -737,13 +737,14 @@ fn load_course(state: &AppState, source: &CourseSource, max_gpx: u64) -> Result<
     ensure_vault_unlocked(state)?;
     match source {
         CourseSource::Activity { id } => {
-            let (sport, geo, title) = {
+            let (of, geo, title) = {
                 let conn = state.db.lock().map_err(|e| e.to_string())?;
-                let sport = crate::db::segments::activity_sport(&conn, id).map_err(|e| e.to_string())?;
+                let of = crate::db::activities::sport_and_device(&conn, id).map_err(|e| e.to_string())?;
                 let geo = crate::db::trackpoints::get_track_geometry(&conn, id).map_err(|e| e.to_string())?;
-                (sport, geo, crate::db::activities::title_of(&conn, id).map_err(|e| e.to_string())?)
+                (of, geo, crate::db::activities::title_of(&conn, id).map_err(|e| e.to_string())?)
             };
-            Ok((Course::from_activity(sport.as_deref().unwrap_or(""), &geo)?, title))
+            let (sport, device) = of.unwrap_or_default();
+            Ok((Course::from_activity(&sport, device.as_deref(), &geo)?, title))
         }
         CourseSource::Gpx { path } => {
             use std::io::Read;
@@ -801,6 +802,7 @@ pub async fn training_sim_track<R: Runtime>(app: AppHandle<R>) -> Result<Option<
             start_on_source_m: course.start_on_source_m(),
             total_m: course.total_m(),
             has_elevation: course.has_elevation(),
+            simulated: course.simulated(),
             points: course.track(TRACK_TOLERANCE_M),
             profile: course.profile(),
         })
@@ -815,7 +817,7 @@ fn preview(course: &Course, name: Option<String>) -> CoursePreview {
         .into_iter()
         .map(|p| CourseSample { distance_m: p.distance_m, lat: p.lat, lon: p.lon, elevation_m: p.elevation_m, grade_pct: p.grade_pct })
         .collect();
-    CoursePreview { name, total_m: course.total_m(), has_elevation: course.has_elevation(), points }
+    CoursePreview { name, total_m: course.total_m(), has_elevation: course.has_elevation(), simulated: course.simulated(), points }
 }
 
 /// Ride `source` from `start_m` to `finish_m` on the bike `gear_id` (#366):
@@ -1258,11 +1260,20 @@ mod tests {
         let (first, last) = (ride.points[0], ride.points[ride.points.len() - 1]);
         assert_eq!((first.distance_m, last.distance_m), (0.0, ride.total_m));
         assert!((ride.points[ride.points.len() / 2].grade_pct - 5.0).abs() < 0.1);
+        assert!(!ride.simulated);
+        // The same track ridden in a virtual world (#417): the sport and the
+        // device tell.
+        app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET sport_type = 'virtual_ride', source_device = 'Zwift'", []).unwrap();
+        let zwift = || CourseSource::Activity { id: "r1".into() };
+        assert!(block_on(training_course(zwift(), app.handle().clone())).unwrap().simulated);
+        assert!(sim_plan(&app.state::<AppState>(), &zwift(), 0.0, 500.0, None).unwrap().course.simulated());
+        app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET source_device = 'Syzify'", []).unwrap();
+        assert!(!block_on(training_course(zwift(), app.handle().clone())).unwrap().simulated);
 
         let route = route_file(vault.path(), 2);
         let planned = block_on(training_course(CourseSource::Gpx { path: route.clone() }, app.handle().clone())).unwrap();
         assert_eq!(planned.name.as_deref(), Some("Planned route"));
-        assert!(!planned.has_elevation);
+        assert!(!planned.has_elevation && !planned.simulated);
         assert!((planned.total_m - 2_000.0).abs() < 2.0);
 
         let none = block_on(training_course(CourseSource::Activity { id: "nope".into() }, app.handle().clone())).unwrap_err();
@@ -1387,7 +1398,7 @@ mod tests {
         let track = block_on(training_sim_track(handle.clone())).unwrap().expect("a track");
         assert_eq!(track.points.first().map(|p| p.distance_m), Some(0.0));
         assert!((track.total_m - 2_000.0).abs() < 2.0 && track.points.last().is_some_and(|p| (p.distance_m - track.total_m).abs() < 1e-6));
-        assert_eq!((track.start_on_source_m, track.course_id), (0.0, sim.course_id));
+        assert_eq!((track.start_on_source_m, track.course_id, track.simulated), (0.0, sim.course_id, false));
         // And every height and grade of it, a point each 10 m.
         let profile = &track.profile;
         assert!(profile.distance_m.len() >= 200 && profile.distance_m.windows(2).all(|w| w[0] < w[1] && w[1] - w[0] < 10.01));
@@ -1406,6 +1417,12 @@ mod tests {
         wait_for(&app, |l| l.sim.and_then(|s| s.gears).is_some_and(|g| g.gear == Some(gear + 1)));
         training_set_gears(false, handle.clone()).unwrap();
         wait_for(&app, |l| l.sim.is_some_and(|s| s.gears.is_none()));
+        // Then on through a virtual world (#417): its track says so.
+        ride_with_track(&app, "zwift", "Watopia");
+        app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET sport_type = 'virtual_ride', source_device = 'Zwift'", []).unwrap();
+        block_on(training_start_course(CourseSource::Activity { id: "zwift".into() }, 0.0, 900.0, None, handle.clone())).unwrap();
+        let virtual_track = block_on(training_sim_track(handle.clone())).unwrap().expect("a track");
+        assert!(virtual_track.simulated && virtual_track.course_id != track.course_id);
         training_clear_course(handle.clone()).unwrap();
         wait_for(&app, |l| l.sim.is_none());
         // The course gone: no track.

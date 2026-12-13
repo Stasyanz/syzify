@@ -21,7 +21,7 @@ import { api } from "../../lib/tauri";
 import { RideMap } from "./RideMap";
 
 const known = vi.mocked(api.satelliteKeyKnown);
-const course = { preview: { name: null, total_m: 1_000, has_elevation: true, points: [] }, start: 0, finish: 1_000 };
+const course = { preview: { name: null, total_m: 1_000, has_elevation: true, simulated: false, points: [] }, start: 0, finish: 1_000 };
 const view = () => useRideViewStore.getState();
 const show = (fill = false) =>
   render(

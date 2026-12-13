@@ -1411,6 +1411,13 @@ fn real_ground_clause(
     format!("({not_simulated} OR {prefix}source_device = ?{})", *idx - 1)
 }
 
+/// What [`crate::models::activity::on_real_ground`] asks of an activity: its
+/// sport and what recorded it. None: no such activity.
+pub fn sport_and_device(conn: &Connection, id: &str) -> Result<Option<(String, Option<String>)>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT sport_type, source_device FROM activity WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+}
+
 /// Activities still to be named by the background geocoder: never looked
 /// up (`location_name` NULL — "" is the cleared marker). A virtual ride is
 /// left out (#190): its start point would name an island in the Pacific.

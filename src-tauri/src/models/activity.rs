@@ -255,9 +255,10 @@ pub fn has_simulated_course(sport: &str) -> bool {
 /// a place and take a destination point (#413). A virtual sport's are a
 /// simulator's world, except a ride the app recorded on a trainer along a
 /// real route (SIM, #341): its file's creator is the app, and its points are
-/// the route's. Segments are another matter: they still leave such a ride
-/// out (an indoor ride's speed is computed, not ridden). Mirrors
-/// `onRealGround` in src/lib/types.ts.
+/// the route's. One it recorded along a virtual world's course has another
+/// creator (`fit::VIRTUAL_PRODUCT_NAME`, #417). Segments are another matter:
+/// they still leave such a ride out (an indoor ride's speed is computed, not
+/// ridden). Mirrors `onRealGround` in src/lib/types.ts.
 pub fn on_real_ground(sport: &str, source_device: Option<&str>) -> bool {
     !has_simulated_course(sport) || source_device == Some(crate::trainer::fit::PRODUCT_NAME)
 }
@@ -555,6 +556,7 @@ mod tests {
         assert!(!on_real_ground("virtual_ride", Some("Zwift")));
         assert!(!on_real_ground("virtual_run", Some("syzify")), "the creator's name, exactly");
         assert!(on_real_ground("virtual_ride", Some("Syzify")));
+        assert!(!on_real_ground("virtual_ride", Some("Syzify Virtual")), "along a virtual world's course (#417)");
         assert!(on_real_ground("virtual_run", Some("Syzify")));
     }
 
