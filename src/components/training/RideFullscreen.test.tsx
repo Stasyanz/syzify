@@ -47,7 +47,7 @@ describe("RideFullscreen (#408)", () => {
     expect(road.textContent).toBe("300");
     expect(road.previousElementSibling?.textContent).toContain("+5.2%");
     // Laid over the map, it leaves the map's buttons to be clicked.
-    expect(road.parentElement?.className).toContain("pointer-events-none");
+    expect(road.closest(".pointer-events-none")).toBeTruthy();
     // No cadence yet, the gears off, the route over.
     rerender(<RideFullscreen live={live({ cadence_rpm: null, sim: { ...sim, gears: null } })} />);
     expect(screen.queryByText("16/24")).toBeNull();
@@ -87,13 +87,21 @@ describe("RideFullscreen (#408)", () => {
         })}
       />,
     );
-    const said = Array.from(screen.getByRole("status").children, (p) => p.textContent);
-    expect(said).toHaveLength(7);
-    expect(said.slice(0, 2)).toEqual(["Paused", "Sending the grade to the trainer…"]);
-    expect(said[3]).toBe("Trainer: reconnecting…");
-    expect(said[4]).toMatch(/^Heart rate strap: /);
-    expect(said[5]).toContain("disk full");
-    expect(said[6]).toBe("The trainer refused the gear");
+    const status = screen.getByRole("status");
+    // The pause is a sign, named for a screen reader.
+    expect(status.firstElementChild?.querySelector("svg")).toBeTruthy();
+    expect(status.firstElementChild?.textContent).toBe("Paused");
+    const said = Array.from(status.querySelectorAll("p"), (p) => p.textContent);
+    expect(said).toHaveLength(6);
+    expect(said[0]).toBe("Sending the grade to the trainer…");
+    expect(said[2]).toBe("Trainer: reconnecting…");
+    expect(said[3]).toMatch(/^Heart rate strap: /);
+    expect(said[4]).toContain("disk full");
+    expect(said[5]).toBe("The trainer refused the gear");
+    // A pause with nothing else to say is the sign alone.
+    useRideViewStore.setState({ refusal: null });
+    rerender(<RideFullscreen live={live({ phase: "paused" })} />);
+    expect(screen.getByRole("status").textContent).toBe("Paused");
     // The finish says the pause itself.
     useRideViewStore.setState({ refusal: null });
     rerender(<RideFullscreen live={live({ phase: "paused", sim: { ...sim, state: "finished" } })} />);

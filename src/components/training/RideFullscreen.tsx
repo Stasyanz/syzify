@@ -11,35 +11,49 @@ import { linkText, roleText, simStateText } from "./rideText";
 function Tile({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
   return (
     <div className="rounded-card bg-bg/75 backdrop-blur px-4 py-2 min-w-32">
-      <div className="text-xs uppercase tracking-wide text-muted">{label}</div>
-      <div className={`${big ? "text-5xl" : "text-3xl"} font-bold tabular-nums`}>{value}</div>
+      <div className="text-xs uppercase tracking-wide text-muted truncate">{label}</div>
+      <div className={`${big ? "text-4xl lg:text-5xl" : "text-3xl"} font-bold tabular-nums whitespace-nowrap`}>{value}</div>
     </div>
   );
 }
 
 /** What the panel under the full screen says and the rider must not miss: a
- * pause, what the trainer does with the route, a link that is down, a journal
- * that is not written, a refused shift. Quiet lines, as in the panel: some
- * trainers drop and come back all the time. */
+ * pause, by a sign read from the bike, and in quiet lines, as in the panel
+ * (some trainers drop and come back all the time), what the trainer does with
+ * the route, a link that is down, a journal that is not written, a refused
+ * shift. */
 function Notes({ live }: { live: TrainingLive }) {
   const t = useT();
   const refusal = useRideViewStore((s) => s.refusal);
   const { sim } = live;
+  // The finish says itself that the ride is paused.
+  const paused = live.phase === "paused" && sim?.state !== "finished";
   const notes = [
-    // The finish says itself that the ride is paused.
-    live.phase === "paused" && sim?.state !== "finished" ? t("training.paused") : null,
     sim && simStateText(sim, t),
     sim?.gears && sim.gears.gear == null ? t("training.sim.gearMeasuring") : null,
     ...live.links.filter((l) => l.state !== "connected").map((l) => `${roleText(l.role, t)}: ${linkText(l, t)}`),
     ...live.warnings.map((why) => t("training.journalWarning", { why })),
     refusal,
   ].filter((note) => note != null);
-  if (notes.length === 0) return null;
+  if (!paused && notes.length === 0) return null;
   return (
-    <div className="rounded-card bg-bg/85 px-4 py-2 text-sm font-medium text-center" role="status">
-      {notes.map((note) => (
-        <p key={note}>{note}</p>
-      ))}
+    <div className="flex items-center justify-center gap-3" role="status">
+      {paused && (
+        <div className="shrink-0 rounded-card bg-bg/85 p-5">
+          <svg viewBox="0 0 24 24" className="w-16 h-16 fill-ink" aria-hidden="true">
+            <rect x="4" y="3" width="6" height="18" rx="1.5" />
+            <rect x="14" y="3" width="6" height="18" rx="1.5" />
+          </svg>
+          <span className="sr-only">{t("training.paused")}</span>
+        </div>
+      )}
+      {notes.length > 0 && (
+        <div className="rounded-card bg-bg/85 px-4 py-2 text-sm font-medium text-center">
+          {notes.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -78,14 +92,19 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
     >
       {course && sim && <RideMap sim={sim} course={course} fill />}
       {/* The road's numbers, top, the road ahead, and what the rider must know. */}
-      <div className="absolute top-4 left-4 right-4 flex flex-col items-center gap-3 pointer-events-none">
-        <div className="flex flex-wrap gap-3 justify-center">
-          {sim && <Tile label={t("training.sim.grade")} value={formatGrade(sim.grade_pct)} big />}
-          {sim && <Tile label={t("training.sim.speed")} value={formatSpeed(sim.speed_kmh / 3.6)} />}
-          {sim && <Tile label={t("training.sim.left")} value={formatDistance(sim.distance_left_m)} />}
-          {sim?.gears?.gear != null && <Tile label={t("training.sim.gears")} value={`${sim.gears.gear}/${sim.gears.count}`} />}
+      <div className="absolute top-4 left-20 right-20 flex flex-col items-center gap-3 pointer-events-none">
+        {/* Columns of one width, whatever the numbers say: the road ahead is
+            as wide as the row, and a column more (the gears) widens both. They
+            shrink together in a small window, clear of the corners' buttons. */}
+        <div className="w-fit max-w-full flex flex-col gap-3">
+          <div className="grid grid-flow-col auto-cols-[minmax(0,14rem)] gap-3">
+            {sim && <Tile label={t("training.sim.grade")} value={formatGrade(sim.grade_pct)} big />}
+            {sim && <Tile label={t("training.sim.speed")} value={formatSpeed(sim.speed_kmh / 3.6)} />}
+            {sim && <Tile label={t("training.sim.left")} value={formatDistance(sim.distance_left_m)} />}
+            {sim?.gears?.gear != null && <Tile label={t("training.sim.gears")} value={`${sim.gears.gear}/${sim.gears.count}`} />}
+          </div>
+          {sim && <RoadAhead sim={sim} />}
         </div>
-        {sim && <RoadAhead sim={sim} />}
         <Notes live={live} />
       </div>
       {/* The rider's numbers, bottom, clear of the map's credits. */}

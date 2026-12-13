@@ -20,8 +20,9 @@ function categoryColor(category: number): string {
   return category === 0 ? GRADE_FLAT_COLOR : `var(--grade-${category})`;
 }
 
-/** The road just ahead of the rider, colored by grade, with the rider's mark
- * on it. The road moves under the mark. Nothing for a course without heights. */
+/** The road just ahead of the rider, as wide as its place, colored by grade,
+ * with the rider's mark on it. The road moves under the mark. Nothing for a
+ * course without heights. */
 export function RoadAhead({ sim }: { sim: SimLive }) {
   const t = useT();
   const { track } = useSimTrack(sim);
@@ -33,7 +34,7 @@ export function RoadAhead({ sim }: { sim: SimLive }) {
   const sx = 100 / (BEHIND_M + AHEAD_M);
   const sy = (100 - GROUND - HEADROOM) / span;
   return (
-    <div className="relative w-[34rem] max-w-full h-24 rounded-card overflow-hidden bg-bg/75 backdrop-blur" role="img" aria-label={t("training.view.roadAhead")}>
+    <div className="relative h-24 rounded-card overflow-hidden bg-bg/75 backdrop-blur" role="img" aria-label={t("training.view.roadAhead")}>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full">
         {/* Drawn in metres, then moved and scaled as one: a glide between two
             reports is the browser's, not a frame loop of ours. */}
