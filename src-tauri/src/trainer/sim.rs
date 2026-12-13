@@ -755,6 +755,20 @@ mod tests {
         assert!(!r.sent().iter().any(|c| matches!(c, Control::Weight { .. })));
     }
 
+    /// A route that begins on a steep climb, at low power (#419): the rider
+    /// moves off, slowly, and goes on.
+    #[test]
+    fn a_ride_from_the_foot_of_a_steep_climb_moves_off_at_low_power() {
+        // 35 rpm on the fake: about 107 W.
+        let mut r = Ride::on(FakeConfig::steady(35), plan(course(0.0, 1_000.0, 20.0), None));
+        r.to(secs(60));
+        let early = r.view();
+        assert!(early.grade_pct > 15.0, "{}", early.grade_pct);
+        assert!(early.distance_m > 20.0 && early.speed_mps > 0.3 && early.speed_mps < 1.0, "{early:?}");
+        r.to(secs(180));
+        assert!(r.view().distance_m > 100.0, "{}", r.view().distance_m);
+    }
+
     impl Ride {
         fn sim_total(&self) -> f64 {
             let v = self.view();

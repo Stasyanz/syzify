@@ -13,8 +13,12 @@
 //!
 //! The speed is integrated tick by tick with the rider's inertia, so it
 //! builds and fades instead of jumping, and a descent keeps the rider going
-//! without pedalling. Descents come from here, not from the trainer: the
-//! Avanti bottoms out at its flywheel's drag (93 W at −3 % and 28 km/h).
+//! without pedalling. Each step balances energy, not force: the force of
+//! pedalling, `P/v`, has no limit at a standstill, and one held down there
+//! left a rider at low power standing on a steep climb (#419).
+//!
+//! Descents come from here, not from the trainer: the Avanti bottoms out at
+//! its flywheel's drag (93 W at −3 % and 28 km/h).
 
 /// Standard gravity, m/s².
 pub const G: f64 = 9.806_65;
@@ -39,9 +43,6 @@ pub const MAX_TICK_S: f64 = 2.0;
 /// The fastest the model lets a rider go, m/s (99 km/h, the owner's call):
 /// past it, a rider on a steep descent brakes.
 pub const MAX_SPEED_MPS: f64 = 99.0 / 3.6;
-/// The speed the pedalling force is taken at when slower, m/s: `P/v` has no
-/// limit at a standstill.
-const MIN_DRIVE_SPEED_MPS: f64 = 1.0;
 /// The longest step the integration takes, s.
 const SUBSTEP_S: f64 = 0.1;
 
@@ -123,9 +124,16 @@ impl Body {
         let mut distance = 0.0;
         while left > 0.0 {
             let h = left.min(SUBSTEP_S);
-            let drive = watts * self.efficiency / v.max(MIN_DRIVE_SPEED_MPS);
-            let accel = (drive - body.resistance_n(v, grade_pct, rho)) / mass_kg;
-            let next = (v + accel * h).clamp(0.0, MAX_SPEED_MPS);
+            // The energy gained, ½m(v'² − v²), is the pedals' work less the
+            // road's over the step, (P − F·(v + v')/2)·h: solved for v'.
+            // From a standstill any power gives v' above 0, on any climb (a
+            // rider slowing down at a few watts may touch 0 for one step,
+            // and moves off at the next); with none it is v − F·h/m, as by
+            // the force.
+            let slowed = body.resistance_n(v, grade_pct, rho) * h / mass_kg;
+            let pedalled = 2.0 * watts * self.efficiency * h / mass_kg;
+            let root = ((slowed - 2.0 * v).powi(2) + 4.0 * pedalled).sqrt();
+            let next = ((root - slowed) / 2.0).clamp(0.0, MAX_SPEED_MPS);
             distance += (v + next) / 2.0 * h;
             v = next;
             left -= h;
@@ -286,15 +294,43 @@ mod tests {
             v = b.step(v, 400.0, 0.0, rho, 1.0).0;
         }
         assert!((v - steady).abs() < 0.05, "{} vs {}", v * KMH, steady * KMH);
-        // A standstill starts: 200 W pull as from 1 m/s, so 0.1 s gain
-        // (195 N − rolling) / 85 kg × 0.1 s.
+        // A standstill starts: the first 0.1 s of 200 W go into the speed,
+        // but for what the road takes over the metres covered.
         let (v0, d0) = b.step(0.0, 200.0, 0.0, rho, 0.1);
-        let expected = (200.0 * DRIVETRAIN_EFFICIENCY - 85.0 * G * CRR_ASPHALT) / 85.0 * 0.1;
-        assert!((v0 - expected).abs() < 1e-12, "{v0}");
+        let energy = 200.0 * DRIVETRAIN_EFFICIENCY * 0.1 - 85.0 * G * CRR_ASPHALT * d0;
+        assert!((85.0 * v0 * v0 / 2.0 - energy).abs() < 1e-9, "{v0}");
+        // Not a jump: walking pace after 0.1 s, under 8 km/h after a second.
+        assert!(v0 * KMH < 2.5, "{}", v0 * KMH);
+        assert!(b.step(0.0, 200.0, 0.0, rho, 1.0).0 * KMH < 8.0);
         // One substep covers the mean of its two speeds.
         assert!((d0 - v0 / 2.0 * 0.1).abs() < 1e-12);
         let (v2, d2) = b.step(6.0, 300.0, 2.0, rho, 0.1);
         assert!((d2 - (6.0 + v2) / 2.0 * 0.1).abs() < 1e-12);
+    }
+
+    /// A climb ridden slower than 1 m/s is still ridden (#419): the rider
+    /// moves off at any power and settles at the speed it holds, and one who
+    /// slows down onto such a climb does not stop on it.
+    #[test]
+    fn low_power_moves_the_rider_up_a_steep_climb() {
+        let b = average();
+        let rho = air_density(600.0);
+        for grade in [10.0, 15.0, 20.0, 25.0] {
+            for watts in [20.0, 70.0, 100.0] {
+                let steady = b.steady_speed(watts, grade, rho);
+                assert!(steady < 1.2, "{steady}");
+                for start in [0.0, 5.0] {
+                    let (first, moved) = b.step(start, watts, grade, rho, 1.0);
+                    assert!(first > 0.0 && moved > 0.0, "{watts} W up {grade} % from {start}");
+                    let mut v = first;
+                    for _ in 0..60 {
+                        v = b.step(v, watts, grade, rho, 1.0).0;
+                        assert!(v > 0.0);
+                    }
+                    assert!((v - steady).abs() < 0.01, "{watts} W up {grade} % from {start}: {v} vs {steady}");
+                }
+            }
+        }
     }
 
     #[test]
