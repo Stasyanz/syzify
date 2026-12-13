@@ -80,7 +80,7 @@ function copyrightLines(files) {
       const t = line.replace(/^[/*#\s-]+/, "").trim();
       if (/^copyright\s+(\(c\)|©|\d{4})/i.test(t) && t.length < 200) {
         lines.add(t);
-        if (lines.size >= 3) return [...lines];
+        if (lines.size >= 10) return [...lines];
       }
     }
   }
@@ -139,7 +139,8 @@ for (const [pkg, info] of Object.entries(lc)) {
     name: pkg.replace(/@(\d)/, " $1"),
     expr: String(info.licenses),
     license: electLicense(String(info.licenses)),
-    copyrights: copyrightLines(licFiles),
+    // A licence kept in the README only still names its holder there.
+    copyrights: copyrightLines(info.licenseFile ? [info.licenseFile] : []),
     authors: info.publisher ? [info.publisher] : [],
     licFiles,
   });
@@ -206,6 +207,36 @@ by hand.
 - The ANT+ network key is published by Garmin Canada Inc., subject to its
   ANT+ Adopter Agreement. It is not part of Syzify's sources; a build may
   carry it (see LICENSE-ANT-KEY.md), or the user types it in.
+- Terrain elevation in the 3D route view: Terrain Tiles by Mapzen (Tilezen
+  Joerd), hosted on AWS Open Data, fetched on demand, not bundled. Sources:
+  - ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc.,
+    imagery and funded under National Science Foundation awards 1043681,
+    1559691, and 1542736;
+  - Australia terrain data © Commonwealth of Australia (Geoscience
+    Australia) 2017 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/);
+  - Austria terrain data © offene Daten Österreichs – Digitales
+    Geländemodell (DGM) Österreich (CC BY 3.0 AT,
+    https://creativecommons.org/licenses/by/3.0/at/);
+  - Canada terrain data contains information licensed under the Open
+    Government Licence – Canada
+    (https://open.canada.ca/en/open-government-licence-canada);
+  - Europe terrain data produced using Copernicus data and information
+    funded by the European Union - EU-DEM layers;
+  - Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric
+    Administration;
+  - Mexico terrain data source: INEGI, Continental relief, 2016;
+  - New Zealand terrain data Copyright 2011 Crown copyright (c) Land
+    Information New Zealand and the New Zealand Government (All rights
+    reserved) (CC BY 3.0 NZ, https://creativecommons.org/licenses/by/3.0/nz/);
+  - Norway terrain data © Kartverket (CC BY 4.0,
+    https://creativecommons.org/licenses/by/4.0/);
+  - United Kingdom terrain data © Environment Agency copyright and/or
+    database right 2015. All rights reserved (Open Government Licence v3.0,
+    https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/);
+  - United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain
+    data courtesy of the U.S. Geological Survey.
+  Changes: the sources were merged and resampled into tiles by Mapzen;
+  Syzify draws the relief with vertical exaggeration. Not for navigation.
 `;
 
 for (const license of sortedLicenses) {

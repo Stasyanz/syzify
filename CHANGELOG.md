@@ -19,11 +19,19 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The ride saves as a new virtual ride (#367) along the route: its track and
   elevation, your simulated speed and distance, and your watts, cadence and
   heart rate. The ride the route came from is not changed.
+- See the route you ride in 3D (#408): the map draped over the real terrain,
+  with the camera behind you turning as the road does. *Full screen* puts
+  the map, 3D or flat, behind large numbers: grade, speed, what is left,
+  gear, power, cadence, heart rate. Keys for a ride: F full screen, M 2D or
+  3D, ↑ ↓ zoom, Z zoom all the way. The flat map now draws every bend of the road, zooms by the same keys, and follows
+  you once you zoom in; drag it to look around. The terrain's heights are
+  downloaded as map tiles are, from the AWS open data set, and cached with
+  them. After a reload of the screen mid-ride the map comes back by itself.
 - Virtual gears on a route (#384), for a trainer with a single cog such as
   the Elite Avanti with Zwift Cog. Turn them on in the route's panel; the
   choice is kept for the next rides. You start in the gear nearest your
   cog, so little changes until you shift. 24 gears, shifted with the − and +
-  buttons, the ↑ ↓ or + − keys, or the Page Up / Page Down of a Bluetooth
+  buttons, the ← → or + − keys, or the Page Up / Page Down of a Bluetooth
   presentation clicker on the handlebar. The trainer is made to resist as
   the road would in that gear; your speed still comes from your watts, so
   you roll on when you stop pedalling. Over ANT+ the gears follow the weight

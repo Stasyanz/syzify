@@ -236,6 +236,59 @@ impl Course {
         }
     }
 
+    /// The course's own points, simplified for drawing (#408): a point is
+    /// kept where leaving it out would move the line more than `tolerance_m`,
+    /// in three dimensions (a hump on a straight road stays). Bends keep every
+    /// point they need, straights shrink to their ends; the ends always stay.
+    /// Ramer–Douglas–Peucker, by a stack, not recursion: a long course has
+    /// tens of thousands of points.
+    pub fn track(&self, tolerance_m: f64) -> Vec<crate::models::training::CourseSample> {
+        const M_PER_DEG: f64 = 111_320.0;
+        let n = self.lat.len();
+        let kx = self.lat[0].to_radians().cos() * M_PER_DEG;
+        let at = |i: usize| -> [f64; 3] {
+            [(self.lon[i] - self.lon[0]) * kx, (self.lat[i] - self.lat[0]) * M_PER_DEG, self.elevation_m[i]]
+        };
+        let mut keep = vec![false; n];
+        keep[0] = true;
+        keep[n - 1] = true;
+        let mut stack = vec![(0, n - 1)];
+        while let Some((a, b)) = stack.pop() {
+            if b <= a + 1 {
+                continue;
+            }
+            let (pa, pb) = (at(a), at(b));
+            let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            let (mut far, mut far_i) = (0.0, a);
+            for i in a + 1..b {
+                let p = at(i);
+                let ap = [p[0] - pa[0], p[1] - pa[1], p[2] - pa[2]];
+                let t = if len2 > 0.0 { ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let d = [ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t];
+                let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if off > far {
+                    (far, far_i) = (off, i);
+                }
+            }
+            if far > tolerance_m {
+                keep[far_i] = true;
+                stack.push((a, far_i));
+                stack.push((far_i, b));
+            }
+        }
+        (0..n)
+            .filter(|&i| keep[i])
+            .map(|i| crate::models::training::CourseSample {
+                distance_m: self.distance_m[i],
+                lat: self.lat[i],
+                lon: self.lon[i],
+                elevation_m: self.elevation_m[i],
+                grade_pct: self.grade_pct[i],
+            })
+            .collect()
+    }
+
     /// At most `max` points (2 at least) evenly along the course, its ends
     /// included: enough for a map line and an elevation profile without
     /// handing the screen every 10 m.
@@ -359,6 +412,47 @@ mod tests {
 
     /// Metres of latitude per degree on the sphere `haversine_m` uses.
     const M_PER_DEG: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
+
+    /// The drawn track (#408): a straight shrinks to its ends, a bend keeps
+    /// its corner, a hump on a straight keeps its top, and every point it
+    /// keeps is one of the course's, in order.
+    #[test]
+    fn the_track_keeps_the_bends_and_drops_the_straights() {
+        // 2 km straight and flat, a point every 5 m: two points.
+        let flat = Course::from_fixes(&road(2_000.0, 5.0, |_| Some(100.0))).unwrap();
+        let t = flat.track(1.5);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].distance_m, t[1].distance_m), (0.0, flat.total_m()));
+        // North 500 m, then east 500 m: the corner stays.
+        let mut fixes = road(500.0, 5.0, |_| Some(100.0));
+        let corner = *fixes.last().unwrap();
+        fixes.extend((1..=100).map(|i| Fix {
+            lat: corner.lat,
+            lon: corner.lon + f64::from(i) * 5.0 / (M_PER_DEG * corner.lat.to_radians().cos()),
+            elevation_m: Some(100.0),
+        }));
+        let bend = Course::from_fixes(&fixes).unwrap();
+        let t = bend.track(1.5);
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert!((t[1].lat - corner.lat).abs() < 1e-9 && (t[1].lon - corner.lon).abs() < 1e-9);
+        // 600 m out and 400 m back on the same road: the turn stays, though
+        // it lies on the line through the two ends.
+        let mut fixes = road(600.0, 5.0, |_| Some(100.0));
+        fixes.extend(road(600.0, 5.0, |_| Some(100.0)).into_iter().rev().skip(1).take(80));
+        let t = Course::from_fixes(&fixes).unwrap().track(1.5);
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert!((t[1].distance_m - 600.0).abs() < 10.0, "{t:?}");
+        // Straight in plan, a 6 m hump in the middle: its top stays.
+        let hump = Course::from_fixes(&road(1_000.0, 5.0, |d| Some(100.0 + 6.0 * (1.0 - ((d - 500.0) / 50.0).abs()).max(0.0)))).unwrap();
+        let t = hump.track(1.5);
+        assert!(t.len() >= 3, "{t:?}");
+        // The course smooths its heights (a 6 m hump over 100 m tops at
+        // ~2.7 m); the top stays in the track.
+        assert!(t.iter().any(|p| p.elevation_m > 102.0 && (p.distance_m - 500.0).abs() < 10.0), "{t:?}");
+        assert!(t.windows(2).all(|w| w[0].distance_m < w[1].distance_m));
+        // A tighter tolerance keeps more, never fewer.
+        assert!(hump.track(0.2).len() >= t.len());
+    }
 
     /// A straight road north from (45, 7), a fix every `step` metres, with
     /// the elevation `ele(distance)`.

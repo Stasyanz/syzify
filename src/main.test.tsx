@@ -8,17 +8,19 @@ vi.mock("./lib/theme", () => ({ initTheme: vi.fn() }));
 vi.mock("./lib/i18n", () => ({ initLanguage: vi.fn() }));
 vi.mock("./lib/externalLinks", () => ({ initExternalLinks: vi.fn() }));
 vi.mock("./lib/contextMenu", () => ({ initContextMenuGuard: vi.fn() }));
+vi.mock("./lib/windowFullscreen", () => ({ resetWindowFullscreen: vi.fn() }));
 
 describe("main", () => {
   /** What the app sets up before its first render, the right-click guard
-   * among them (#344). */
+   * (#344) and the window out of a ride's full screen (#408) among them. */
   it("sets the window up, then renders the app", async () => {
     await import("./main");
     const { initTheme } = await import("./lib/theme");
     const { initLanguage } = await import("./lib/i18n");
     const { initExternalLinks } = await import("./lib/externalLinks");
     const { initContextMenuGuard } = await import("./lib/contextMenu");
-    for (const init of [initTheme, initLanguage, initExternalLinks, initContextMenuGuard]) {
+    const { resetWindowFullscreen } = await import("./lib/windowFullscreen");
+    for (const init of [initTheme, initLanguage, initExternalLinks, initContextMenuGuard, resetWindowFullscreen]) {
       expect(init).toHaveBeenCalledTimes(1);
     }
     // With no arguments: on in a build, off in development (its own default).

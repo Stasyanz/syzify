@@ -1,10 +1,28 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import L from "leaflet";
 import type { CourseSample } from "../../lib/types";
 import { CourseMap } from "./CourseMap";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+/** The map as drawn, in a box of a real size (happy-dom lays nothing out). */
+function drawn(rider?: { lat: number; lon: number }) {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(260);
+  const made = vi.spyOn(L, "map");
+  const tree = (r?: { lat: number; lon: number }) => <CourseMap points={along(100)} window={{ start: 0, finish: 9_900 }} rider={r} />;
+  const { rerender } = render(tree(rider));
+  const map = made.mock.results[0].value as L.Map;
+  // Steps at once: no animation to wait for.
+  map.options.zoomAnimation = false;
+  (map as unknown as { _zoomAnimated: boolean })._zoomAnimated = false;
+  return { map, move: (r: { lat: number; lon: number }) => rerender(tree(r)) };
+}
 
 const along = (n: number): CourseSample[] =>
   Array.from({ length: n }, (_, i) => ({ distance_m: i * 100, lat: 45 + i * 0.001, lon: 7, elevation_m: 100, grade_pct: 0 }));
@@ -24,6 +42,60 @@ describe("CourseMap", () => {
     cleanup();
     const { container: none } = render(<CourseMap points={along(1)} window={{ start: 0, finish: 0 }} />);
     expect(none.innerHTML).toBe("");
+  });
+
+  it("zooms around the rider on ↑ / ↓, and all the way in or out on Z (#408)", () => {
+    const { map, move } = drawn({ lat: 45.01, lon: 7 });
+    const whole = map.getZoom();
+    expect(whole).toBeLessThan(15);
+    expect(fireEvent.keyDown(window, { key: "ArrowUp" })).toBe(false); // the page does not scroll
+    expect(map.getZoom()).toBe(whole + 1);
+    expect(map.getCenter().lat).toBeCloseTo(45.01, 3);
+    // The rider rode on: the next step is around where they are now.
+    move({ lat: 45.03, lon: 7 });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(map.getCenter().lat).toBeCloseTo(45.03, 3);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(map.getZoom()).toBe(whole + 1);
+    // Z by the physical key, then back to the whole ride.
+    fireEvent.keyDown(window, { key: "я", code: "KeyZ" });
+    expect(map.getZoom()).toBe(map.getMaxZoom());
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
+    expect(map.getZoom()).toBe(whole);
+    // Cmd+Z is undo, and a held Z does not go back and forth.
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", metaKey: true });
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", repeat: true });
+    expect(map.getZoom()).toBe(whole);
+  });
+
+  it("follows the rider once zoomed in, not while the whole ride is shown or after a drag (#408)", () => {
+    const { map, move } = drawn({ lat: 45.01, lon: 7 });
+    const pan = vi.spyOn(map, "panTo");
+    const at = (lat: number) => move({ lat, lon: 7 });
+    at(45.011);
+    expect(pan).not.toHaveBeenCalled();
+    // Closer, by the buttons or the keys: the map goes along.
+    map.setZoom(map.getZoom() + 2);
+    at(45.012);
+    expect(pan.mock.calls.map((c) => c[0])).toEqual([[45.012, 7]]);
+    // Dragged away to look ahead: it stays there…
+    pan.mockClear();
+    map.fire("dragstart");
+    at(45.013);
+    expect(pan).not.toHaveBeenCalled();
+    // …until a zoom key, which comes back to the rider.
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(map.getCenter().lat).toBeCloseTo(45.013, 3);
+    at(45.014);
+    expect(pan).toHaveBeenCalledTimes(1);
+    // Not while a zoom is under way.
+    pan.mockClear();
+    map.fire("zoomstart");
+    at(45.015);
+    expect(pan).not.toHaveBeenCalled();
+    map.fire("zoomend");
+    at(45.016);
+    expect(pan).toHaveBeenCalledTimes(1);
   });
 
   it.each([

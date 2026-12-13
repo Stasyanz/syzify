@@ -34,6 +34,7 @@
 //!   unheard, the grade last sent is held — one that was a climb's stays
 //!   until the rider pedals again. The speed stays the physics model's.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +79,8 @@ pub struct SimPlan {
 /// Where the ride is, for the screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimView {
+    /// Which course: the number [`SimHandle::set_plan`] gave it.
+    pub course_id: u64,
     pub state: SimState,
     pub distance_m: f64,
     pub distance_left_m: f64,
@@ -110,6 +113,7 @@ pub enum SimState {
 impl From<SimView> for SimLive {
     fn from(v: SimView) -> SimLive {
         SimLive {
+            course_id: v.course_id,
             state: match v.state {
                 SimState::Waiting => SimLiveState::Waiting,
                 SimState::Riding => SimLiveState::Riding,
@@ -141,6 +145,11 @@ struct Progress {
     finished: bool,
 }
 
+/// The next course's number. One count for the app's whole run, never begun
+/// again by a cleared course or a new ride: the screen keeps what it knows of
+/// a course by its number (#408).
+static NEXT_COURSE: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Default)]
 struct Shared {
     plan: Option<(u64, Arc<SimPlan>)>,
@@ -161,8 +170,7 @@ impl SimHandle {
     /// Ride this course from its start.
     pub fn set_plan(&self, plan: SimPlan) {
         let mut s = self.lock();
-        let next = s.plan.as_ref().map_or(1, |(n, _)| n + 1);
-        s.plan = Some((next, Arc::new(plan)));
+        s.plan = Some((NEXT_COURSE.fetch_add(1, Ordering::Relaxed), Arc::new(plan)));
         s.progress = Progress::default();
     }
 
@@ -181,6 +189,12 @@ impl SimHandle {
     /// The share of the course's grade the trainer is sent, 0–100 %.
     pub fn set_difficulty(&self, pct: u8) {
         self.lock().difficulty = Some(pct.min(100));
+    }
+
+    /// The course being ridden and its number, for the screen (#408): the
+    /// plan itself, shared.
+    pub fn plan(&self) -> Option<(u64, Arc<SimPlan>)> {
+        self.lock().plan.clone()
     }
 
     /// Virtual gears on or off; they stay as they are over a new course.
@@ -449,7 +463,7 @@ impl Controller for Sim {
     fn tick(&mut self, moment: &Moment, events: &[LinkEvent], trainer: &mut dyn TrainerLink) {
         self.heard(events, moment);
         self.take_plan();
-        let Some((_, plan)) = self.plan.clone() else {
+        let Some((course_id, plan)) = self.plan.clone() else {
             // Cleared: a grade it held is let go when the runner said so.
             let let_go = self.handle.lock().let_go;
             if let_go && self.held && !self.released && self.in_flight.is_none() && moment.now >= self.not_before && self.due(Control::Release, moment) {
@@ -483,6 +497,7 @@ impl Controller for Sim {
 
         let here = plan.course.at(at.distance_m, 0.0);
         let view = SimView {
+            course_id,
             state: self.state(moment, at),
             distance_m: here.distance_m,
             distance_left_m: here.distance_left_m,
@@ -1015,10 +1030,32 @@ mod tests {
         assert_eq!((sim.view(), sim.finished()), (None, false));
     }
 
+    /// A course's number is its own (#408): the same course again, or one
+    /// after a cleared one or in another ride, has another. The screen keeps
+    /// a course's line by it.
+    #[test]
+    fn every_course_has_a_number_of_its_own() {
+        let mut r = Ride::on(FakeConfig::steady(85), plan(course(1_000.0, 0.0, 0.0), None));
+        r.to(secs(2));
+        let first = r.view().course_id;
+        assert_eq!(r.sim.plan().map(|(id, _)| id), Some(first));
+        r.sim.clear(true);
+        assert!(r.sim.plan().is_none());
+        r.sim.set_plan(plan(course(1_000.0, 0.0, 0.0), None));
+        r.to(secs(4));
+        let second = r.view().course_id;
+        assert_ne!(second, first);
+        let other = SimHandle::default();
+        other.set_plan(plan(course(1_000.0, 0.0, 0.0), None));
+        let third = other.plan().unwrap().0;
+        assert!(third != first && third != second);
+    }
+
     /// The screen's view of each state, the speed in km/h.
     #[test]
     fn the_screen_is_shown_every_state() {
         let view = |state| SimView {
+            course_id: 7,
             state,
             distance_m: 1.0,
             distance_left_m: 2.0,
@@ -1042,7 +1079,7 @@ mod tests {
             let live = SimLive::from(view(state));
             assert_eq!(live.state, shown);
             assert_eq!((live.speed_kmh, live.trainer_grade_pct, live.difficulty), (36.0, Some(1.5), 50));
-            assert_eq!(live.gears, None);
+            assert_eq!((live.gears, live.course_id), (None, 7));
         }
         // The gears: the gear and its ratio, none while measuring.
         let geared = SimLive::from(SimView { gears: Some(Some(16)), ..view(SimState::Riding) });

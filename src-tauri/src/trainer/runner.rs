@@ -94,6 +94,10 @@ pub enum Order {
     SetGears(bool),
     /// SIM: so many gears harder (negative: easier).
     Shift(i8),
+    /// SIM: the course being ridden and its number, for the screen (#408).
+    /// Only the plan's handle crosses: the screen's work on it is done off
+    /// the ride's loop.
+    SimPlan(Reply<Option<(u64, std::sync::Arc<SimPlan>)>>),
     /// A device plugin's device joins the session (#385); one of the same
     /// plugin and address already in it is replaced.
     AddDevice(Box<PluginDevice>),
@@ -458,6 +462,9 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 Order::ClearSim => sim.clear(true),
                 Order::SetGears(on) => sim.set_gears(on),
                 Order::Shift(by) => sim.shift(by),
+                Order::SimPlan(reply) => {
+                    let _ = reply.send(Ok(sim.plan()));
+                }
                 // A device let go stops its plugin (up to a second): off the
                 // ride's loop. One device per plugin: a new one replaces the
                 // one it had (its card and its Forget are per plugin).
@@ -1008,9 +1015,14 @@ mod tests {
 
         // A SIM ride with gears: a press is a gear harder.
         r.ask(Order::Begin).unwrap();
+        // No course yet: the screen is handed none (#408).
+        assert!(r.ask(Order::SimPlan).unwrap().is_none());
         let fixes: Vec<Fix> = (0..=400).map(|i| Fix { lat: 45.0 + f64::from(i) * 5.0 / 111_194.9, lon: 7.0, elevation_m: Some(100.0) }).collect();
         let course = Course::from_fixes(&fixes).unwrap();
         r.tell(Order::SetSim(Box::new(SimPlan { course, body: Body::new(Some(75.0), Some(9.0), Some(1.75)), weight_g: None })));
+        // The course: the plan itself is handed over.
+        let (_, plan) = r.ask(Order::SimPlan).unwrap().expect("the course");
+        assert!((plan.course.total_m() - 2_000.0).abs() < 1.0);
         r.tell(Order::SetGears(true));
         r.tell(Order::Shift(-1));
         until(&|l| l.sim.and_then(|s| s.gears).and_then(|g| g.gear).is_some());

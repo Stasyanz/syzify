@@ -375,6 +375,9 @@ pub enum PluginDeviceStatus {
 /// What a SIM ride shows (#366).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SimLive {
+    /// Which course: a new one, or the same one picked again, has another
+    /// number ([`SimTrack`] carries it too).
+    pub course_id: u64,
     pub state: SimLiveState,
     pub distance_m: f64,
     pub distance_left_m: f64,
@@ -437,6 +440,19 @@ pub enum CourseSource {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CoursePreview {
     pub name: Option<String>,
+    pub total_m: f64,
+    pub has_elevation: bool,
+    pub points: Vec<CourseSample>,
+}
+
+/// The course a SIM ride follows, for the screen (#408): its own points,
+/// simplified, from 0 at the stretch's start, as the ride counts its distance.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SimTrack {
+    /// The course's number, as [`SimLive`] says it.
+    pub course_id: u64,
+    /// Where the stretch starts on the route it was cut from.
+    pub start_on_source_m: f64,
     pub total_m: f64,
     pub has_elevation: bool,
     pub points: Vec<CourseSample>,

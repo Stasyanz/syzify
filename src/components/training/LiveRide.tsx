@@ -1,57 +1,34 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToastStore } from "../../stores/toastStore";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
 import { formatDistance, formatDuration, formatHR, formatPower, formatSpeed, formatWhole } from "../../lib/format";
-import { formatPercent, useT, type Translator } from "../../lib/i18n";
+import { formatPercent, useT } from "../../lib/i18n";
+import { windowFullscreen } from "../../lib/windowFullscreen";
 import { canBegin, powerZone, splitUnit } from "../../lib/training";
 import { confirmDialog } from "../../stores/confirmStore";
-import type { LinkStatus, TrainingLive } from "../../lib/types";
+import type { TrainingLive } from "../../lib/types";
 import { useFinished } from "./useFinished";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { ErgPanel } from "./ErgPanel";
 import { WorkoutPicker } from "./WorkoutPicker";
 import { CoursePicker } from "./CoursePicker";
 import { PluginDevices } from "./PluginDevices";
+import { RideFullscreen } from "./RideFullscreen";
+import { linkText, roleText } from "./rideText";
+import { useRideViewStore } from "../../stores/rideViewStore";
 import { SimPanel } from "./SimPanel";
-
-function linkText(link: LinkStatus, t: Translator): string {
-  switch (link.state) {
-    case "searching":
-      return t("training.link.searching");
-    case "connected":
-      return t("training.link.connected");
-    case "lost":
-      return t("training.link.lost");
-    case "failed":
-      switch (link.problem) {
-        case "permission_denied":
-          return t("training.problem.permissionDenied");
-        case "radio_off":
-          return t("training.problem.radioOff");
-        case "adapter_gone":
-          return t("training.problem.adapterGone");
-        case "stick_gone":
-          return t("training.problem.stickGone");
-        case "stick_busy":
-          return t("training.problem.stickBusy");
-        default:
-          return t("training.problem.other", { detail: link.detail ?? "" });
-      }
-  }
-}
 
 /** One device's link: a quiet line, never an alarm (drops are routine for
  * some trainers and the ride keeps recording). */
 function Links({ live }: { live: TrainingLive }) {
   const t = useT();
-  const roleLabel = { trainer: t("training.role.trainer"), pedals: t("training.role.pedals"), strap: t("training.role.strap") };
   return (
     <ul className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted" aria-label={t("training.links")}>
       {live.links.map((link) => (
         <li key={link.role} data-state={link.state}>
-          <span className="text-faint">{roleLabel[link.role]}</span>{" "}
+          <span className="text-faint">{roleText(link.role, t)}</span>{" "}
           {link.name && (
             <span translate="no" className="text-ink">
               {link.name}{" "}
@@ -92,6 +69,8 @@ function Tile({ label, value, note }: { label: string; value: string; note?: Rea
 export function LiveRide({ live }: { live: TrainingLive }) {
   const t = useT();
   const finishedRide = useFinished();
+  const fullscreen = useRideViewStore((s) => s.fullscreen);
+  const setFullscreen = useRideViewStore((s) => s.setFullscreen);
   const { data: ftp } = useQuery({ queryKey: ["trainingFtp"], queryFn: api.trainingFtp });
 
   const qc = useQueryClient();
@@ -146,107 +125,135 @@ export function LiveRide({ live }: { live: TrainingLive }) {
   const speed = live.speed_kmh == null ? null : live.speed_kmh / 3.6;
   const pairing = live.phase === "pairing";
   const ending = live.phase === "finishing" || finish.isPending || discard.isPending;
+  // Full screen (#408): only while a route is ridden. The window
+  // follows changes of it, never a mount, so a window the rider made full
+  // screen themselves is left alone, and StrictMode's double mount is a no-op.
+  const showFullscreen = fullscreen && !ending && live.sim != null;
+  const wasFullscreen = useRef(false);
+  useEffect(() => {
+    if (showFullscreen !== wasFullscreen.current) windowFullscreen(showFullscreen);
+    wasFullscreen.current = showFullscreen;
+  }, [showFullscreen]);
+  // This screen left with the window still full (another page, the session
+  // gone): the window goes back, and the next ride starts in the panel.
+  useEffect(
+    () => () => {
+      if (!wasFullscreen.current) return;
+      wasFullscreen.current = false;
+      windowFullscreen(false);
+      setFullscreen(false);
+    },
+    [setFullscreen],
+  );
+  // The ride ended under it: the next one starts in the panel.
+  useEffect(() => {
+    if (fullscreen && (ending || live.sim == null)) setFullscreen(false);
+  }, [fullscreen, ending, live.sim, setFullscreen]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Links live={live} />
-        {live.profile && (
-          <span className="text-xs text-faint">
-            {t("training.profile")} <span translate="no">{live.profile}</span>
-          </span>
+    <>
+      {/* Covered by full screen: Tab must not reach what is not seen. */}
+      <div className="flex flex-col gap-4" inert={showFullscreen}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Links live={live} />
+          {live.profile && (
+            <span className="text-xs text-faint">
+              {t("training.profile")} <span translate="no">{live.profile}</span>
+            </span>
+          )}
+        </div>
+
+        {pairing && <p className="text-sm text-muted">{t("training.pairing.hint")}</p>}
+        {live.phase === "paused" && <p className="text-sm font-medium">{t("training.paused")}</p>}
+        {ending && <p className="text-sm text-muted">{t("training.finishing")}</p>}
+        {live.phase === "finishing" && live.release_unconfirmed && (
+          <p className="text-sm px-3 py-2 rounded-field bg-warn-soft">{t("training.releaseUnconfirmed")}</p>
         )}
-      </div>
-
-      {pairing && <p className="text-sm text-muted">{t("training.pairing.hint")}</p>}
-      {live.phase === "paused" && <p className="text-sm font-medium">{t("training.paused")}</p>}
-      {ending && <p className="text-sm text-muted">{t("training.finishing")}</p>}
-      {live.phase === "finishing" && live.release_unconfirmed && (
-        <p className="text-sm px-3 py-2 rounded-field bg-warn-soft">{t("training.releaseUnconfirmed")}</p>
-      )}
-      {live.slept_s > 0 && (
-        <p className="text-sm px-3 py-2 rounded-field bg-warn-soft">{t("training.slept", { duration: formatDuration(live.slept_s) })}</p>
-      )}
-      {live.warnings.map((why) => (
-        <p key={why} className="text-sm px-3 py-2 rounded-field bg-warn-soft">
-          {t("training.journalWarning", { why })}
-        </p>
-      ))}
-      {error != null && <p className="text-sm text-danger">{errorText(error)}</p>}
-
-      {/* A route (SIM) or ERG and its workouts: one drives the trainer at a time. */}
-      {!ending && live.sim != null && <SimPanel sim={live.sim} />}
-      {!ending && live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
-      {!ending && live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
-      {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker pairing={pairing} />}
-      {!ending && <PluginDevices devices={live.devices} />}
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Tile label={t("training.metric.power")} value={formatPower(live.watts)} note={powerNote ?? trainerNote} />
-        <Tile
-          label={t("training.metric.cadence")}
-          value={live.cadence_rpm == null ? "--" : formatWhole(live.cadence_rpm, "rpm")}
-        />
-        <Tile label={t("training.metric.heartRate")} value={formatHR(live.heart_rate)} />
-        <Tile label={t("training.metric.speed")} value={formatSpeed(speed)} />
-        <Tile label={t("training.metric.time")} value={formatDuration(live.ride_s)} />
-        <Tile label={t("training.metric.distance")} value={formatDistance(live.distance_m)} />
-        <Tile label={t("training.metric.lap", { lap: live.lap })} value={formatDuration(live.lap_s)} />
-        <Tile label={t("training.metric.avgPower")} value={formatPower(live.avg_watts)} />
-      </div>
-
-      {/* The ride's controls, centred under it (#325). */}
-      <div className="flex flex-wrap justify-center gap-2">
-        {pairing ? (
-          <>
-            <button
-              className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
-              disabled={!canBegin(live) || begin.isPending || choosing}
-              onClick={() => begin.mutate()}
-            >
-              {t("training.start")}
-            </button>
-            <button
-              className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
-              disabled={leave.isPending}
-              onClick={() => leave.mutate()}
-            >
-              {t("training.disconnect")}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
-              disabled={ending || live.phase === "paused"}
-              onClick={() => quick.mutate(api.trainingLap)}
-            >
-              {t("training.lap")}
-            </button>
-            <button
-              className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
-              disabled={ending}
-              onClick={() => quick.mutate(live.phase === "paused" ? api.trainingResume : api.trainingPause)}
-            >
-              {live.phase === "paused" ? t("training.resume") : t("training.pause")}
-            </button>
-            <button
-              className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
-              disabled={ending}
-              onClick={() => finish.mutate()}
-            >
-              {t("training.finish")}
-            </button>
-            <button
-              className="px-4 py-1.5 rounded-field border border-border-2 text-muted text-sm font-medium hover:text-ink hover:bg-card-2 disabled:opacity-50"
-              disabled={ending}
-              onClick={() => void askDiscard()}
-            >
-              {t("training.discard")}
-            </button>
-          </>
+        {live.slept_s > 0 && (
+          <p className="text-sm px-3 py-2 rounded-field bg-warn-soft">{t("training.slept", { duration: formatDuration(live.slept_s) })}</p>
         )}
+        {live.warnings.map((why) => (
+          <p key={why} className="text-sm px-3 py-2 rounded-field bg-warn-soft">
+            {t("training.journalWarning", { why })}
+          </p>
+        ))}
+        {error != null && <p className="text-sm text-danger">{errorText(error)}</p>}
+
+        {/* A route (SIM) or ERG and its workouts: one drives the trainer at a time. */}
+        {!ending && live.sim != null && <SimPanel sim={live.sim} />}
+        {!ending && live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
+        {!ending && live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
+        {!ending && live.sim == null && live.erg == null && (live.workout == null || live.workout.done) && <CoursePicker pairing={pairing} />}
+        {!ending && <PluginDevices devices={live.devices} />}
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <Tile label={t("training.metric.power")} value={formatPower(live.watts)} note={powerNote ?? trainerNote} />
+          <Tile
+            label={t("training.metric.cadence")}
+            value={live.cadence_rpm == null ? "--" : formatWhole(live.cadence_rpm, "rpm")}
+          />
+          <Tile label={t("training.metric.heartRate")} value={formatHR(live.heart_rate)} />
+          <Tile label={t("training.metric.speed")} value={formatSpeed(speed)} />
+          <Tile label={t("training.metric.time")} value={formatDuration(live.ride_s)} />
+          <Tile label={t("training.metric.distance")} value={formatDistance(live.distance_m)} />
+          <Tile label={t("training.metric.lap", { lap: live.lap })} value={formatDuration(live.lap_s)} />
+          <Tile label={t("training.metric.avgPower")} value={formatPower(live.avg_watts)} />
+        </div>
+
+        {/* The ride's controls, centred under it (#325). */}
+        <div className="flex flex-wrap justify-center gap-2">
+          {pairing ? (
+            <>
+              <button
+                className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
+                disabled={!canBegin(live) || begin.isPending || choosing}
+                onClick={() => begin.mutate()}
+              >
+                {t("training.start")}
+              </button>
+              <button
+                className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
+                disabled={leave.isPending}
+                onClick={() => leave.mutate()}
+              >
+                {t("training.disconnect")}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
+                disabled={ending || live.phase === "paused"}
+                onClick={() => quick.mutate(api.trainingLap)}
+              >
+                {t("training.lap")}
+              </button>
+              <button
+                className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
+                disabled={ending}
+                onClick={() => quick.mutate(live.phase === "paused" ? api.trainingResume : api.trainingPause)}
+              >
+                {live.phase === "paused" ? t("training.resume") : t("training.pause")}
+              </button>
+              <button
+                className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
+                disabled={ending}
+                onClick={() => finish.mutate()}
+              >
+                {t("training.finish")}
+              </button>
+              <button
+                className="px-4 py-1.5 rounded-field border border-border-2 text-muted text-sm font-medium hover:text-ink hover:bg-card-2 disabled:opacity-50"
+                disabled={ending}
+                onClick={() => void askDiscard()}
+              >
+                {t("training.discard")}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-    </div>
+      {showFullscreen && <RideFullscreen live={live} />}
+    </>
   );
 }

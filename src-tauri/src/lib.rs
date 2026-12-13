@@ -560,6 +560,10 @@ pub fn run() {
                                 .status(200)
                                 .header("Content-Type", "image/png")
                                 .header("Cache-Control", "max-age=86400")
+                                // The 3D view (#408) fetches tiles and draws
+                                // them with WebGL: a cross-origin image needs
+                                // CORS to be a texture. Tiles are public.
+                                .header("Access-Control-Allow-Origin", "*")
                                 .body(data)
                                 .unwrap(),
                         );
@@ -568,6 +572,8 @@ pub fn run() {
                         responder.respond(
                             tauri::http::Response::builder()
                                 .status(404)
+                                // So a fetch sees the 404, not a CORS failure (status 0).
+                                .header("Access-Control-Allow-Origin", "*")
                                 .body(Vec::new())
                                 .unwrap(),
                         );
@@ -762,6 +768,7 @@ pub fn run() {
             commands::training::training_start_workout,
             commands::training::training_course_candidates,
             commands::training::training_course,
+            commands::training::training_sim_track,
             commands::training::training_start_course,
             commands::training::training_set_difficulty,
             commands::training::training_set_gears,
@@ -793,15 +800,18 @@ pub fn run() {
         });
 }
 
-/// Map a layer ID to its upstream tile URL.
-/// Tile layers we serve — the single source of truth for both cache-path
-/// validation and upstream URL selection.
-const VALID_TILE_LAYERS: [&str; 5] = ["osm", "topo", "cycling", "satellite", "dark"];
-
+/// Map a layer ID to its upstream tile URL: the one list of the layers we
+/// serve, for both cache-path validation and upstream URL selection.
 fn tile_upstream_url(layer: &str, z: u32, x: u32, y: u32) -> Result<String, String> {
     match layer {
         "osm" => Ok(format!(
             "https://tile.openstreetmap.org/{}/{}/{}.png",
+            z, x, y
+        )),
+        // Elevation for the 3D route view (#408): AWS Terrain Tiles,
+        // Terrarium encoding, open data without a key.
+        "dem" => Ok(format!(
+            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{}/{}/{}.png",
             z, x, y
         )),
         "topo" => Ok(format!(
@@ -856,7 +866,9 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
         return Err(format!("Expected layer/z/x/y or z/x/y, got: {}", clean));
     };
 
-    if !VALID_TILE_LAYERS.contains(&layer) {
+    // One list: the layers `tile_upstream_url` knows (#408 — a second list
+    // of names once refused a layer the URL table had).
+    if tile_upstream_url(layer, 0, 0, 0).is_err() {
         return Err(format!("Unknown tile layer: {}", layer));
     }
     Ok((layer.to_string(), z, x, y))
@@ -956,11 +968,15 @@ mod tile_tests {
 
     #[test]
     fn upstream_url_for_each_valid_layer_and_reject_unknown() {
-        for layer in VALID_TILE_LAYERS {
+        // The layers, written out: one the URL table knows is one a tile URI
+        // may name (#408), and no other.
+        for layer in ["osm", "topo", "cycling", "satellite", "dark", "dem"] {
             let url = tile_upstream_url(layer, 3, 1, 2).unwrap();
             assert!(url.starts_with("https://"), "{layer} → {url}");
+            assert_eq!(parse_tile_uri(&format!("tile://localhost/{layer}/3/1/2.png")).unwrap().0, layer);
         }
         assert!(tile_upstream_url("nope", 3, 1, 2).is_err());
+        assert!(parse_tile_uri("tile://localhost/nope/3/1/2.png").is_err());
     }
 }
 

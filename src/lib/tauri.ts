@@ -3,6 +3,7 @@ import { ALL_SCOPES } from "./encryptionScopes";
 import type {
   CommandError,
   CourseCandidate,
+  SimTrack,
   FoundPluginDevice,
   CoursePreview,
   CourseSource,
@@ -381,6 +382,7 @@ export const api = {
   trainingStartWorkout: (path: string) => invoke<void>("training_start_workout", { path }),
   trainingCourseCandidates: (query: string) => invoke<CourseCandidate[]>("training_course_candidates", { query }),
   trainingCourse: (source: CourseSource) => invoke<CoursePreview>("training_course", { source }),
+  trainingSimTrack: () => invoke<SimTrack | null>("training_sim_track"),
   trainingStartCourse: (source: CourseSource, startM: number, finishM: number, gearId: string | null) =>
     invoke<void>("training_start_course", { source, startM, finishM, gearId }),
   trainingSetDifficulty: (pct: number) => invoke<void>("training_set_difficulty", { pct }),

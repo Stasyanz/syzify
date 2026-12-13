@@ -20,7 +20,7 @@ use super::vault_busy_in;
 use crate::error::CommandError;
 use crate::models::training::{
     AntKeyStatus, CourseCandidate, CoursePreview, CourseSample, CourseSource, FinishKind, Found, FoundDevice, FoundPluginDevice, PendingRide, SensorRole,
-    StickProblem, TrainingFinish, TrainingLive, TrainingPhase, WorkoutList,
+    SimTrack, StickProblem, TrainingFinish, TrainingLive, TrainingPhase, WorkoutList,
 };
 use crate::state::{AppState, SingleFlightGuard};
 use crate::trainer::awake::KeepAwake;
@@ -780,6 +780,35 @@ pub async fn training_course<R: Runtime>(source: CourseSource, app: AppHandle<R>
     .await.map_err(|e| e.to_string())?
 }
 
+/// How far, metres, the drawn track may stray from the course's points.
+const TRACK_TOLERANCE_M: f64 = 1.5;
+
+/// The course the SIM ride follows, for the screen (#408): every bend of it,
+/// for a line on the road and a camera that turns with it, and to draw the
+/// map again after the screen was reloaded mid-ride. None without a session
+/// or a course. Simplified off the ride's loop.
+#[tauri::command]
+pub async fn training_sim_track<R: Runtime>(app: AppHandle<R>) -> Result<Option<SimTrack>, CommandError> {
+    let plan = match ask(&app, Order::SimPlan).await {
+        Ok(plan) => plan,
+        Err(e) if e.code == no_session().code => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some((course_id, plan)) = plan else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let course = &plan.course;
+        Some(SimTrack {
+            course_id,
+            start_on_source_m: course.start_on_source_m(),
+            total_m: course.total_m(),
+            has_elevation: course.has_elevation(),
+            points: course.track(TRACK_TOLERANCE_M),
+        })
+    })
+    .await
+    .map_err(|e| CommandError::from(e.to_string()))
+}
+
 fn preview(course: &Course, name: Option<String>) -> CoursePreview {
     let points = course
         .sample(PREVIEW_POINTS)
@@ -1341,6 +1370,8 @@ mod tests {
         }
         assert_eq!(training_shift(24, handle.clone()).unwrap_err().code, Some("training.none"), "the table's span is a shift");
         assert_eq!(training_shift(-24, handle.clone()).unwrap_err().code, Some("training.none"));
+        // No session: no track, and no error (#408).
+        assert_eq!(block_on(training_sim_track(handle.clone())).unwrap(), None);
 
         let clock = StepClock::new();
         clock.stop_at.store(3_000, Ordering::SeqCst);
@@ -1352,6 +1383,11 @@ mod tests {
         let live = wait_for(&app, |l| l.sim.is_some_and(|s| s.difficulty == 80 && s.distance_m > 0.0));
         let sim = live.sim.unwrap();
         assert!((sim.distance_m + sim.distance_left_m - 2_000.0).abs() < 2.0, "{sim:?}");
+        // The track of the stretch ridden (#408): from 0, its whole length, ends kept.
+        let track = block_on(training_sim_track(handle.clone())).unwrap().expect("a track");
+        assert_eq!(track.points.first().map(|p| p.distance_m), Some(0.0));
+        assert!((track.total_m - 2_000.0).abs() < 2.0 && track.points.last().is_some_and(|p| (p.distance_m - track.total_m).abs() < 1e-6));
+        assert_eq!((track.start_on_source_m, track.course_id), (0.0, sim.course_id));
         // Virtual gears (#384): on, shifted (a gear, measured or not), shown
         // and shifted by one; off.
         training_set_gears(true, handle.clone()).unwrap();
@@ -1364,6 +1400,8 @@ mod tests {
         wait_for(&app, |l| l.sim.is_some_and(|s| s.gears.is_none()));
         training_clear_course(handle.clone()).unwrap();
         wait_for(&app, |l| l.sim.is_none());
+        // The course gone: no track.
+        assert_eq!(block_on(training_sim_track(handle.clone())).unwrap(), None);
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         block_on(training_discard(handle)).unwrap();
     }

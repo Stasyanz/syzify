@@ -7,13 +7,18 @@ import { formatNumber, formatPercent, useT } from "../../lib/i18n";
 import type { SimLive } from "../../lib/types";
 import { useGearsStore } from "../../stores/gearsStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
+import { useRideViewStore } from "../../stores/rideViewStore";
 import { Toggle } from "../ui/Toggle";
-import { shiftForKey } from "./gearKeys";
-import { CourseMap } from "./CourseMap";
+import { isLetterKey, isRideKey, shiftForKey } from "./gearKeys";
+import { RideMap } from "./RideMap";
+import { simStateText } from "./rideText";
+import { useSimTrack } from "./useSimTrack";
 import { CourseProfile } from "./CourseProfile";
 
 /** The slider sends the difficulty this long after it stops, ms. */
 const SEND_AFTER_MS = 300;
+
+const VIEW_BUTTON = "px-2 py-1 rounded-field border border-border-2 text-xs hover:bg-card-2";
 
 /** The course under way (#366): where the rider is on the map and the
  * profile, the grade, the speed and what is left, the trainer's
@@ -21,6 +26,11 @@ const SEND_AFTER_MS = 300;
 export function SimPanel({ sim }: { sim: SimLive }) {
   const t = useT();
   const course = useSimCourseStore((s) => s.course);
+  const view3d = useRideViewStore((s) => s.view3d);
+  const setView3d = useRideViewStore((s) => s.setView3d);
+  const { track, error: trackError } = useSimTrack(sim);
+  const fullscreen = useRideViewStore((s) => s.fullscreen);
+  const setFullscreen = useRideViewStore((s) => s.setFullscreen);
   // The slider is the rider's until the backend has the value it shows.
   const [difficulty, setDifficulty] = useState(sim.difficulty);
   const send = useMutation({ mutationFn: (pct: number) => api.trainingSetDifficulty(pct) });
@@ -63,21 +73,49 @@ export function SimPanel({ sim }: { sim: SimLive }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [gearsOn, shiftBy]);
+  // F: full screen; M: 3D or flat (#408). A held key switches once.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const full = isLetterKey(e, "f");
+      if ((!full && !isLetterKey(e, "m")) || e.repeat || !isRideKey(e)) return;
+      e.preventDefault();
+      const view = useRideViewStore.getState();
+      if (full) view.setFullscreen(!view.fullscreen);
+      else view.setView3d(!view.view3d);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const setCourse = useSimCourseStore((s) => s.setCourse);
+  const ended = useRef(false);
   const end = useMutation({
     mutationFn: () => api.trainingClearCourse(),
-    onSuccess: () => setCourse(null),
+    onSuccess: () => {
+      ended.current = true;
+      setCourse(null);
+    },
   });
+  // The screen reloaded mid-ride lost its course (#408): the ride's own
+  // course comes back from the backend, the ridden stretch from 0. Not one
+  // the rider has just ended.
+  const lostCourse = course == null;
+  useEffect(() => {
+    if (lostCourse && track && !ended.current) {
+      setCourse({ preview: { name: null, total_m: track.total_m, has_elevation: track.has_elevation, points: track.points }, start: 0, finish: track.total_m });
+    }
+  }, [lostCourse, track, setCourse]);
 
   const at = course ? course.start + sim.distance_m : undefined;
-  const state =
-    sim.state === "waiting"
-      ? t("training.sim.waiting")
-      : sim.state === "finished"
-        ? t("training.sim.finished")
-        : sim.state === "unsupported"
-          ? t("training.sim.unsupported")
-          : null;
+  const state = simStateText(sim, t);
+  // A track that did not come matters only when there is no other line to draw.
+  const refused = send.error ?? end.error ?? gears.error ?? shift.error ?? (lostCourse && !end.isSuccess ? trackError : null);
+  const refusal = refused == null ? null : errorText(refused);
+  // Full screen covers this panel: it says the refusal too.
+  const setRefusal = useRideViewStore((s) => s.setRefusal);
+  useEffect(() => {
+    setRefusal(refusal);
+    return () => setRefusal(null);
+  }, [refusal, setRefusal]);
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.sim.title")}>
       <span className="text-xs uppercase tracking-wide text-faint">{t("training.sim.title")}</span>
@@ -88,7 +126,17 @@ export function SimPanel({ sim }: { sim: SimLive }) {
       )}
       {course && (
         <>
-          <CourseMap points={course.preview.points} window={course} rider={{ lat: sim.lat, lon: sim.lon }} />
+          <div className="flex justify-end gap-2">
+            <button type="button" className={VIEW_BUTTON} onClick={() => setFullscreen(true)}>
+              {t("training.view.fullscreen")}
+            </button>
+            <button type="button" className={VIEW_BUTTON} onClick={() => setView3d(!view3d)} translate="no">
+              {view3d ? "2D" : "3D"}
+            </button>
+          </div>
+          {/* One map at a time: full screen has its own. */}
+          {!fullscreen && <RideMap sim={sim} course={course} />}
+          <span className="text-xs text-muted">{t("training.view.keys")}</span>
           <CourseProfile points={course.preview.points} window={course} at={at} label={t("training.course.profile")} />
         </>
       )}
@@ -172,9 +220,9 @@ export function SimPanel({ sim }: { sim: SimLive }) {
           {t("training.sim.end")}
         </button>
       </div>
-      {(send.error ?? end.error ?? gears.error ?? shift.error) != null && (
+      {refusal != null && (
         <p className="text-sm text-danger" role="alert">
-          {errorText(send.error ?? end.error ?? gears.error ?? shift.error)}
+          {refusal}
         </p>
       )}
     </section>

@@ -4,7 +4,7 @@ import { render, cleanup, fireEvent, screen, waitFor, act } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { api } from "../lib/tauri";
-import type { FoundDevice, LinkStatus, PendingRide, StickProblem, TrainingLive, WorkoutFile, WorkoutLive } from "../lib/types";
+import type { FoundDevice, LinkStatus, PendingRide, StickProblem, TrainingLive, WorkoutFile, WorkoutLive, SimLive } from "../lib/types";
 import { useLanguageStore } from "../lib/i18n";
 import { useToastStore } from "../stores/toastStore";
 import { commandError } from "../test/commandError";
@@ -47,10 +47,14 @@ vi.mock("../lib/tauri", () => ({
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 
+const win = vi.hoisted(() => ({ setSimpleFullscreen: vi.fn(() => Promise.resolve()), setFocus: vi.fn(() => Promise.resolve()) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
+
 const confirmMock = vi.fn<(opts: unknown) => Promise<boolean>>();
 vi.mock("../stores/confirmStore", () => ({ confirmDialog: (opts: unknown) => confirmMock(opts) }));
 
 import { Training } from "./Training";
+import { useRideViewStore } from "../stores/rideViewStore";
 
 const mocked = vi.mocked(api);
 
@@ -94,6 +98,21 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     ...over,
   };
 }
+
+const routeLive: SimLive = {
+  course_id: 1,
+  state: "riding",
+  distance_m: 1_200,
+  distance_left_m: 3_800,
+  speed_kmh: 24,
+  lat: 45,
+  lon: 7,
+  elevation_m: 900,
+  grade_pct: 6,
+  trainer_grade_pct: 3,
+  difficulty: 50,
+  gears: null,
+};
 
 function pending(over: Partial<PendingRide> = {}): PendingRide {
   return { start_unix: 1_794_420_000, ride_s: 1800, locked: false, sealed_elsewhere: false, unreadable: null, ...over };
@@ -842,27 +861,65 @@ describe("A route (#366)", () => {
   });
 
   it("shows the route under way in place of ERG and the workouts", () => {
-    hook.live = live({
-      sim: {
-        state: "riding",
-        distance_m: 1_200,
-        distance_left_m: 3_800,
-        speed_kmh: 24,
-        lat: 45,
-        lon: 7,
-        elevation_m: 900,
-        grade_pct: 6,
-        trainer_grade_pct: 3,
-        difficulty: 50,
-        gears: null,
-      },
-    });
+    hook.live = live({ sim: routeLive });
     renderPage();
     expect(screen.getByRole("region", { name: "Route" })).toBeTruthy();
     expect(screen.getByText("3.80 km")).toBeTruthy();
     expect(screen.queryByText("Hold a power")).toBeNull();
     expect(screen.queryByRole("region", { name: "Workouts" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
+  });
+
+  it("fills the screen while a route is ridden, and gives it back when it is left or the route ends (#408)", () => {
+    hook.live = live({ sim: routeLive });
+    const { again } = renderPage();
+    const full = () => screen.queryByRole("region", { name: "Indoor ride" });
+    // The window is the rider's until they ask.
+    expect(win.setSimpleFullscreen).not.toHaveBeenCalled();
+    expect(full()).toBeNull();
+    fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+    expect(full()).toBeTruthy();
+    expect(win.setSimpleFullscreen.mock.calls).toEqual([[true]]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(full()).toBeNull();
+    expect(win.setSimpleFullscreen.mock.calls).toEqual([[true], [false]]);
+    // The route ends under it: back to the panel, and the next one starts there.
+    fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+    hook.live = live();
+    again();
+    expect(full()).toBeNull();
+    expect(win.setSimpleFullscreen.mock.calls.slice(2)).toEqual([[true], [false]]);
+    expect(useRideViewStore.getState().fullscreen).toBe(false);
+  });
+
+  it("leaves the window alone when the page is left without full screen (#408)", () => {
+    hook.live = live({ sim: routeLive });
+    renderPage();
+    fireEvent.click(screen.getByText("go elsewhere"));
+    expect(win.setSimpleFullscreen).not.toHaveBeenCalled();
+  });
+
+  it("gives the screen back when the ride is being saved, and when the page is left (#408)", () => {
+    hook.live = live({ sim: routeLive });
+    const { again } = renderPage();
+    const full = () => screen.queryByRole("region", { name: "Indoor ride" });
+    const panel = () => screen.getByRole("region", { name: "Route" }).parentElement!;
+    expect(panel().inert).toBe(false);
+    fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+    // What is covered takes no Tab.
+    expect(panel().inert).toBe(true);
+    hook.live = live({ sim: routeLive, phase: "finishing" });
+    again();
+    expect(full()).toBeNull();
+    expect(useRideViewStore.getState().fullscreen).toBe(false);
+    expect(win.setSimpleFullscreen.mock.calls).toEqual([[true], [false]]);
+
+    hook.live = live({ sim: routeLive });
+    again();
+    fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+    fireEvent.click(screen.getByText("go elsewhere"));
+    expect(win.setSimpleFullscreen.mock.calls.slice(2)).toEqual([[true], [false]]);
+    expect(useRideViewStore.getState().fullscreen).toBe(false);
   });
 });
 

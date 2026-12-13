@@ -1245,6 +1245,8 @@ export interface FoundPluginDevice {
 
 /** What a SIM ride shows (#366). Distances are from the chosen start. */
 export interface SimLive {
+  /** Which course: a new one has another number. */
+  course_id: number;
   state: "waiting" | "riding" | "paused" | "finished" | "unsupported";
   distance_m: number;
   distance_left_m: number;
@@ -1292,6 +1294,16 @@ export interface CourseSample {
   lon: number;
   elevation_m: number;
   grade_pct: number;
+}
+
+/** The course a SIM ride follows (#408): its own points, simplified, from 0
+ * at the stretch's start, as the ride counts its distance. */
+export interface SimTrack {
+  course_id: number;
+  start_on_source_m: number;
+  total_m: number;
+  has_elevation: boolean;
+  points: CourseSample[];
 }
 
 /** A course as the screen draws it: a sample of it, the ends included. */
