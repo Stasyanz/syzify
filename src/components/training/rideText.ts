@@ -1,5 +1,6 @@
 import type { Translator } from "../../lib/i18n";
 import type { LinkStatus, SimLive } from "../../lib/types";
+import type { SatelliteRefusal } from "../../stores/rideViewStore";
 
 /** What the ride panel and the full-screen view (#408) both say of the ride. */
 
@@ -45,4 +46,11 @@ export function simStateText(sim: SimLive, t: Translator): string | null {
     default:
       return null;
   }
+}
+
+/** Why the satellite went back to the map (#418). Esri does not say what it
+ * answers past a month's free tiles, so that is a guess, and said as one. */
+export function satelliteRefusalText({ code, message }: SatelliteRefusal, t: Translator): string {
+  if (code === 498 || code === 499) return t("training.view.satelliteKeyDead");
+  return t("training.view.satelliteRefused", { detail: message ? `${code}, ${message}` : String(code) });
 }

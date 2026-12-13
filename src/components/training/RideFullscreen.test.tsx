@@ -102,6 +102,14 @@ describe("RideFullscreen (#408)", () => {
     useRideViewStore.setState({ refusal: null });
     rerender(<RideFullscreen live={live({ phase: "paused" })} />);
     expect(screen.getByRole("status").textContent).toBe("Paused");
+    // A satellite key that stopped working (#418), and one refused for now.
+    act(() => useRideViewStore.setState({ satelliteRefusal: { code: 499, message: "" } }));
+    expect(screen.getByRole("status").textContent).toContain("Esri no longer takes the satellite key");
+    act(() => useRideViewStore.setState({ satelliteRefusal: { code: 403, message: "Over the limit" } }));
+    expect(screen.getByRole("status").textContent).toContain("Esri refused the satellite imagery (403, Over the limit).");
+    act(() => useRideViewStore.setState({ satelliteRefusal: { code: 429, message: "" } }));
+    expect(screen.getByRole("status").textContent).toContain("(429)");
+    act(() => useRideViewStore.setState({ satelliteRefusal: null }));
     // The finish says the pause itself.
     useRideViewStore.setState({ refusal: null });
     rerender(<RideFullscreen live={live({ phase: "paused", sim: { ...sim, state: "finished" } })} />);

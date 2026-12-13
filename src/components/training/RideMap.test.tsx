@@ -6,7 +6,7 @@ import { useLanguageStore } from "../../lib/i18n";
 import type { SimLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 
-vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null) } }));
+vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null), satelliteKeyKnown: vi.fn().mockResolvedValue(false) } }));
 vi.mock("./CourseMap", () => ({ CourseMap: ({ fill }: { fill?: boolean }) => <div data-testid="map" data-fill={String(fill)} /> }));
 // The 3D view's file does not load, or breaks as it does.
 vi.mock("./Course3D", () => {

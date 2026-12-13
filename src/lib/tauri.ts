@@ -156,6 +156,11 @@ export const api = {
   clearTileCache: () =>
     invoke<void>("clear_tile_cache"),
 
+  /** Whether the user gave a key to Esri's satellite imagery (#418). */
+  satelliteKeyKnown: () => invoke<boolean>("satellite_key_known"),
+  /** Keeps the key once Esri takes it; null forgets it and its tiles. */
+  satelliteSetKey: (key: string | null) => invoke<void>("satellite_set_key", { key }),
+
   listGear: () => invoke<GearItem[]>("list_gear"),
 
   createGear: (input: GearInput) => invoke<Gear>("create_gear", { input }),

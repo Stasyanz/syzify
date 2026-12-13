@@ -33,6 +33,7 @@ use tauri::Manager;
 use error::CommandError;
 use state::AppState;
 use maps::tile_cache;
+use maps::satellite::{self, TileError};
 
 fn ensure_vault_dirs(vault_path: &Path) -> Result<(), CommandError> {
     for sub in ["raw", "tiles", "photos", "plugins"] {
@@ -550,10 +551,10 @@ pub fn run() {
             });
         })
         .register_asynchronous_uri_scheme_protocol("tile", |ctx, request, responder| {
-            let vault_path = ctx.app_handle().state::<AppState>().vault_path.clone();
+            let app = ctx.app_handle().clone();
             std::thread::spawn(move || {
                 let uri = request.uri().to_string();
-                responder.respond(tile_response(handle_tile_request(&vault_path, &uri)));
+                responder.respond(tile_response(handle_tile_request(&app.state::<AppState>(), satellite::UPSTREAM, &uri)));
             });
         })
         .setup(|app| {
@@ -673,6 +674,8 @@ pub fn run() {
             commands::segments::get_segment_efforts,
             commands::tiles::get_tile_cache_info,
             commands::tiles::clear_tile_cache,
+            commands::tiles::satellite_key_known,
+            commands::tiles::satellite_set_key,
             commands::gear::list_gear,
             commands::gear::create_gear,
             commands::gear::update_gear,
@@ -843,7 +846,7 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
 
     // One list: the layers `tile_upstream_url` knows (#408 — a second list
     // of names once refused a layer the URL table had).
-    if tile_upstream_url(layer, 0, 0, 0).is_err() {
+    if layer != satellite::LAYER && tile_upstream_url(layer, 0, 0, 0).is_err() {
         return Err(format!("Unknown tile layer: {}", layer));
     }
     Ok((layer.to_string(), z, x, y))
@@ -852,26 +855,53 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
 /// What a tile request is answered with. The 3D view (#408) fetches tiles and
 /// draws them with WebGL: a cross-origin image needs CORS to be a texture,
 /// and a fetch of a tile that did not come sees the 404, not a CORS failure
-/// (status 0). Tiles are public.
-fn tile_response(tile: Result<Vec<u8>, String>) -> tauri::http::Response<Vec<u8>> {
+/// (status 0). Tiles are public. A satellite key refused (#418) is a 403 with
+/// Esri's code and words, for the view to say. The satellite's own tiles are
+/// kept by us alone, for the time Esri allows: not by the web view too.
+fn tile_response(tile: Result<Tile, TileError>) -> tauri::http::Response<Vec<u8>> {
     let answer = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
     match tile {
-        Ok(data) => answer.status(200).header("Content-Type", "image/png").header("Cache-Control", "max-age=86400").body(data),
-        Err(_) => answer.status(404).body(Vec::new()),
+        Ok(Tile { data, keep }) => answer
+            .status(200)
+            .header("Content-Type", if data.starts_with(&[0xFF, 0xD8]) { "image/jpeg" } else { "image/png" })
+            .header("Cache-Control", if keep { "max-age=86400" } else { "no-store" })
+            .body(data),
+        Err(TileError::Refused { code, message }) => answer
+            .status(403)
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .body(serde_json::json!({ "code": code, "message": message }).to_string().into_bytes()),
+        Err(TileError::None(_)) => answer.status(404).body(Vec::new()),
     }
     .unwrap()
 }
 
+/// A tile, and whether the web view may keep it as well.
+struct Tile {
+    data: Vec<u8>,
+    keep: bool,
+}
+
 /// Handle a tile://localhost/{layer}/{z}/{x}/{y} request.
 /// Checks cache first, downloads from upstream if not cached.
-fn handle_tile_request(vault_path: &Path, uri: &str) -> Result<Vec<u8>, String> {
-    let (layer, z, x, y) = parse_tile_uri(uri)?;
-    let layer = layer.as_str();
+/// The satellite (`esri`, #418) has a key, times and refusals of its own.
+fn handle_tile_request(state: &AppState, satellite_base: &str, uri: &str) -> Result<Tile, TileError> {
+    let (layer, z, x, y) = parse_tile_uri(uri).map_err(TileError::None)?;
+    let tiles_dir = state.vault_path.join("tiles");
+    if layer == satellite::LAYER {
+        let key = commands::tiles::satellite_key(state).map_err(TileError::None)?;
+        let key = key.ok_or_else(|| TileError::Refused { code: 499, message: "no key".into() })?;
+        let data = satellite::tile(satellite_base, &tiles_dir, &state.db, &key, (z, x, y))?;
+        return Ok(Tile { data, keep: false });
+    }
+    let data = open_tile(&tiles_dir, &layer, (z, x, y)).map_err(TileError::None)?;
+    Ok(Tile { data, keep: true })
+}
 
-    let tiles_dir = vault_path.join("tiles");
-
+/// A tile of a layer open to all: the cache's, else the server's, kept.
+fn open_tile(tiles_dir: &Path, layer: &str, (z, x, y): (u32, u32, u32)) -> Result<Vec<u8>, String> {
     // Check cache
-    if let Some(cached_path) = tile_cache::get_cached_tile(&tiles_dir, layer, z, x, y) {
+    if let Some(cached_path) = tile_cache::get_cached_tile(tiles_dir, layer, z, x, y) {
         let mut data = Vec::new();
         std::fs::File::open(&cached_path)
             .and_then(|mut f| f.read_to_end(&mut data))
@@ -931,15 +961,46 @@ mod tile_tests {
     #[test]
     fn a_tile_and_a_missing_one_are_both_readable_across_origins() {
         let header = |r: &tauri::http::Response<Vec<u8>>, name: &str| r.headers().get(name).map(|v| v.to_str().unwrap().to_string());
-        let tile = tile_response(Ok(vec![1, 2, 3]));
+        let tile = tile_response(Ok(Tile { data: vec![1, 2, 3], keep: true }));
         assert_eq!((tile.status().as_u16(), tile.body().as_slice()), (200, &[1, 2, 3][..]));
         assert_eq!(header(&tile, "Content-Type").as_deref(), Some("image/png"));
         assert_eq!(header(&tile, "Cache-Control").as_deref(), Some("max-age=86400"));
         assert_eq!(header(&tile, "Access-Control-Allow-Origin").as_deref(), Some("*"));
-        let missing = tile_response(Err("no network".into()));
+        let missing = tile_response(Err(TileError::None("no network".into())));
         assert_eq!((missing.status().as_u16(), missing.body().len()), (404, 0));
         assert_eq!(header(&missing, "Access-Control-Allow-Origin").as_deref(), Some("*"));
         assert_eq!(header(&missing, "Cache-Control"), None, "asked for again next time");
+        // The satellite's: not kept by the web view, a refusal with its code.
+        let satellite = tile_response(Ok(Tile { data: satellite::fake::JPEG.to_vec(), keep: false }));
+        assert_eq!(header(&satellite, "Content-Type").as_deref(), Some("image/jpeg"));
+        assert_eq!(header(&satellite, "Cache-Control").as_deref(), Some("no-store"));
+        let refused = tile_response(Err(TileError::Refused { code: 498, message: "Token Invalid.".into() }));
+        assert_eq!(refused.status().as_u16(), 403);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(refused.body()).unwrap(), serde_json::json!({ "code": 498, "message": "Token Invalid." }));
+        assert_eq!(header(&refused, "Access-Control-Allow-Origin").as_deref(), Some("*"));
+        assert_eq!(header(&refused, "Cache-Control").as_deref(), Some("no-store"));
+    }
+
+    /// The satellite's tiles come with the user's key or not at all (#418);
+    /// the other layers' from the cache as before.
+    #[test]
+    fn a_satellite_tile_needs_the_users_key() {
+        use satellite::fake::{esri, JPEG};
+        let vault = crate::test_support::ScratchDir::new("tile_request");
+        let mut state = crate::test_support::app_state_on(crate::db::test_db());
+        state.vault_path = vault.to_path_buf();
+        let (base, asked) = esri(vec![("200 OK", "", JPEG)]);
+        let get = |uri: &str| handle_tile_request(&state, &base, uri);
+        assert!(matches!(get("tile://localhost/esri/3/4/2.png"), Err(TileError::Refused { code: 499, .. })));
+        satellite::keep_key(&state.db.lock().unwrap(), None, "my-key").unwrap();
+        let tile = get("tile://localhost/esri/3/4/2.png").ok().unwrap();
+        assert_eq!((tile.data.as_slice(), tile.keep), (JPEG, false));
+        assert!(asked.lock().unwrap()[0].starts_with("GET /tile/3/2/4?"), "row before column");
+
+        tile_cache::save_tile(&vault.join("tiles"), "osm", 3, 4, 2, b"map").unwrap();
+        let tile = get("tile://localhost/osm/3/4/2.png").ok().unwrap();
+        assert_eq!((tile.data.as_slice(), tile.keep), (&b"map"[..], true));
+        assert!(matches!(get("tile://localhost/nope/3/4/2.png"), Err(TileError::None(_))));
     }
 
     #[test]

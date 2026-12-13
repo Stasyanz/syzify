@@ -23,6 +23,44 @@ pub fn save_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32, data: &[
     Ok(path)
 }
 
+/// Until when (Unix seconds) a tile may be shown without asking, and the
+/// server's mark of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub until: u64,
+    pub etag: Option<String>,
+}
+
+/// A tile kept with its time, if both are there.
+pub fn get_dated_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32) -> Option<(Vec<u8>, Kept)> {
+    let path = tile_path(tiles_dir, layer, z, x, y);
+    let kept = fs::read_to_string(path.with_extension("kept")).ok()?;
+    let (until, etag) = kept.split_once('\n')?;
+    let kept = Kept { until: until.parse().ok()?, etag: (!etag.is_empty()).then(|| etag.to_string()) };
+    Some((fs::read(path).ok()?, kept))
+}
+
+/// Keeps a tile with its time. The time goes first and comes back last: a
+/// tile half written has none, and is asked for again.
+pub fn save_dated_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32, data: &[u8], kept: &Kept) -> Result<(), String> {
+    drop_dated_tile(tiles_dir, layer, z, x, y)?;
+    let path = save_tile(tiles_dir, layer, z, x, y, data)?;
+    let text = format!("{}\n{}", kept.until, kept.etag.as_deref().unwrap_or_default());
+    fs::write(path.with_extension("kept"), text).map_err(|e| format!("Failed to write tile: {}", e))
+}
+
+/// Forgets a tile and its time.
+pub fn drop_dated_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32) -> Result<(), String> {
+    let path = tile_path(tiles_dir, layer, z, x, y);
+    for file in [path.with_extension("kept"), path] {
+        match fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Failed to remove tile: {}", e)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Get total cache size in bytes.
 pub fn cache_size_bytes(tiles_dir: &Path) -> u64 {
     if !tiles_dir.exists() {
@@ -84,6 +122,30 @@ mod tests {
         // Different layer should not find the tile
         assert!(get_cached_tile(&tmp, "topo", 10, 500, 300).is_none());
 
+    }
+
+    #[test]
+    fn a_dated_tile_is_one_with_its_time() {
+        let scratch = crate::test_support::ScratchDir::new("tile_dated");
+        let get = || get_dated_tile(&scratch, "esri", 3, 4, 2);
+        assert_eq!(get(), None);
+        for etag in [Some("\"one\"".to_string()), None] {
+            let kept = Kept { until: 1_800_000_000, etag };
+            save_dated_tile(&scratch, "esri", 3, 4, 2, b"picture", &kept).unwrap();
+            assert_eq!(get(), Some((b"picture".to_vec(), kept)));
+        }
+        // Without its time, or with a broken one, it is none.
+        let time = scratch.join("esri/3/4/2.kept");
+        fs::write(&time, "soon\n").unwrap();
+        assert_eq!(get(), None);
+        fs::remove_file(&time).unwrap();
+        assert_eq!(get(), None);
+        drop_dated_tile(&scratch, "esri", 3, 4, 2).unwrap();
+        assert!(!scratch.join("esri/3/4/2.png").exists());
+        drop_dated_tile(&scratch, "esri", 3, 4, 2).unwrap();
+        // One that cannot be taken away is said.
+        fs::create_dir_all(scratch.join("esri/3/4/2.png")).unwrap();
+        assert!(drop_dated_tile(&scratch, "esri", 3, 4, 2).is_err());
     }
 
     #[test]

@@ -51,6 +51,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../components/settings/VaultLocation", () => ({ VaultLocation: () => <div>VAULT LOCATION</div> }));
 vi.mock("../components/settings/MonitoringData", () => ({ MonitoringData: () => <div>MONITORING DATA</div> }));
 vi.mock("../components/settings/WatchFolders", () => ({ WatchFolders: () => <div>WATCH FOLDERS</div> }));
+vi.mock("../components/settings/SatelliteKey", () => ({ SatelliteKey: () => <div className="sl">SATELLITE KEY</div> }));
 vi.mock("../components/settings/Garage", () => ({ Garage: () => <div>GARAGE</div> }));
 vi.mock("../components/settings/PluginRegistry", () => ({ PluginRegistry: () => <div>PLUGIN REGISTRY</div> }));
 vi.mock("../components/settings/UpdateCheck", () => ({ UpdateCheck: () => <div>UPDATE CHECK</div> }));
@@ -148,6 +149,7 @@ describe("SettingsPage tabs", () => {
       "Activities per page",
       "Automatic location names",
       "Import Activities",
+      "SATELLITE KEY",
       "Map tile cache",
     ]);
     await waitFor(() => expect(screen.getByText(/Cached map tiles on disk: 2 KB/)).toBeTruthy());
@@ -183,6 +185,7 @@ describe("SettingsPage tabs", () => {
       "Automatic location names",
       "Import Activities",
       "Runkeeper import",
+      "SATELLITE KEY",
       "Map tile cache",
     ]);
     expect(screen.getByText(/Runkeeper export · \.zip/)).toBeTruthy();
@@ -459,6 +462,7 @@ describe("SettingsPage tabs", () => {
         "Тренировок на странице",
         "Автоматические названия мест",
         "Импорт тренировок",
+        "SATELLITE KEY",
         "Кэш карты",
       ]);
       await waitFor(() => expect(screen.getByText("Тайлы карты на диске: 2 KB")).toBeTruthy());

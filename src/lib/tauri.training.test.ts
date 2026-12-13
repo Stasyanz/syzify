@@ -40,6 +40,9 @@ describe("training api wrappers (#273)", () => {
     await api.trainingStartWorkout("user/ss.zwo");
     expect(mocked).toHaveBeenLastCalledWith("training_start_workout", { path: "user/ss.zwo" });
 
+    await api.satelliteSetKey("k");
+    expect(mocked).toHaveBeenLastCalledWith("satellite_set_key", { key: "k" });
+
     const bare = [
       [api.trainingBegin, "training_begin"],
       [api.trainingLap, "training_lap"],
@@ -54,6 +57,7 @@ describe("training api wrappers (#273)", () => {
       [api.trainingWorkouts, "training_workouts"],
       [api.trainingAntKey, "training_ant_key"],
       [api.trainingSimTrack, "training_sim_track"],
+      [api.satelliteKeyKnown, "satellite_key_known"],
     ] as const;
     for (const [call, command] of bare) {
       await call();

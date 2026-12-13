@@ -7,7 +7,7 @@ import { useT } from "../../lib/i18n";
 import type { CourseSample } from "../../lib/types";
 import { headingAt, pointAt, riderDistance, turnShare, turnToward } from "./courseCamera";
 import { isLetterKey, isRideKey } from "./gearKeys";
-import { OSM_CREDIT, TERRAIN_CREDIT } from "./mapCredits";
+import { OSM_CREDIT, SATELLITE_CREDIT, TERRAIN_CREDIT } from "./mapCredits";
 import { TILE_SCHEME, loadTile } from "./mapTiles";
 
 // The worker from the app's own origin: no blob: worker, so the CSP keeps
@@ -52,13 +52,20 @@ function riderFeature(lon: number, lat: number) {
   return { type: "Feature" as const, properties: {}, geometry: { type: "Point" as const, coordinates: [lon, lat] } };
 }
 
-function style(points: CourseSample[], window: { start: number; finish: number }, rider: { lon: number; lat: number }): StyleSpecification {
+function style(
+  points: CourseSample[],
+  window: { start: number; finish: number },
+  rider: { lon: number; lat: number },
+  satellite: boolean,
+): StyleSpecification {
   const tiles = (layer: string) => [`${TILE_SCHEME}://${layer}/{z}/{x}/{y}`];
   const ride = points.filter((p) => p.distance_m >= window.start && p.distance_m <= window.finish);
   return {
     version: 8,
     sources: {
-      osm: { type: "raster", tiles: tiles("osm"), tileSize: 256, maxzoom: 19, attribution: OSM_CREDIT },
+      ground: satellite
+        ? { type: "raster", tiles: tiles("esri"), tileSize: 256, maxzoom: 19, attribution: SATELLITE_CREDIT }
+        : { type: "raster", tiles: tiles("osm"), tileSize: 256, maxzoom: 19, attribution: OSM_CREDIT },
       dem: {
         type: "raster-dem",
         tiles: tiles("dem"),
@@ -72,8 +79,9 @@ function style(points: CourseSample[], window: { start: number; finish: number }
       rider: { type: "geojson", data: riderFeature(rider.lon, rider.lat) },
     },
     layers: [
-      { id: "osm", type: "raster", source: "osm" },
-      { id: "hills", type: "hillshade", source: "dem", paint: { "hillshade-exaggeration": 0.35 } },
+      { id: "ground", type: "raster", source: "ground" },
+      // A photograph has the sun's own shadows.
+      ...(satellite ? [] : [{ id: "hills", type: "hillshade" as const, source: "dem", paint: { "hillshade-exaggeration": 0.35 } }]),
       { id: "course", type: "line", source: "course", paint: { "line-color": "#8a8a8a", "line-width": 3, "line-opacity": 0.6 } },
       { id: "ride", type: "line", source: "ride", paint: { "line-color": "#e07040", "line-width": 6 } },
       {
@@ -93,13 +101,16 @@ export interface Course3DProps {
   rider: { distance_m: number; speed_kmh: number };
   /** The whole screen, edge to edge; else a card on a page. */
   fill?: boolean;
+  /** Satellite imagery in place of the map, and the button that changes it
+   * (#418); none without the rider's key. */
+  satellite?: { on: boolean; toggle: () => void };
   /** It cannot be drawn here (no WebGL), and why. */
   onFail: (why: string) => void;
 }
 
 /** The ride's course in 3D, the camera chasing the rider (#408). The default
  * export, so `RideMap` loads it, and MapLibre with it, only when asked for. */
-export default function Course3D({ points, window, rider, fill = false, onFail }: Course3DProps) {
+export default function Course3D({ points, window, rider, fill = false, satellite, onFail }: Course3DProps) {
   const t = useT();
   const box = useRef<HTMLDivElement>(null);
   const fail = useRef(onFail);
@@ -170,6 +181,7 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
     report.current = { distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() };
   }, [rider.distance_m, rider.speed_kmh]);
 
+  const imagery = satellite?.on ?? false;
   useEffect(() => {
     if (!box.current || points.length < 2) return;
     let m: MapLibreMap;
@@ -177,7 +189,7 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
       const start = pointAt(points, report.current.distance);
       m = new MapLibreMap({
         container: box.current,
-        style: style(points, window, start),
+        style: style(points, window, start, imagery),
         center: [start.lon, start.lat],
         zoom: zoomRef.current,
         pitch: PITCH,
@@ -215,9 +227,9 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
       cancelAnimationFrame(frame);
       m.remove();
     };
-    // A new course or window rebuilds the map; the rider moves within it.
+    // A new course, window or ground rebuilds the map; the rider moves within it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [points, window.start, window.finish]);
+  }, [points, window.start, window.finish, imagery]);
 
   // The flat map's own buttons (Leaflet's, as App.css colors them), in the
   // same corner: switching 2D and 3D moves nothing.
@@ -242,6 +254,19 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
           −
         </button>
       </div>
+      {satellite && (
+        <button
+          type="button"
+          className="absolute top-[84px] left-2.5 px-2 py-1 rounded border-2 border-black/20 bg-clip-padding bg-card text-ink text-xs font-medium hover:bg-card-2"
+          onClick={satellite.toggle}
+          aria-keyshortcuts="S"
+        >
+          {satellite.on ? t("training.view.map") : t("training.view.satellite")}
+          <span className="ml-1.5 text-muted" aria-hidden="true" translate="no">
+            S
+          </span>
+        </button>
+      )}
     </div>
   );
 }

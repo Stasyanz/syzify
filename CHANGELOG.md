@@ -30,6 +30,14 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The terrain's heights are downloaded as map tiles are, from the AWS open
   data set, and cached with them. After a reload of the screen mid-ride the
   map comes back by itself.
+- Satellite imagery in the 3D ride view (#418), with a key of your own:
+  make an API key in a free ArcGIS Location Platform account and paste it in
+  Settings → General. S, or the button on the map, then switches between the
+  map and the satellite. The key is checked before it is saved, and
+  encrypted with the vault when encryption is on. Imagery on disk is shown
+  for as long as Esri allows, then checked with Esri again; it is deleted
+  when you remove the key. If the key stops working the view says so and
+  goes back to the map.
 - Space pauses an indoor ride and rides on again, full screen too, with or
   without a route.
 - Virtual gears on a route (#384), for a trainer with a single cog such as

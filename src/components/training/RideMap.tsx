@@ -1,11 +1,15 @@
 import { Suspense, lazy, useEffect, useState, type ComponentType } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n";
+import { api } from "../../lib/tauri";
 import type { SimLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import type { RiddenCourse } from "../../stores/simCourseStore";
 import { errorText } from "../../lib/errors";
 import type { Course3DProps } from "./Course3D";
 import { CourseMap } from "./CourseMap";
+import { isLetterKey, isRideKey } from "./gearKeys";
+import { satelliteRefusalText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
 
 // MapLibre is big, and most rides never open it.
@@ -22,6 +26,37 @@ function notLoaded(e: unknown) {
   };
 }
 
+/** How long a satellite key refused is said, ms: long enough to read between
+ * two efforts. */
+const SAY_REFUSAL_MS = 20_000;
+
+/** The satellite's switch in 3D (#418), if the rider gave a key: the button
+ * and S. And a key that stopped working, forgotten once it was said. */
+function useSatellite(view3d: boolean): Course3DProps["satellite"] {
+  const { data: known = false } = useQuery({ queryKey: ["satelliteKey"], queryFn: () => api.satelliteKeyKnown(), enabled: view3d });
+  const on = useRideViewStore((s) => s.satellite);
+  const setSatellite = useRideViewStore((s) => s.setSatellite);
+  const refusal = useRideViewStore((s) => s.satelliteRefusal);
+  const forget = useRideViewStore((s) => s.forgetSatelliteRefusal);
+  useEffect(() => {
+    if (!refusal) return;
+    const id = setTimeout(forget, SAY_REFUSAL_MS);
+    return () => clearTimeout(id);
+  }, [refusal, forget]);
+  const offered = known && view3d;
+  useEffect(() => {
+    if (!offered) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isLetterKey(e, "s") || e.repeat || !isRideKey(e)) return;
+      e.preventDefault();
+      setSatellite(!on);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [offered, on, setSatellite]);
+  return offered ? { on, toggle: () => setSatellite(!on) } : undefined;
+}
+
 /** The map of a SIM ride, flat or 3D as the rider chose (#408), in the route
  * panel and full screen alike. It draws the ride's own track once the backend
  * gave it (every bend, from 0 at the stretch's start), until then the
@@ -32,6 +67,8 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
   const view3d = useRideViewStore((s) => s.view3d);
   const { track } = useSimTrack(sim);
   const [failed, setFailed] = useState<string | null>(null);
+  const satellite = useSatellite(view3d && failed === null);
+  const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
   const window = track ? { start: 0, finish: track.total_m } : course;
   const height = fill ? "100%" : undefined;
@@ -43,8 +80,15 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
           window={window}
           rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh }}
           fill={fill}
+          satellite={satellite}
           onFail={setFailed}
         />
+        {/* Full screen says it among its notes. */}
+        {refusal && !fill && (
+          <p className="text-sm text-muted" role="status">
+            {satelliteRefusalText(refusal, t)}
+          </p>
+        )}
       </Suspense>
     );
   }

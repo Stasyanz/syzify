@@ -13,7 +13,7 @@ import { commandError } from "../../test/commandError";
 import { SimPanel } from "./SimPanel";
 
 vi.mock("../../lib/tauri", () => ({
-  api: { trainingSetDifficulty: vi.fn(), trainingClearCourse: vi.fn(), trainingSetGears: vi.fn(), trainingShift: vi.fn(), trainingSimTrack: vi.fn() },
+  api: { trainingSetDifficulty: vi.fn(), trainingClearCourse: vi.fn(), trainingSetGears: vi.fn(), trainingShift: vi.fn(), trainingSimTrack: vi.fn(), satelliteKeyKnown: vi.fn().mockResolvedValue(false) },
 }));
 vi.mock("./CourseMap", () => ({
   CourseMap: ({ rider, points, window: w }: { rider?: { lat: number; lon: number }; points: unknown[]; window: { start: number; finish: number } }) => (

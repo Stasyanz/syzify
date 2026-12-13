@@ -6,7 +6,7 @@ import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { RideMap } from "./RideMap";
 import { RoadAhead } from "./RoadAhead";
-import { linkText, roleText, simStateText } from "./rideText";
+import { linkText, roleText, satelliteRefusalText, simStateText } from "./rideText";
 
 function Tile({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
   return (
@@ -25,6 +25,7 @@ function Tile({ label, value, big = false }: { label: string; value: string; big
 function Notes({ live }: { live: TrainingLive }) {
   const t = useT();
   const refusal = useRideViewStore((s) => s.refusal);
+  const satelliteRefusal = useRideViewStore((s) => s.satelliteRefusal);
   const { sim } = live;
   // The finish says itself that the ride is paused.
   const paused = live.phase === "paused" && sim?.state !== "finished";
@@ -34,6 +35,7 @@ function Notes({ live }: { live: TrainingLive }) {
     ...live.links.filter((l) => l.state !== "connected").map((l) => `${roleText(l.role, t)}: ${linkText(l, t)}`),
     ...live.warnings.map((why) => t("training.journalWarning", { why })),
     refusal,
+    satelliteRefusal && satelliteRefusalText(satelliteRefusal, t),
   ].filter((note) => note != null);
   if (!paused && notes.length === 0) return null;
   return (

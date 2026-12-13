@@ -127,6 +127,33 @@ describe("Course3D (#408)", () => {
     expect(next).toBeNull();
   });
 
+  it("lays the map or the satellite on the terrain, with that one's credit, and offers the other (#418)", () => {
+    const toggle = vi.fn();
+    const at = { distance_m: 500, speed_kmh: 0 };
+    const tree = (on?: boolean) => (
+      <Course3D points={points} window={whole} rider={at} satellite={on == null ? undefined : { on, toggle }} onFail={onFail} />
+    );
+    type Style = { sources: { ground: { tiles: string[]; attribution: string } }; layers: { id: string }[] };
+    const style = () => map().options.style as unknown as Style;
+    const { rerender } = render(tree());
+    expect(screen.queryByRole("button", { name: "Satellite" })).toBeNull();
+    rerender(tree(false));
+    expect(gl.FakeMap.made).toHaveLength(1);
+    expect(style().sources.ground.tiles[0]).toContain("//osm/");
+    expect(style().sources.ground.attribution).toContain("OpenStreetMap");
+    // Its key is on it.
+    expect(screen.getByRole("button", { name: "Satellite" }).textContent).toBe("SatelliteS");
+    fireEvent.click(screen.getByRole("button", { name: "Satellite" }));
+    expect(toggle).toHaveBeenCalledTimes(1);
+    rerender(tree(true));
+    expect(gl.FakeMap.made.map((m) => m.removed)).toEqual([true, false]);
+    expect(style().sources.ground.tiles[0]).toContain("//esri/");
+    expect(style().sources.ground.attribution).toMatch(/Powered by .*Esri.*Vantor/);
+    // No shading over a photograph's own shadows.
+    expect(style().layers.map((l) => l.id)).toEqual(["ground", "course", "ride", "rider"]);
+    expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
+  });
+
   it("zooms by the buttons, the wheel and the keys, within its limits", () => {
     const { container } = render(<Course3D points={points} window={whole} rider={{ distance_m: 0, speed_kmh: 0 }} fill onFail={onFail} />);
     const settle = () => {
@@ -214,7 +241,7 @@ describe("Course3D (#408)", () => {
   it("credits whoever the ground and the terrain come from, with a link", () => {
     render(view(0));
     const credit = (s: string) => (map().options.style.sources[s] as { attribution?: string }).attribution;
-    expect(credit("osm")).toContain('href="https://www.openstreetmap.org/copyright"');
+    expect(credit("ground")).toContain('href="https://www.openstreetmap.org/copyright"');
     expect(credit("dem")).toContain("joerd/blob/master/docs/attribution.md");
   });
 

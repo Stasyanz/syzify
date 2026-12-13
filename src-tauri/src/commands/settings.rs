@@ -15,14 +15,25 @@ use crate::import::watcher;
 use crate::state::AppState;
 use crate::vault;
 
+/// The satellite key (#418) sits among the settings, but is neither shown nor
+/// set as one: it has commands of its own, which check and seal it.
+fn not_a_secret(key: &str) -> Result<(), CommandError> {
+    if key == crate::maps::satellite::SETTING {
+        return Err("This setting has commands of its own".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_setting(key: String, state: State<AppState>) -> Result<Option<String>, CommandError> {
+    not_a_secret(&key)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     Ok(db::settings::get_setting(&conn, &key).map_err(|e| e.to_string())?)
 }
 
 #[tauri::command]
 pub fn set_setting(key: String, value: String, state: State<AppState>) -> Result<(), CommandError> {
+    not_a_secret(&key)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     Ok(db::settings::set_setting(&conn, &key, &value).map_err(|e| e.to_string())?)
 }
@@ -649,15 +660,17 @@ fn disable_has_only_the_lock_left(state: &AppState, key: &[u8; 32]) -> Result<bo
         return Ok(false);
     }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    Ok(crate::plugins::secrets::decrypt_all(&conn, key).is_ok())
+    Ok(crate::plugins::secrets::decrypt_all(&conn, key).is_ok() && crate::maps::satellite::unseal_key(&conn, key).is_ok())
 }
 
-/// Seal every plaintext plugin secret under the vault key (idempotent:
+/// Seal every plaintext plugin secret, and the user's satellite key (#418),
+/// under the vault key (idempotent:
 /// sealed rows are skipped). Runs when encryption is turned on and on every
 /// unlock, so a secret stored during an enable, or left plain by a crash,
 /// never stays in the clear inside an encrypted vault.
 fn seal_plain_secrets(state: &AppState, key: &[u8; 32]) -> Result<usize, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    crate::maps::satellite::seal_key(&conn, key)?;
     crate::plugins::secrets::encrypt_all(&conn, key)
 }
 
@@ -1077,6 +1090,7 @@ fn disable_encryption_core(password: &str, state: &AppState) -> Result<(), Comma
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         crate::plugins::secrets::decrypt_all(&conn, &key).map_err(secrets_refusal)?;
+        crate::maps::satellite::unseal_key(&conn, &key)?;
     }
 
     // Turn every scope OFF in the lock up front (keeping it on disk for its
@@ -2027,8 +2041,11 @@ mod tests {
             let conn = state.db.lock().unwrap();
             db::plugins::upsert_plugin(&conn, &test_plugin("com.test.sync")).unwrap();
             crate::plugins::secrets::set(&conn, None, "com.test.sync", "token", "oauth-1").unwrap();
+            // And the user's satellite key (#418).
+            crate::maps::satellite::keep_key(&conn, None, "esri-1").unwrap();
         }
         assert_eq!(secret_row(&state), (b"oauth-1".to_vec(), false));
+        let satellite = |state: &AppState, key: Option<&[u8; 32]>| crate::maps::satellite::key(&state.db.lock().unwrap(), key).unwrap();
 
         enable_encryption_core("pw", scopes, &state).unwrap();
 
@@ -2040,6 +2057,7 @@ mod tests {
         let key = state.encryption_key.lock().unwrap().unwrap();
         let (blob, sealed) = secret_row(&state);
         assert!(sealed && !blob.windows(5).any(|w| w == b"oauth"));
+        assert_eq!((satellite(&state, None), satellite(&state, Some(&key)).as_deref()), (None, Some("esri-1")));
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(
@@ -2078,6 +2096,7 @@ mod tests {
 
         // Secrets are back in the clear, readable without a key.
         assert_eq!(secret_row(&state), (b"oauth-1".to_vec(), false));
+        assert_eq!(satellite(&state, None).as_deref(), Some("esri-1"));
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(
@@ -2637,6 +2656,21 @@ mod tests {
         assert!(db_usable(&state));
     }
 
+    /// The satellite key (#418) is neither shown nor set past its own command.
+    #[test]
+    fn the_satellite_key_is_no_setting_to_read_or_write() {
+        let vault = ScratchDir::new("settings_secret");
+        let app = crate::test_support::mock_app_at(&vault);
+        let name = crate::maps::satellite::SETTING;
+        crate::maps::satellite::keep_key(&app.state::<AppState>().db.lock().unwrap(), None, "esri-1").unwrap();
+        assert!(get_setting(name.into(), app.state()).is_err());
+        assert!(set_setting(name.into(), "plain:mine".into(), app.state()).is_err());
+        set_setting("theme".into(), "dark".into(), app.state()).unwrap();
+        assert_eq!(get_setting("theme".into(), app.state()).unwrap().as_deref(), Some("dark"));
+        let key = crate::maps::satellite::key(&app.state::<AppState>().db.lock().unwrap(), None).unwrap();
+        assert_eq!(key.as_deref(), Some("esri-1"));
+    }
+
     /// The case #351 is about: a Disable crashed with everything decrypted
     /// and only the lock left. The unlock finishes it, and says so.
     #[test]
@@ -2699,6 +2733,7 @@ mod tests {
             let conn = state.db.lock().unwrap();
             db::plugins::upsert_plugin(&conn, &test_plugin("com.test.sync")).unwrap();
             crate::plugins::secrets::set(&conn, Some(&key), "com.test.sync", "token", "t").unwrap();
+            crate::maps::satellite::keep_key(&conn, Some(&key), "esri-1").unwrap();
         }
         crash_mid_disable(&vault, scopes);
         {
@@ -2740,6 +2775,8 @@ mod tests {
         assert!(unlock_vault_core("pw", &state).unwrap());
         assert!(crypto::read_vault_lock(&vault).unwrap().is_none());
         assert_eq!(plain_secrets(&state), 1);
+        // The satellite key too (#418): its vault key is gone with the lock.
+        assert_eq!(crate::maps::satellite::key(&state.db.lock().unwrap(), None).unwrap().as_deref(), Some("esri-1"));
         assert!(!vault.join("raw/half.fit.syzify-part").exists(), "a half-written file goes");
     }
 

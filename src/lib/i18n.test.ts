@@ -321,6 +321,8 @@ describe("the dictionaries", () => {
       "settings.tab.garage", "plugins.page.fallbackName", "settings.garage.title",
       // A trade name (#277).
       "training.setup.viaBle",
+      // The same word (#418).
+      "training.view.satellite",
     ],
   };
 
