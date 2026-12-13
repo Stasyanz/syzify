@@ -53,6 +53,7 @@ describe("training api wrappers (#273)", () => {
       [api.trainingPending, "training_pending"],
       [api.trainingWorkouts, "training_workouts"],
       [api.trainingAntKey, "training_ant_key"],
+      [api.trainingSimTrack, "training_sim_track"],
     ] as const;
     for (const [call, command] of bare) {
       await call();

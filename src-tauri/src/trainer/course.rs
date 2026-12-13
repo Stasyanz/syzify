@@ -452,6 +452,9 @@ mod tests {
         assert!(t.windows(2).all(|w| w[0].distance_m < w[1].distance_m));
         // A tighter tolerance keeps more, never fewer.
         assert!(hump.track(0.2).len() >= t.len());
+        // With next to none, neighbours on the course's own grid stay.
+        let close = hump.track(0.001);
+        assert!(close.windows(2).any(|w| w[1].distance_m - w[0].distance_m <= STEP_M + 1e-9), "{}", close.len());
     }
 
     /// A straight road north from (45, 7), a fix every `step` metres, with

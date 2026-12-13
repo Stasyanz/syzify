@@ -553,32 +553,7 @@ pub fn run() {
             let vault_path = ctx.app_handle().state::<AppState>().vault_path.clone();
             std::thread::spawn(move || {
                 let uri = request.uri().to_string();
-                match handle_tile_request(&vault_path, &uri) {
-                    Ok(data) => {
-                        responder.respond(
-                            tauri::http::Response::builder()
-                                .status(200)
-                                .header("Content-Type", "image/png")
-                                .header("Cache-Control", "max-age=86400")
-                                // The 3D view (#408) fetches tiles and draws
-                                // them with WebGL: a cross-origin image needs
-                                // CORS to be a texture. Tiles are public.
-                                .header("Access-Control-Allow-Origin", "*")
-                                .body(data)
-                                .unwrap(),
-                        );
-                    }
-                    Err(_) => {
-                        responder.respond(
-                            tauri::http::Response::builder()
-                                .status(404)
-                                // So a fetch sees the 404, not a CORS failure (status 0).
-                                .header("Access-Control-Allow-Origin", "*")
-                                .body(Vec::new())
-                                .unwrap(),
-                        );
-                    }
-                }
+                responder.respond(tile_response(handle_tile_request(&vault_path, &uri)));
             });
         })
         .setup(|app| {
@@ -874,6 +849,19 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
     Ok((layer.to_string(), z, x, y))
 }
 
+/// What a tile request is answered with. The 3D view (#408) fetches tiles and
+/// draws them with WebGL: a cross-origin image needs CORS to be a texture,
+/// and a fetch of a tile that did not come sees the 404, not a CORS failure
+/// (status 0). Tiles are public.
+fn tile_response(tile: Result<Vec<u8>, String>) -> tauri::http::Response<Vec<u8>> {
+    let answer = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+    match tile {
+        Ok(data) => answer.status(200).header("Content-Type", "image/png").header("Cache-Control", "max-age=86400").body(data),
+        Err(_) => answer.status(404).body(Vec::new()),
+    }
+    .unwrap()
+}
+
 /// Handle a tile://localhost/{layer}/{z}/{x}/{y} request.
 /// Checks cache first, downloads from upstream if not cached.
 fn handle_tile_request(vault_path: &Path, uri: &str) -> Result<Vec<u8>, String> {
@@ -938,6 +926,21 @@ fn dirs_next_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tile_tests {
     use super::*;
+
+    /// The 3D view reads tiles as textures (#408): both answers let it.
+    #[test]
+    fn a_tile_and_a_missing_one_are_both_readable_across_origins() {
+        let header = |r: &tauri::http::Response<Vec<u8>>, name: &str| r.headers().get(name).map(|v| v.to_str().unwrap().to_string());
+        let tile = tile_response(Ok(vec![1, 2, 3]));
+        assert_eq!((tile.status().as_u16(), tile.body().as_slice()), (200, &[1, 2, 3][..]));
+        assert_eq!(header(&tile, "Content-Type").as_deref(), Some("image/png"));
+        assert_eq!(header(&tile, "Cache-Control").as_deref(), Some("max-age=86400"));
+        assert_eq!(header(&tile, "Access-Control-Allow-Origin").as_deref(), Some("*"));
+        let missing = tile_response(Err("no network".into()));
+        assert_eq!((missing.status().as_u16(), missing.body().len()), (404, 0));
+        assert_eq!(header(&missing, "Access-Control-Allow-Origin").as_deref(), Some("*"));
+        assert_eq!(header(&missing, "Cache-Control"), None, "asked for again next time");
+    }
 
     #[test]
     fn parse_tile_uri_layered_and_legacy() {

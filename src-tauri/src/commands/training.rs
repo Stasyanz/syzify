@@ -790,9 +790,8 @@ const TRACK_TOLERANCE_M: f64 = 1.5;
 #[tauri::command]
 pub async fn training_sim_track<R: Runtime>(app: AppHandle<R>) -> Result<Option<SimTrack>, CommandError> {
     let plan = match ask(&app, Order::SimPlan).await {
-        Ok(plan) => plan,
         Err(e) if e.code == no_session().code => return Ok(None),
-        Err(e) => return Err(e),
+        plan => plan?,
     };
     let Some((course_id, plan)) = plan else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
