@@ -73,6 +73,10 @@ interface MapContainerProps {
   /** Leaflet's own +/− buttons, titled in English; a map that names them
    * in the interface language turns them off and adds a <ZoomControl>. */
   zoomControl?: boolean;
+  /** Leaflet's own keys once the map has focus: the arrows pan, +/− zoom,
+   * and no one else on the page hears them. Off where the page has keys of
+   * its own. Read once, at mount, as every option here. */
+  keyboard?: boolean;
   children?: ReactNode;
 }
 
@@ -85,6 +89,7 @@ export function MapContainer({
   attributionControl = true,
   maxZoom,
   zoomControl = true,
+  keyboard = true,
   children,
 }: MapContainerProps) {
   const divRef = useRef<HTMLDivElement>(null);
@@ -92,7 +97,7 @@ export function MapContainer({
   // These props are only the map's initial state; from then on the user and
   // fitBounds drive it, so prop changes must not touch the instance — a
   // caller that needs other options remounts the container.
-  const initial = useRef({ center, zoom, scrollWheelZoom, attributionControl, maxZoom, zoomControl });
+  const initial = useRef({ center, zoom, scrollWheelZoom, attributionControl, maxZoom, zoomControl, keyboard });
 
   useEffect(() => {
     const el = divRef.current;

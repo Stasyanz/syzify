@@ -40,7 +40,15 @@ export function CourseMap({
   if (all.length < 2) return null;
   return (
     <div className="rounded-lg overflow-hidden border border-border" style={{ height }} data-testid="course-map">
-      <MapContainer center={all[0]} zoom={13} style={{ height: "100%", width: "100%" }} scrollWheelZoom={false} zoomControl={false}>
+      {/* On a ride the arrows and +/− shift the gears: Leaflet would keep them once the map was clicked. */}
+      <MapContainer
+        center={all[0]}
+        zoom={13}
+        style={{ height: "100%", width: "100%" }}
+        scrollWheelZoom={false}
+        zoomControl={false}
+        keyboard={rider == null}
+      >
         <ZoomControl zoomInTitle={t("common.map.zoomIn")} zoomOutTitle={t("common.map.zoomOut")} />
         <TileLayer url={`${protocolBase("tile")}osm/{z}/{x}/{y}.png`} attribution="© OpenStreetMap" />
         <Polyline positions={all} color="#9ca3af" weight={3} />

@@ -78,7 +78,7 @@ describe("map/leaflet wrapper", () => {
     expect(maps[1].style.isolation).toBe("isolate");
   });
 
-  it("credits by default and caps nothing; a blank canvas drops the credit and caps the zoom", () => {
+  it("credits by default, caps nothing and has its keys; a blank canvas drops the credit, caps the zoom and leaves the keys", () => {
     let map!: L.Map;
     const { container } = render(
       <MapContainer center={[55.75, 37.62]} zoom={13}>
@@ -87,16 +87,18 @@ describe("map/leaflet wrapper", () => {
     );
     expect(container.querySelector(".leaflet-control-attribution")).toBeTruthy();
     expect(map.getMaxZoom()).toBe(Infinity);
+    expect(map.keyboard.enabled()).toBe(true);
     cleanup();
 
     const blank = render(
-      <MapContainer center={[55.75, 37.62]} zoom={13} attributionControl={false} maxZoom={18} scrollWheelZoom={false}>
+      <MapContainer center={[55.75, 37.62]} zoom={13} attributionControl={false} maxZoom={18} scrollWheelZoom={false} keyboard={false}>
         <GrabMap onMap={(m) => (map = m)} />
       </MapContainer>,
     );
     expect(blank.container.querySelector(".leaflet-control-attribution")).toBeNull();
     expect(map.getMaxZoom()).toBe(18);
     expect(map.scrollWheelZoom.enabled()).toBe(false);
+    expect(map.keyboard.enabled()).toBe(false);
   });
 
   it("moves a marker on position change without recreating its DOM node", () => {
