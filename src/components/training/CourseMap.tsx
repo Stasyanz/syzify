@@ -87,12 +87,13 @@ export function CourseMap({
   points,
   window,
   rider,
-  height = 260,
+  fill = false,
 }: {
   points: CourseSample[];
   window: { start: number; finish: number };
   rider?: { lat: number; lon: number };
-  height?: number | string;
+  /** The whole screen, edge to edge; else a card on a page. */
+  fill?: boolean;
 }) {
   const t = useT();
   const all = useMemo(() => points.map((p): [number, number] => [p.lat, p.lon]), [points]);
@@ -103,7 +104,7 @@ export function CourseMap({
   const fitted = useRef(0);
   if (all.length < 2) return null;
   return (
-    <div className="rounded-lg overflow-hidden border border-border" style={{ height }} data-testid="course-map">
+    <div className={`overflow-hidden ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 260 }} data-testid="course-map">
       {/* On a ride the arrows and +/− shift the gears: Leaflet would keep them once the map was clicked. */}
       <MapContainer
         center={all[0]}

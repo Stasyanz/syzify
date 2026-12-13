@@ -219,7 +219,9 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [points, window.start, window.finish]);
 
-  const button = "w-9 h-9 rounded-field bg-bg/80 border border-border-2 text-lg font-bold hover:bg-card-2 disabled:opacity-40";
+  // The flat map's own buttons (Leaflet's, as App.css colors them), in the
+  // same corner: switching 2D and 3D moves nothing.
+  const button = "block w-[30px] h-[30px] bg-card text-ink text-[22px] leading-none font-bold hover:bg-card-2 disabled:text-faint disabled:hover:bg-card";
   return (
     <div className={`relative overflow-hidden isolate ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 360 }} data-testid="course-3d">
       <div
@@ -228,8 +230,12 @@ export default function Course3D({ points, window, rider, fill = false, onFail }
         // which would beat a class and leave the map 0 px high.
         style={{ position: "absolute", inset: 0 }}
       />
-      <div className="absolute bottom-10 right-3 flex flex-col gap-1">
-        <button type="button" aria-label={t("common.map.zoomIn")} className={button} disabled={zoom >= ZOOM_MAX} onClick={() => setZoom(target.current + ZOOM_STEP)}>
+      <div
+        className="absolute top-2.5 left-2.5 overflow-hidden rounded border-2 border-black/20 bg-clip-padding"
+        style={{ fontFamily: "'Lucida Console', Monaco, monospace" }}
+        data-testid="zoom"
+      >
+        <button type="button" aria-label={t("common.map.zoomIn")} className={`${button} border-b border-border`} disabled={zoom >= ZOOM_MAX} onClick={() => setZoom(target.current + ZOOM_STEP)}>
           +
         </button>
         <button type="button" aria-label={t("common.map.zoomOut")} className={button} disabled={zoom <= ZOOM_MIN} onClick={() => setZoom(target.current - ZOOM_STEP)}>

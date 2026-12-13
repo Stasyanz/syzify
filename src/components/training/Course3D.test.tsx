@@ -133,6 +133,8 @@ describe("Course3D (#408)", () => {
       act(() => frames(60));
       return last().zoom;
     };
+    // In the flat map's corner.
+    expect(screen.getByTestId("zoom").className).toContain("absolute top-2.5 left-2.5 ");
     const start = settle();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(settle()).toBeCloseTo(start + 0.5, 2);

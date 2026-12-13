@@ -36,6 +36,15 @@ describe("CourseMap", () => {
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeTruthy();
   });
 
+  it("is a card on a page and fills the full screen without an edge", () => {
+    const box = () => screen.getByTestId("course-map");
+    render(<CourseMap points={along(20)} window={{ start: 0, finish: 1900 }} />);
+    expect([box().style.height, box().className.includes("border")]).toEqual(["260px", true]);
+    cleanup();
+    render(<CourseMap points={along(20)} window={{ start: 0, finish: 1900 }} fill />);
+    expect([box().style.height, box().className.includes("border")]).toEqual(["100%", false]);
+  });
+
   it("draws no ride's part when the window holds a single point, and nothing for less than a line", () => {
     const { container } = render(<CourseMap points={along(20)} window={{ start: 500, finish: 550 }} />);
     expect(container.querySelectorAll("path.leaflet-interactive").length).toBe(1);

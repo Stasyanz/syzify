@@ -7,7 +7,7 @@ import type { SimLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 
 vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null) } }));
-vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
+vi.mock("./CourseMap", () => ({ CourseMap: ({ fill }: { fill?: boolean }) => <div data-testid="map" data-fill={String(fill)} /> }));
 // The 3D view's file does not load, or breaks as it does.
 vi.mock("./Course3D", () => {
   throw new Error("no such chunk");
@@ -21,9 +21,9 @@ it("draws the flat map and says why when the 3D view does not load (#408)", asyn
   const course = { preview: { name: null, total_m: 1_000, has_elevation: true, points: [] }, start: 0, finish: 1_000 };
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <RideMap sim={{ course_id: 1, distance_m: 0, speed_kmh: 0, lat: 45, lon: 7 } as SimLive} course={course} />
+      <RideMap sim={{ course_id: 1, distance_m: 0, speed_kmh: 0, lat: 45, lon: 7 } as SimLive} course={course} fill />
     </QueryClientProvider>,
   );
-  expect(await screen.findByTestId("map")).toBeTruthy();
+  expect((await screen.findByTestId("map")).dataset.fill).toBe("true");
   expect(screen.getByRole("status").textContent).toMatch(/^The 3D view cannot be drawn here, so this is the flat map\. ./);
 });
