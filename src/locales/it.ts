@@ -1196,6 +1196,7 @@ export const it: Messages = {
   "training.devices.scan": "Trova dispositivi",
   "training.devices.scanning": "Ricerca…",
   "training.view.fullscreen": "Schermo intero",
+  "training.view.roadAhead": "La strada davanti, colorata per pendenza",
   "training.view.keys": "Tasti: F schermo intero, M 2D o 3D, ↑ ↓ zoom, Z zoom al massimo o al minimo.",
   "training.view.failed": "La vista 3D non può essere disegnata qui: questa è la mappa piana. {why}",
   "training.sim.gears": "Rapporti virtuali",

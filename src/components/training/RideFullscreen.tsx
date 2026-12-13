@@ -5,6 +5,7 @@ import type { TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { RideMap } from "./RideMap";
+import { RoadAhead } from "./RoadAhead";
 import { linkText, roleText, simStateText } from "./rideText";
 
 function Tile({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
@@ -76,7 +77,7 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
       data-ride-fullscreen=""
     >
       {course && sim && <RideMap sim={sim} course={course} fill />}
-      {/* The road's numbers, top, and what the rider must know under them. */}
+      {/* The road's numbers, top, the road ahead, and what the rider must know. */}
       <div className="absolute top-4 left-4 right-4 flex flex-col items-center gap-3 pointer-events-none">
         <div className="flex flex-wrap gap-3 justify-center">
           {sim && <Tile label={t("training.sim.grade")} value={formatGrade(sim.grade_pct)} big />}
@@ -84,6 +85,7 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
           {sim && <Tile label={t("training.sim.left")} value={formatDistance(sim.distance_left_m)} />}
           {sim?.gears?.gear != null && <Tile label={t("training.sim.gears")} value={`${sim.gears.gear}/${sim.gears.count}`} />}
         </div>
+        {sim && <RoadAhead sim={sim} />}
         <Notes live={live} />
       </div>
       {/* The rider's numbers, bottom, clear of the map's credits. */}

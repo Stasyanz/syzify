@@ -22,11 +22,14 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 - See the route you ride in 3D (#408): the map draped over the real terrain,
   with the camera behind you turning as the road does. *Full screen* puts
   the map, 3D or flat, behind large numbers: grade, speed, what is left,
-  gear, power, cadence, heart rate. Keys for a ride: F full screen, M 2D or
-  3D, ↑ ↓ zoom, Z zoom all the way. The flat map now draws every bend of the road, zooms by the same keys, and follows
-  you once you zoom in; drag it to look around. The terrain's heights are
-  downloaded as map tiles are, from the AWS open data set, and cached with
-  them. After a reload of the screen mid-ride the map comes back by itself.
+  gear, power, cadence, heart rate. Under the top row is the road ahead: the
+  next kilometre's profile, each stretch in the color of its grade, with
+  your place on it. Keys for a ride: F full screen, M 2D or 3D, ↑ ↓ zoom, Z
+  zoom all the way. The flat map now draws every bend of the road, zooms by
+  the same keys, and follows you once you zoom in; drag it to look around.
+  The terrain's heights are downloaded as map tiles are, from the AWS open
+  data set, and cached with them. After a reload of the screen mid-ride the
+  map comes back by itself.
 - Virtual gears on a route (#384), for a trainer with a single cog such as
   the Elite Avanti with Zwift Cog. Turn them on in the route's panel; the
   choice is kept for the next rides. You start in the gear nearest your

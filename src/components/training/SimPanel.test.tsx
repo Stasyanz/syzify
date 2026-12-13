@@ -127,6 +127,7 @@ describe("SimPanel", () => {
       total_m: 1_000,
       has_elevation: true,
       points: [0, 400, 1_000].map((d) => ({ distance_m: d, lat: 45 + d / 100_000, lon: 7, elevation_m: 100 + d / 100, grade_pct: 1 })),
+      profile: { distance_m: [], elevation_m: [], grade_pct: [] },
     };
     mocked.trainingSimTrack.mockResolvedValue(track);
     useSimCourseStore.setState({ course: null });
@@ -144,14 +145,14 @@ describe("SimPanel", () => {
 
   it("draws the flat map from the ride's full track once it is there, the picker's sample until then (#408)", async () => {
     const points = Array.from({ length: 50 }, (_, i) => ({ distance_m: i * 20, lat: 45 + i / 10_000, lon: 7, elevation_m: 100, grade_pct: 0 }));
-    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 980, has_elevation: true, points });
+    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 980, has_elevation: true, points, profile: { distance_m: [], elevation_m: [], grade_pct: [] } });
     renderPanel(sim());
     expect(screen.getByTestId("map").dataset.line).toBe("11 points, 500–1500");
     await vi.waitFor(() => expect(screen.getByTestId("map").dataset.line).toBe("50 points, 0–980"));
   });
 
   it("keeps the picked course when the screen has one, and asks again for a new course", async () => {
-    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 1_000, has_elevation: true, points: [] });
+    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 1_000, has_elevation: true, points: [], profile: { distance_m: [], elevation_m: [], grade_pct: [] } });
     const { again } = renderPanel(sim());
     await act(async () => {});
     expect(mocked.trainingSimTrack).toHaveBeenCalledTimes(1);
@@ -167,7 +168,7 @@ describe("SimPanel", () => {
   });
 
   it("does not bring back a course the rider has just ended", async () => {
-    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 1_000, has_elevation: true, points: preview.points });
+    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 1_000, has_elevation: true, points: preview.points, profile: { distance_m: [], elevation_m: [], grade_pct: [] } });
     renderPanel(sim());
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "End the route" }));
@@ -188,7 +189,7 @@ describe("SimPanel", () => {
 
   it("draws the ride's own track in 3D once it is there, the rider from its start (#408)", async () => {
     const points = Array.from({ length: 50 }, (_, i) => ({ distance_m: i * 20, lat: 45 + i / 10_000, lon: 7, elevation_m: 100, grade_pct: 0 }));
-    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 980, has_elevation: true, points });
+    mocked.trainingSimTrack.mockResolvedValue({ course_id: 1, start_on_source_m: 500, total_m: 980, has_elevation: true, points, profile: { distance_m: [], elevation_m: [], grade_pct: [] } });
     useRideViewStore.setState({ view3d: true });
     renderPanel(sim());
     await vi.waitFor(() => expect(screen.getByTestId("map3d").dataset.line).toBe("50 points, 0–980, rider 300, card"));
@@ -196,7 +197,7 @@ describe("SimPanel", () => {
 
   it("draws no line of another course, and says why there is none after a reload (#408)", async () => {
     const points = preview.points.slice(0, 3);
-    mocked.trainingSimTrack.mockResolvedValue({ course_id: 9, start_on_source_m: 0, total_m: 400, has_elevation: true, points });
+    mocked.trainingSimTrack.mockResolvedValue({ course_id: 9, start_on_source_m: 0, total_m: 400, has_elevation: true, points, profile: { distance_m: [], elevation_m: [], grade_pct: [] } });
     renderPanel(sim());
     await act(async () => {});
     expect(screen.getByTestId("map").dataset.line).toBe("11 points, 500–1500");

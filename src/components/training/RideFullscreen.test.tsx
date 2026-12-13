@@ -7,6 +7,7 @@ import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 
 vi.mock("./RideMap", () => ({ RideMap: ({ fill }: { fill?: boolean }) => <div data-testid="ride-map" data-fill={String(fill)} /> }));
+vi.mock("./RoadAhead", () => ({ RoadAhead: ({ sim }: { sim: SimLive }) => <div data-testid="road-ahead">{sim.distance_m}</div> }));
 
 import { RideFullscreen } from "./RideFullscreen";
 
@@ -41,12 +42,19 @@ describe("RideFullscreen (#408)", () => {
     const { rerender } = render(<RideFullscreen live={live()} />);
     expect(screen.getByTestId("ride-map").dataset.fill).toBe("true");
     for (const text of ["+5.2%", "18.0 km/h", "700 m", "16/24", "210 W", "88 rpm", "140 bpm"]) expect(screen.getByText(text), text).toBeTruthy();
+    // The road ahead right under the top row.
+    const road = screen.getByTestId("road-ahead");
+    expect(road.textContent).toBe("300");
+    expect(road.previousElementSibling?.textContent).toContain("+5.2%");
+    // Laid over the map, it leaves the map's buttons to be clicked.
+    expect(road.parentElement?.className).toContain("pointer-events-none");
     // No cadence yet, the gears off, the route over.
     rerender(<RideFullscreen live={live({ cadence_rpm: null, sim: { ...sim, gears: null } })} />);
     expect(screen.queryByText("16/24")).toBeNull();
     expect(screen.getAllByText("--").length).toBe(1);
     rerender(<RideFullscreen live={live({ sim: null })} />);
     expect(screen.queryByTestId("ride-map")).toBeNull();
+    expect(screen.queryByTestId("road-ahead")).toBeNull();
   });
 
   it("leaves by Esc or its button, not by another key", () => {

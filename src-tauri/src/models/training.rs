@@ -456,6 +456,19 @@ pub struct SimTrack {
     pub total_m: f64,
     pub has_elevation: bool,
     pub points: Vec<CourseSample>,
+    /// The road's heights and grades, all of them: `points` leaves out what a
+    /// line on a map does not need.
+    pub profile: RoadProfile,
+}
+
+/// A course's heights and grades at each of its points, in columns. `f32`:
+/// centimetres on a thousand kilometres are enough to draw, and as text it is
+/// half the length.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoadProfile {
+    pub distance_m: Vec<f32>,
+    pub elevation_m: Vec<f32>,
+    pub grade_pct: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

@@ -802,6 +802,7 @@ pub async fn training_sim_track<R: Runtime>(app: AppHandle<R>) -> Result<Option<
             total_m: course.total_m(),
             has_elevation: course.has_elevation(),
             points: course.track(TRACK_TOLERANCE_M),
+            profile: course.profile(),
         })
     })
     .await
@@ -1387,6 +1388,14 @@ mod tests {
         assert_eq!(track.points.first().map(|p| p.distance_m), Some(0.0));
         assert!((track.total_m - 2_000.0).abs() < 2.0 && track.points.last().is_some_and(|p| (p.distance_m - track.total_m).abs() < 1e-6));
         assert_eq!((track.start_on_source_m, track.course_id), (0.0, sim.course_id));
+        // And every height and grade of it, a point each 10 m.
+        let profile = &track.profile;
+        assert!(profile.distance_m.len() >= 200 && profile.distance_m.windows(2).all(|w| w[0] < w[1] && w[1] - w[0] < 10.01));
+        assert_eq!((profile.elevation_m.len(), profile.grade_pct.len()), (profile.distance_m.len(), profile.distance_m.len()));
+        assert!((f64::from(*profile.distance_m.last().unwrap()) - track.total_m).abs() < 0.1);
+        let (first, last) = (&track.points[0], track.points.last().unwrap());
+        assert_eq!((profile.elevation_m[0], profile.grade_pct[0]), (first.elevation_m as f32, first.grade_pct as f32));
+        assert_eq!(profile.elevation_m.last(), Some(&(last.elevation_m as f32)));
         // Virtual gears (#384): on, shifted (a gear, measured or not), shown
         // and shifted by one; off.
         training_set_gears(true, handle.clone()).unwrap();

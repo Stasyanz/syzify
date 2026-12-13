@@ -1304,6 +1304,14 @@ export interface SimTrack {
   total_m: number;
   has_elevation: boolean;
   points: CourseSample[];
+  profile: RoadProfile;
+}
+
+/** Every height and grade of a course, a point each 10 m, in columns. */
+export interface RoadProfile {
+  distance_m: number[];
+  elevation_m: number[];
+  grade_pct: number[];
 }
 
 /** A course as the screen draws it: a sample of it, the ends included. */

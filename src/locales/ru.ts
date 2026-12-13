@@ -1293,6 +1293,7 @@ export const ru: Messages = {
   "training.devices.scan": "Найти устройства",
   "training.devices.scanning": "Поиск…",
   "training.view.fullscreen": "На весь экран",
+  "training.view.roadAhead": "Дорога впереди, цвет — уклон",
   "training.view.keys": "Клавиши: F — на весь экран, M — 2D или 3D, ↑ ↓ — масштаб, Z — приблизить или отдалить до предела.",
   "training.view.failed": "3D-вид здесь не нарисовать, поэтому карта плоская. {why}",
   "training.sim.gears": "Виртуальные передачи",

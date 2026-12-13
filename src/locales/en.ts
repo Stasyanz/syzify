@@ -1239,6 +1239,7 @@ export const en = {
   "training.devices.scan": "Find devices",
   "training.devices.scanning": "Searching…",
   "training.view.fullscreen": "Full screen",
+  "training.view.roadAhead": "The road ahead, colored by grade",
   "training.view.keys": "Keys: F full screen, M 2D or 3D, ↑ ↓ zoom, Z zoom all the way in or out.",
   "training.view.failed": "The 3D view cannot be drawn here, so this is the flat map. {why}",
   "training.sim.gears": "Virtual gears",

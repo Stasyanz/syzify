@@ -289,6 +289,16 @@ impl Course {
             .collect()
     }
 
+    /// The heights and grades of every point of the course, for drawing.
+    pub fn profile(&self) -> crate::models::training::RoadProfile {
+        let column = |values: &[f64]| values.iter().map(|&v| v as f32).collect();
+        crate::models::training::RoadProfile {
+            distance_m: column(&self.distance_m),
+            elevation_m: column(&self.elevation_m),
+            grade_pct: column(&self.grade_pct),
+        }
+    }
+
     /// At most `max` points (2 at least) evenly along the course, its ends
     /// included: enough for a map line and an elevation profile without
     /// handing the screen every 10 m.
