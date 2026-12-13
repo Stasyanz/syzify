@@ -51,7 +51,11 @@ const win = vi.hoisted(() => ({ setSimpleFullscreen: vi.fn(() => Promise.resolve
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
 
 const confirmMock = vi.fn<(opts: unknown) => Promise<boolean>>();
-vi.mock("../stores/confirmStore", () => ({ confirmDialog: (opts: unknown) => confirmMock(opts) }));
+const question = vi.hoisted(() => ({ pending: null as object | null }));
+vi.mock("../stores/confirmStore", () => ({
+  confirmDialog: (opts: unknown) => confirmMock(opts),
+  useConfirmStore: { getState: () => question },
+}));
 
 import { Training } from "./Training";
 import { useRideViewStore } from "../stores/rideViewStore";
@@ -504,6 +508,93 @@ describe("Training during the ride", () => {
     await waitFor(() => expect(mocked.trainingPause).toHaveBeenCalled());
     fireEvent.click(screen.getByText("Finish"));
     expect(await screen.findByText("activity page")).toBeTruthy();
+  });
+
+  describe("Space", () => {
+    const space = (target: Element | Window = window, over = {}) => fireEvent.keyDown(target, { key: " ", code: "Space", ...over });
+    const orders = () => [mocked.trainingPause.mock.calls.length, mocked.trainingResume.mock.calls.length];
+
+    it("pauses the ride and rides on, once for a held key, and does not scroll the page", async () => {
+      hook.live = live();
+      const { again } = renderPage();
+      expect(screen.getByText("Pause").getAttribute("aria-keyshortcuts")).toBe("Space");
+      expect(screen.getByText("Pause").getAttribute("data-tip")).toBe("Space");
+      // fireEvent: false when the page's own answer to the key was prevented.
+      expect(space()).toBe(false);
+      await waitFor(() => expect(orders()).toEqual([1, 0]));
+      expect(space(window, { repeat: true })).toBe(false);
+      space(window, { metaKey: true });
+      await act(async () => {});
+      expect(orders()).toEqual([1, 0]);
+      hook.live = live({ phase: "paused" });
+      again();
+      space();
+      await waitFor(() => expect(orders()).toEqual([1, 1]));
+      hook.live = live();
+      again();
+      space();
+      await waitFor(() => expect(orders()).toEqual([2, 1]));
+    });
+
+    it("pauses full screen too, once", async () => {
+      hook.live = live({ sim: routeLive });
+      renderPage();
+      fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+      expect(space(screen.getByRole("region", { name: "Indoor ride" }))).toBe(false);
+      await waitFor(() => expect(orders()).toEqual([1, 0]));
+    });
+
+    it("pauses nothing once the ride is being finished or discarded, though the phase is still the old one", async () => {
+      for (const [button, order] of [["Finish", mocked.trainingFinish], ["Discard", mocked.trainingDiscard]] as const) {
+        order.mockReturnValue(new Promise(() => {}) as never);
+        confirmMock.mockResolvedValue(true);
+        hook.live = live();
+        const { unmount } = renderPage();
+        fireEvent.click(screen.getByText(button));
+        await waitFor(() => expect(screen.getByText<HTMLButtonElement>("Pause").disabled).toBe(true));
+        expect(space(), button).toBe(true);
+        unmount();
+      }
+      expect(orders()).toEqual([0, 0]);
+    });
+
+    it("has nothing to pause before the ride and while it is saved", async () => {
+      for (const phase of ["pairing", "finishing"] as const) {
+        hook.live = live({ phase });
+        const { unmount } = renderPage();
+        expect(space(), phase).toBe(true);
+        unmount();
+      }
+      await act(async () => {});
+      expect(orders()).toEqual([0, 0]);
+    });
+
+    it("presses the button reached by Tab, but not one clicked with the mouse", async () => {
+      hook.live = live();
+      renderPage();
+      const lap = screen.getByText<HTMLButtonElement>("Lap");
+      lap.focus();
+      expect(space(lap)).toBe(true);
+      // Pressed by the keyboard: it keeps the focus.
+      fireEvent.click(lap, { detail: 0 });
+      expect(document.activeElement).toBe(lap);
+      fireEvent.click(lap, { detail: 1 });
+      expect(document.activeElement).toBe(document.body);
+      await act(async () => {});
+      expect(orders()).toEqual([0, 0]);
+      space(document.body);
+      await waitFor(() => expect(orders()).toEqual([1, 0]));
+    });
+
+    it("leaves a question its Space", async () => {
+      hook.live = live();
+      renderPage();
+      question.pending = { title: "Discard the ride?" };
+      expect(space()).toBe(true);
+      question.pending = null;
+      await act(async () => {});
+      expect(orders()).toEqual([0, 0]);
+    });
   });
 
   it("does not pull the user back when the ride is saved after they left", async () => {

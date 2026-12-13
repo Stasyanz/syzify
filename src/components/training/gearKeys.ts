@@ -25,10 +25,10 @@ export const OWN_KEYS =
 
 /** Whether a key press is the ride's to take. Not: keys with a modifier (the
  * app's and the system's shortcuts), keys something else took, and keys of a
- * field or a control that has its own. */
-export function isRideKey(e: GearKey): boolean {
+ * field or a control that has its own (`target`: where to look for one). */
+export function isRideKey(e: GearKey, target: EventTarget | null = e.target): boolean {
   if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return false;
-  return !(e.target instanceof Element && e.target.closest(OWN_KEYS) != null);
+  return !(target instanceof Element && target.closest(OWN_KEYS) != null);
 }
 
 /** Whether a key press is the letter `letter`, as the keyboard is labelled;

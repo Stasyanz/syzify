@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToastStore } from "../../stores/toastStore";
 import { api } from "../../lib/tauri";
@@ -10,6 +10,7 @@ import { canBegin, powerZone, splitUnit } from "../../lib/training";
 import { confirmDialog } from "../../stores/confirmStore";
 import type { TrainingLive } from "../../lib/types";
 import { useFinished } from "./useFinished";
+import { usePauseKey } from "./usePauseKey";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { ErgPanel } from "./ErgPanel";
 import { WorkoutPicker } from "./WorkoutPicker";
@@ -125,6 +126,13 @@ export function LiveRide({ live }: { live: TrainingLive }) {
   const speed = live.speed_kmh == null ? null : live.speed_kmh / 3.6;
   const pairing = live.phase === "pairing";
   const ending = live.phase === "finishing" || finish.isPending || discard.isPending;
+  const { mutate: order } = quick;
+  const paused = live.phase === "paused";
+  const togglePause = useMemo(
+    () => (pairing || ending ? null : () => order(paused ? api.trainingResume : api.trainingPause)),
+    [pairing, ending, paused, order],
+  );
+  usePauseKey(togglePause);
   // Full screen (#408): only while a route is ridden. The window
   // follows changes of it, never a mount, so a window the rider made full
   // screen themselves is left alone, and StrictMode's double mount is a no-op.
@@ -164,7 +172,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
         </div>
 
         {pairing && <p className="text-sm text-muted">{t("training.pairing.hint")}</p>}
-        {live.phase === "paused" && <p className="text-sm font-medium">{t("training.paused")}</p>}
+        {paused && <p className="text-sm font-medium">{t("training.paused")}</p>}
         {ending && <p className="text-sm text-muted">{t("training.finishing")}</p>}
         {live.phase === "finishing" && live.release_unconfirmed && (
           <p className="text-sm px-3 py-2 rounded-field bg-warn-soft">{t("training.releaseUnconfirmed")}</p>
@@ -223,17 +231,19 @@ export function LiveRide({ live }: { live: TrainingLive }) {
             <>
               <button
                 className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
-                disabled={ending || live.phase === "paused"}
+                disabled={ending || paused}
                 onClick={() => quick.mutate(api.trainingLap)}
               >
                 {t("training.lap")}
               </button>
               <button
                 className="px-4 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"
-                disabled={ending}
-                onClick={() => quick.mutate(live.phase === "paused" ? api.trainingResume : api.trainingPause)}
+                disabled={togglePause == null}
+                onClick={() => togglePause?.()}
+                aria-keyshortcuts="Space"
+                data-tip={t("training.pauseKey")}
               >
-                {live.phase === "paused" ? t("training.resume") : t("training.pause")}
+                {paused ? t("training.resume") : t("training.pause")}
               </button>
               <button
                 className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"

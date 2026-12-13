@@ -30,6 +30,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The terrain's heights are downloaded as map tiles are, from the AWS open
   data set, and cached with them. After a reload of the screen mid-ride the
   map comes back by itself.
+- Space pauses an indoor ride and rides on again, full screen too, with or
+  without a route.
 - Virtual gears on a route (#384), for a trainer with a single cog such as
   the Elite Avanti with Zwift Cog. Turn them on in the route's panel; the
   choice is kept for the next rides. You start in the gear nearest your
