@@ -4,6 +4,7 @@ import { useT } from "../../lib/i18n";
 import type { TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
+import { pluginDeviceTrouble } from "./PluginDevices";
 import { RideMap } from "./RideMap";
 import { RoadAhead } from "./RoadAhead";
 import { linkText, roleText, satelliteRefusalText, simStateText } from "./rideText";
@@ -20,8 +21,8 @@ function Tile({ label, value, big = false }: { label: string; value: string; big
 /** What the panel under the full screen says and the rider must not miss: a
  * pause, by a sign read from the bike, and in quiet lines, as in the panel
  * (some trainers drop and come back all the time), what the trainer does with
- * the route, a link that is down, a journal that is not written, a refused
- * shift. */
+ * the route, a link that is down, a plugin's device in trouble (the remote
+ * that shifts the gears), a journal that is not written, a refused shift. */
 function Notes({ live }: { live: TrainingLive }) {
   const t = useT();
   const refusal = useRideViewStore((s) => s.refusal);
@@ -33,6 +34,10 @@ function Notes({ live }: { live: TrainingLive }) {
     sim && simStateText(sim, t),
     sim?.gears && sim.gears.gear == null ? t("training.sim.gearMeasuring") : null,
     ...live.links.filter((l) => l.state !== "connected").map((l) => `${roleText(l.role, t)}: ${linkText(l, t)}`),
+    ...live.devices.map((d) => {
+      const trouble = pluginDeviceTrouble(d, t);
+      return trouble && `${d.plugin_name}: ${trouble.text}`;
+    }),
     ...live.warnings.map((why) => t("training.journalWarning", { why })),
     refusal,
     satelliteRefusal && satelliteRefusalText(satelliteRefusal, t),
@@ -50,8 +55,10 @@ function Notes({ live }: { live: TrainingLive }) {
         </div>
       )}
       {notes.length > 0 && (
-        <div className="rounded-card bg-bg/85 px-4 py-2 text-sm font-medium text-center">
-          {notes.map((note) => (
+        <div className="min-w-0 break-words rounded-card bg-bg/85 px-4 py-2 text-sm font-medium text-center">
+          {/* Each once: two plugins of one name may say the same, and two
+              lines of one key would stay after their trouble is over. */}
+          {[...new Set(notes)].map((note) => (
             <p key={note}>{note}</p>
           ))}
         </div>

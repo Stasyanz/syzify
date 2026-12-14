@@ -26,7 +26,7 @@ const sim: SimLive = {
   gears: { gear: 16, count: 24, ratio: 2.8 },
 };
 const live = (over: Partial<TrainingLive> = {}) =>
-  ({ phase: "riding", ride_s: 65, watts: 210, cadence_rpm: 88, heart_rate: 140, distance_m: 300, sim, links: [], warnings: [], ...over }) as TrainingLive;
+  ({ phase: "riding", ride_s: 65, watts: 210, cadence_rpm: 88, heart_rate: 140, distance_m: 300, sim, links: [], devices: [], warnings: [], ...over }) as TrainingLive;
 
 beforeEach(() => {
   act(() => useLanguageStore.getState().setPref("en"));
@@ -67,6 +67,43 @@ describe("RideFullscreen (#408)", () => {
     view().setFullscreen(true);
     fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
     expect(view().fullscreen).toBe(false);
+  });
+
+  it("says when a plugin's device is in trouble, and nothing of one that works", () => {
+    const remote = { plugin_id: "com.remote", plugin_name: "Remote", status: "ready" as const, problem: null, label: "Gear 5", plugin_error: false, battery_pct: 80, not_shifting: false };
+    const { rerender } = render(<RideFullscreen live={live({ devices: [remote] })} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    rerender(
+      <RideFullscreen
+        live={live({
+          devices: [
+            { ...remote, status: "stopped", problem: "link_gone" },
+            { ...remote, plugin_id: "b", plugin_name: "Fan", plugin_error: true, label: "Wrong firmware" },
+            { ...remote, plugin_id: "c", plugin_name: "Clicker", not_shifting: true },
+            { ...remote, plugin_id: "d", plugin_name: "Fine" },
+          ],
+        })}
+      />,
+    );
+    const said = Array.from(screen.getByRole("status").querySelectorAll("p"), (p) => p.textContent);
+    expect(said).toHaveLength(3);
+    expect(said[0]).toMatch(/^Remote: ./);
+    expect(said.slice(1)).toEqual(["Fan: Wrong firmware", "Clicker: Turn the virtual gears on to shift with it"]);
+  });
+
+  it("says what two plugins of one name say once, and no longer than it is so", () => {
+    const remote = { plugin_id: "a", plugin_name: "Remote", status: "ready" as const, problem: null, label: null, plugin_error: false, battery_pct: 80, not_shifting: true };
+    const both = [remote, { ...remote, plugin_id: "b" }];
+    const strap = { role: "strap" as const, state: "lost" as const, name: null, problem: null, detail: null };
+    const lines = () => Array.from(screen.queryByRole("status")?.querySelectorAll("p") ?? [], (p) => p.textContent);
+    const { rerender } = render(<RideFullscreen live={live({ devices: both })} />);
+    expect(lines()).toEqual(["Remote: Turn the virtual gears on to shift with it"]);
+    rerender(<RideFullscreen live={live({ devices: both, links: [strap] })} />);
+    expect(lines()).toHaveLength(2);
+    rerender(<RideFullscreen live={live({ links: [strap] })} />);
+    expect(lines()).toEqual(["Heart rate strap: reconnecting…"]);
+    rerender(<RideFullscreen live={live()} />);
+    expect(lines()).toEqual([]);
   });
 
   it("says what the covered panel says: the trainer, the links, the journal, a refused shift", () => {

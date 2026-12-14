@@ -68,6 +68,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   forget it. The app keeps the radio: the plugin only reads and writes the
   services it declared. A trainer or sensor is never handed to a plugin. A
   plugin that hangs, floods or crashes is stopped, and the ride goes on.
+  A device that is lost, refused or cannot shift says so on the page and in
+  full screen.
   Turning a plugin off, updating or removing it takes its device out of the
   ride within a few seconds.
 
