@@ -1208,8 +1208,10 @@ mod tests {
         clock.stop_at.store(6_000, Ordering::SeqCst);
         wait_for(&app, |l| l.erg.is_some_and(|e| e.target_w == 2000));
         training_set_target(None, handle.clone()).unwrap();
-        wait_for(&app, |l| l.erg.is_none());
+        // Free: letting the trainer go takes time of its own, and on a slow
+        // machine the clock already stands at its stop.
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
+        wait_for(&app, |l| l.erg.is_none());
         block_on(training_discard(handle)).unwrap();
     }
 
