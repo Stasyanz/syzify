@@ -168,7 +168,7 @@ describe("CoursePicker", () => {
   it("hands the route picked to Start before the ride", async () => {
     const { unmount } = renderPicker(true);
     fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
-    expect(await screen.findByText("Start rides this route.")).toBeTruthy();
+    expect(await screen.findByTestId("map")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Ride this route" })).toBeNull();
     await waitFor(() =>
       expect(useSimCourseStore.getState().chosen).toEqual({ source: { kind: "activity", id: "r1" }, preview: preview(), start: 0, finish: 2_000, gearId: "Road" }),
@@ -220,7 +220,7 @@ describe("CoursePicker", () => {
     mocked.listGear.mockReturnValueOnce(new Promise((resolve) => (garage = resolve)));
     const { unmount } = renderPicker(true);
     fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
-    expect(await screen.findByText("Start rides this route.")).toBeTruthy();
+    expect(await screen.findByTestId("map")).toBeTruthy();
     expect(useSimCourseStore.getState().choosing).toBe(true);
     // The card goes while the route is not ready (a target took over):
     // Start is not left held.

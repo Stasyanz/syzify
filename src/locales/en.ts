@@ -1130,6 +1130,11 @@ export const en = {
   // {detail} is the Bluetooth library's own words.
   "training.problem.other": "not available: {detail}",
   "training.profile": "Profile:",
+  "training.corner.none": "Not connected",
+  "training.corner.linked": "Connected",
+  "training.corner.connect": "Connect the trainer",
+  "training.corner.chosen": "Then Start rides this route.",
+  "training.corner.free": "You can ride without a route too: ERG, workouts and free riding are here once the trainer is connected.",
   "training.pairing.hint": "Nothing is recorded yet: the ride starts when you press Start.",
   "training.start": "Start",
   "training.disconnect": "Disconnect",

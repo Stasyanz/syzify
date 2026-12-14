@@ -22,6 +22,12 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   A route through a virtual world, such as a Zwift ride, is drawn on a blank
   canvas, not on a map of the ocean, and has no 3D view (#417). The ride saved
   along it gets no map and no place name either.
+- The training screen starts with the route: pick it first, before any
+  device is connected, and it is kept as they connect. The devices are in the
+  corner of the page: an icon each for the trainer, the power pedals and the
+  heart rate strap shows which are linked, and a click opens the search, or
+  how each is doing. *Start* is right under the route; the live numbers, ERG
+  and the workouts follow.
 - See the route you ride in 3D (#408): the map draped over the real terrain,
   with the camera behind you turning as the road does. *Full screen* puts
   the map, 3D or flat, behind large numbers: grade, speed, what is left,

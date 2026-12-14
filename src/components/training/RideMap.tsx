@@ -95,7 +95,7 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
     );
   }
   return (
-    <div className="relative" style={{ height }}>
+    <div className="relative isolate" style={{ height }}>
       <CourseMap points={points} window={window} rider={{ lat: sim.lat, lon: sim.lon }} simulated={simulated} fill={fill} />
       {view3d && (
         <p className="absolute bottom-2 left-2 z-10 rounded bg-bg/80 px-2 py-1 text-xs" role="status">

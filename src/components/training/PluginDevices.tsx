@@ -32,11 +32,11 @@ function problemText(problem: DeviceProblem, t: Translator): string {
 
 /** A device past its life: stopped, refused or failed. Its plugin may take
  * another, which replaces it. */
-function over(d: PluginDeviceLive): boolean {
+export function pluginDeviceOver(d: PluginDeviceLive): boolean {
   return d.status === "stopped" || d.status === "refused" || d.status === "failed";
 }
 
-function statusText(d: PluginDeviceLive, t: Translator): string {
+export function pluginDeviceText(d: PluginDeviceLive, t: Translator): string {
   switch (d.status) {
     case "searching":
       return t("training.devices.searching");
@@ -51,6 +51,14 @@ function statusText(d: PluginDeviceLive, t: Translator): string {
     case "stopped":
       return d.problem ? t("training.devices.stopped", { why: problemText(d.problem, t) }) : t("training.devices.stoppedPlain");
   }
+}
+
+/** What the rider must know of a device that is not simply working, in words;
+ * null for one that is. `own`: the plugin's words, not the app's. */
+export function pluginDeviceTrouble(d: PluginDeviceLive, t: Translator): { text: string; own: boolean } | null {
+  if (d.status !== "ready") return { text: pluginDeviceText(d, t), own: false };
+  if (d.plugin_error && d.label) return { text: d.label, own: true };
+  return d.not_shifting ? { text: t("training.devices.notShifting"), own: false } : null;
 }
 
 /** The device plugins' devices in the ride (#385): a card each, and a search
@@ -72,7 +80,7 @@ export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
   const quiet = (keep: { reset: () => void }) => [scan, add, forget].forEach((m) => m !== keep && m.error != null && m.reset());
   // One device per plugin: a plugin whose device is alive is not offered
   // another; one whose device is over may take another, which replaces it.
-  const found = (scan.data ?? []).filter((f) => !devices.some((d) => d.plugin_id === f.plugin_id && !over(d)));
+  const found = (scan.data ?? []).filter((f) => !devices.some((d) => d.plugin_id === f.plugin_id && !pluginDeviceOver(d)));
 
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.devices.title")}>
@@ -84,8 +92,8 @@ export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
               <Bluetooth size={14} className="text-muted shrink-0" aria-hidden />
               <span translate="no">{d.plugin_name}</span>
             </span>
-            <span className={`text-xs ${over(d) ? "text-danger" : "text-muted"}`}>
-              {statusText(d, t)}
+            <span className={`text-xs ${pluginDeviceOver(d) ? "text-danger" : "text-muted"}`}>
+              {pluginDeviceText(d, t)}
             </span>
             {d.label && (
               <span translate="no" className={`text-xs ${d.plugin_error ? "text-danger" : "text-muted"}`}>

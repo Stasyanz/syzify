@@ -51,8 +51,9 @@ function Candidate({ c, onPick }: { c: CourseCandidate; onPick: () => void }) {
 
 /** Before a SIM ride (#366): a ride of the vault or a GPX route, its start
  * and finish, the bike; what is missing for a true weight is said. Before
- * the ride (`pairing`), the route picked is the one Start rides (#381);
- * during a ride without one, its own button rides it. */
+ * the ride (`pairing`), devices connected or not, the route picked is the
+ * one Start rides (#381); during a ride without one, its own button rides
+ * it. */
 export function CoursePicker({ pairing }: { pairing: boolean }) {
   const t = useT();
   const navigate = useNavigate();
@@ -98,7 +99,7 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
       setCourse({ preview, start: ends.start, finish: ends.finish });
     },
   });
-  const error = openGpx.error ?? preview.error ?? start.error ?? gear.error;
+  const error = (source == null ? candidates.error : null) ?? openGpx.error ?? preview.error ?? start.error ?? gear.error;
   // What Start rides: the route as it stands, none once it is dropped.
   const gearId = bike?.id ?? null;
   useEffect(() => {
@@ -220,9 +221,7 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
           )}
           <p className="text-xs text-muted">{t("training.course.bluetooth")}</p>
 
-          {pairing ? (
-            <p className="text-sm font-medium">{t("training.course.startRides")}</p>
-          ) : (
+          {!pairing && (
             <div className="flex justify-center">
               <button
                 className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"

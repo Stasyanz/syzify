@@ -181,6 +181,10 @@ function renderPage() {
   return { ...view, again: () => view.rerender(tree()) };
 }
 
+/** The devices in the corner: its button, and its panel if it is open. */
+const corner = () => screen.getByRole("button", { name: /^Devices\./ });
+const panel = () => screen.queryByRole("dialog", { name: "Devices" });
+
 const toasts = () => useToastStore.getState().toasts.map((t) => t.message);
 
 describe("Training before a session", () => {
@@ -251,6 +255,7 @@ describe("Training before a session", () => {
   it("asks for the ANT+ network key when the build has none, checks it, then says nothing more (#277, #301)", async () => {
     mocked.trainingAntKey.mockResolvedValue({ built_in: false, known: false, page: KEY_PAGE, agreement: AGREEMENT });
     renderPage();
+    fireEvent.click(corner());
     const box = await screen.findByRole("region", { name: "ANT+ USB stick" });
     expect(box.textContent).toContain("Garmin publishes it");
     expect(screen.getByText("The ANT+ network key on Garmin's site").getAttribute("href")).toBe(KEY_PAGE);
@@ -272,12 +277,14 @@ describe("Training before a session", () => {
     cleanup();
     mocked.trainingAntKey.mockResolvedValue({ built_in: true, known: true, page: KEY_PAGE, agreement: AGREEMENT });
     renderPage();
+    fireEvent.click(corner());
     await screen.findByText("Search for devices");
     expect(screen.queryByRole("region", { name: "ANT+ USB stick" })).toBeNull();
     // Not known whether there is one: said, not hidden.
     cleanup();
     mocked.trainingAntKey.mockRejectedValue(commandError(null, "database is locked"));
     renderPage();
+    fireEvent.click(corner());
     const failed = await screen.findByRole("region", { name: "ANT+ USB stick" });
     expect(failed.textContent).toContain("database is locked");
   });
@@ -312,6 +319,7 @@ describe("Training before a session", () => {
       { role: "pedals", radio: "ble", address: "P1", name: "ASSIOMA55430L", other_side: null, lone_side: false },
     ]);
     renderPage();
+    fireEvent.click(corner());
     fireEvent.click(screen.getByText("Search for devices"));
     const avanti = (await screen.findByRole("radio", { name: /AVANTI COG/ })) as HTMLInputElement;
     const elite = screen.getByRole("radio", { name: /Elite 14830/ }) as HTMLInputElement;
@@ -402,6 +410,229 @@ describe("Training before a session", () => {
   });
 });
 
+describe("The devices in the corner", () => {
+  const looks = () => [...corner().querySelectorAll("[data-look]")].map((i) => (i as HTMLElement).dataset.look);
+  const loop = { id: "r1", title: "Loop", start_time: "2026-07-01T08:00:00+02:00", sport_type: "ride" as const, distance_m: 2_000, elev_gain_m: 0, location_name: null };
+  const course = {
+    name: "Loop",
+    total_m: 2_000,
+    has_elevation: true,
+    simulated: false,
+    points: Array.from({ length: 5 }, (_, i) => ({ distance_m: i * 500, lat: 45 + i * 0.004, lon: 7, elevation_m: 100, grade_pct: 0 })),
+  };
+
+  it("lets a route be picked first, and keeps it as the devices connect", async () => {
+    mocked.trainingCourseCandidates.mockResolvedValue([loop]);
+    mocked.trainingCourse.mockResolvedValue(course);
+    const { again } = renderPage();
+    // The route first, then the way to the devices; nothing to start yet.
+    const picker = screen.getByRole("region", { name: "Ride a route" });
+    const connect = screen.getByRole("button", { name: "Connect the trainer" });
+    expect(picker.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.getByText(/You can ride without a route too/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /Loop/ }));
+    expect(await screen.findByText("Then Start rides this route.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Start:/), { target: { value: "300" } });
+
+    // Connected: the panel closes, the route is as it was.
+    fireEvent.click(connect);
+    expect(panel()).toBeTruthy();
+    hook.live = live({ phase: "pairing", ride_s: 0, links: [link()] });
+    again();
+    expect(panel()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect the trainer" })).toBeNull();
+    expect(screen.getByText("Start rides this route.")).toBeTruthy();
+    expect(useSimCourseStore.getState().chosen).toMatchObject({ start: 300, finish: 2_000 });
+    expect(mocked.trainingCourse).toHaveBeenCalledTimes(1);
+    // Under the route: Start, then the numbers, then ERG and the workouts.
+    const order = [
+      screen.getByRole("region", { name: "Ride a route" }),
+      screen.getByRole("button", { name: "Start" }),
+      screen.getByRole("group", { name: "Power" }),
+      screen.getByRole("region", { name: "ERG mode" }),
+    ];
+    for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Disconnected again: still there.
+    hook.live = null;
+    again();
+    expect(useSimCourseStore.getState().chosen).toMatchObject({ start: 300, finish: 2_000 });
+  });
+
+  it("opens and closes on its button, Escape and a click elsewhere, and keeps what a search found", async () => {
+    scanned([{ role: "trainer", radio: "ble", address: "T1", name: "AVANTI COG", other_side: null, lone_side: false }]);
+    renderPage();
+    expect(panel()).toBeNull();
+    fireEvent.click(corner());
+    expect(corner().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByText("Search for devices"));
+    expect(await screen.findByRole("radio", { name: /AVANTI COG/ })).toBeTruthy();
+    // Inside it a click keeps it.
+    fireEvent.mouseDown(screen.getByText("AVANTI COG"));
+    expect(panel()).toBeTruthy();
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(panel()).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", heard);
+    expect(panel()).toBeNull();
+    // That Escape was the panel's alone.
+    expect(heard.mock.calls.map(([e]) => (e as KeyboardEvent).key)).toEqual(["a"]);
+    fireEvent.click(corner());
+    expect(screen.getByRole("radio", { name: /AVANTI COG/ })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByText("Indoor ride"));
+    expect(panel()).toBeNull();
+    fireEvent.click(corner());
+    fireEvent.click(corner());
+    expect(panel()).toBeNull();
+  });
+
+  it("shows at a glance which devices are linked, and says it in words", () => {
+    const { again } = renderPage();
+    expect(looks()).toEqual(["none", "none", "none"]);
+    expect(corner().textContent).toBe("Not connected");
+    expect(corner().getAttribute("aria-label")).toBe("Devices. Not connected");
+
+    const remote = { plugin_id: "com.remote", plugin_name: "Remote", problem: null, label: null, plugin_error: false, battery_pct: null, not_shifting: false };
+    hook.live = live({
+      phase: "pairing",
+      links: [link({ state: "searching" }), link({ role: "pedals", name: "ASSIOMA", state: "lost" })],
+      devices: [{ ...remote, status: "connecting" }],
+    });
+    again();
+    expect(looks()).toEqual(["searching", "searching", "none", "searching"]);
+    expect(corner().textContent).toBe("Not connected");
+
+    hook.live = live({
+      links: [link({ name: "AVANTI COG" }), link({ role: "strap", state: "failed", problem: "radio_off" })],
+      devices: [{ ...remote, status: "ready" }, { ...remote, plugin_id: "com.other", plugin_name: "Other", status: "refused" }],
+    });
+    again();
+    expect(looks()).toEqual(["connected", "none", "failed", "connected", "failed"]);
+    expect(corner().textContent).toBe("AVANTI COG");
+    expect(corner().getAttribute("aria-label")).toContain("Trainer: connected; Heart rate strap: Bluetooth is off");
+    // The panel has each by name; a ride is not disconnected from it.
+    fireEvent.click(corner());
+    expect(panel()!.textContent).toContain("Trainer AVANTI COG connected");
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+
+    // A trainer that gave no name.
+    hook.live = live({ links: [link()] });
+    again();
+    expect(corner().textContent).toBe("Connected");
+  });
+
+  it("says on the page what a plugin's device is in trouble with, and never in green", () => {
+    const remote = { plugin_id: "com.remote", plugin_name: "Remote", status: "ready" as const, problem: null, label: null, plugin_error: false, battery_pct: 80, not_shifting: false };
+    const strap = link({ role: "strap" });
+    const said = () => screen.queryByRole("list", { name: "Devices" })?.textContent ?? null;
+    hook.live = live({ links: [link(), strap], devices: [{ ...remote, label: "Gear 5" }] });
+    const { again } = renderPage();
+    expect([said(), looks()[3]]).toEqual([null, "connected"]);
+    const cases = [
+      [{ not_shifting: true }, /^Remote Turn the virtual gears on/, "connected"],
+      [{ plugin_error: true, label: "Wrong firmware" }, /^Remote Wrong firmware$/, "failed"],
+      [{ status: "searching" as const }, /^Remote ./, "searching"],
+      [{ status: "refused" as const }, /^Remote ./, "failed"],
+    ] as const;
+    for (const [over, words, look] of cases) {
+      hook.live = live({ links: [link(), strap], devices: [{ ...remote, ...over }] });
+      again();
+      expect(said()).toMatch(words);
+      expect(looks()[3]).toBe(look);
+      // The corner's name says the same.
+      expect(corner().getAttribute("aria-label")).toContain(said()!.replace("Remote ", "Remote: "));
+    }
+    hook.live = live({ phase: "finishing", links: [link(), strap], devices: [{ ...remote, status: "refused" }] });
+    again();
+    expect(said()).toBeNull();
+  });
+
+  it("leaves Escape to full screen, opened over the panel", () => {
+    hook.live = live({ sim: routeLive });
+    renderPage();
+    fireEvent.click(corner());
+    expect(panel()).toBeTruthy();
+    fireEvent.keyDown(window, { key: "f", code: "KeyF" });
+    expect(useRideViewStore.getState().fullscreen).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useRideViewStore.getState().fullscreen).toBe(false);
+    expect(panel()).toBeNull();
+  });
+
+  it("takes the focus before the ride and gives it back, and leaves it alone during one", () => {
+    const { again } = renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Connect the trainer" }));
+    expect(document.activeElement).toBe(panel());
+    expect(panel()!.getAttribute("tabindex")).toBe("-1");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(corner());
+    // In a ride the gears and Space would go quiet in it.
+    corner().blur();
+    hook.live = live();
+    again();
+    fireEvent.click(corner());
+    expect(panel()).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    // Nor may a click in it give it the focus, as WebKit would.
+    expect(panel()!.hasAttribute("tabindex")).toBe(false);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("is no taller than the window leaves it, under whatever is above the page", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(600);
+    renderPage();
+    fireEvent.click(corner());
+    expect(panel()!.style.maxHeight).toBe("488px");
+    height.mockReturnValue(800);
+    fireEvent(window, new Event("resize"));
+    expect(panel()!.style.maxHeight).toBe("688px");
+    height.mockRestore();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
+  });
+
+  it("offers no route before the ride while ERG or a workout drives the trainer", async () => {
+    const workout = { name: "SS", step: 0, steps: 2, elapsed_s: 60, total_s: 600, step_left_s: 240, free: false, cadence: null, next: null, cue: null, done: false };
+    const offered = () => screen.queryByRole("region", { name: "Ride a route" }) != null;
+    const before = { phase: "pairing" as const, links: [link()] };
+    hook.live = live(before);
+    const { again } = renderPage();
+    expect(offered()).toBe(true);
+    // None picked: Start is not said to ride one.
+    expect(screen.queryByText("Start rides this route.")).toBeNull();
+    for (const [over, offers] of [
+      [{ erg: { target_w: 150, state: "ready" as const } }, false],
+      [{ workout }, false],
+      [{ workout: { ...workout, done: true } }, true],
+    ] as const) {
+      hook.live = live({ ...before, ...over });
+      again();
+      expect(offered()).toBe(offers);
+    }
+  });
+
+  it("says why the list of routes could not be read", async () => {
+    mocked.trainingCourseCandidates.mockRejectedValue(commandError("vault.locked", "The vault is locked — unlock it first"));
+    renderPage();
+    expect((await screen.findByRole("alert")).textContent).toBe("The vault is locked — unlock it first");
+  });
+
+  it("has no corner and no route where a trainer cannot be ridden", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const { again } = renderPage();
+    expect(screen.queryByRole("button", { name: /^Devices\./ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect the trainer" })).toBeNull();
+    // A session there all the same has its corner.
+    hook.live = live();
+    again();
+    expect(corner()).toBeTruthy();
+  });
+});
+
 describe("Training while pairing", () => {
   it("starts once the trainer is heard, or disconnects", async () => {
     hook.live = live({ phase: "pairing", ride_s: 0, links: [link({ state: "searching" })] });
@@ -415,8 +646,11 @@ describe("Training while pairing", () => {
     renderPage();
     fireEvent.click(screen.getByText("Start"));
     await waitFor(() => expect(mocked.trainingBegin).toHaveBeenCalled());
-    fireEvent.click(screen.getByText("Disconnect"));
-    await waitFor(() => expect(mocked.trainingLeave).toHaveBeenCalled());
+    fireEvent.click(corner());
+    mocked.trainingLeave.mockRejectedValueOnce(commandError("training.none", "No trainer is connected"));
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(toasts()).toContain("No trainer is connected"));
+    expect(mocked.trainingLeave).toHaveBeenCalledTimes(1);
   });
 
   it("names why a device is not available", () => {
@@ -460,7 +694,8 @@ describe("Training during the ride", () => {
     expect(screen.getByRole("group", { name: "Distance" }).textContent).toContain("25.40 km");
     expect(screen.getByRole("group", { name: "Lap 2" }).textContent).toContain("2:05");
     expect(screen.getByRole("group", { name: "Average power" }).textContent).toContain("187 W");
-    expect(screen.getByText("reconnecting…")).toBeTruthy();
+    // Only what is not linked is said in the page.
+    expect(screen.getByRole("list", { name: "Devices" }).textContent).toBe("Heart rate strap reconnecting…");
     expect(screen.getByText("Elite Avanti")).toBeTruthy();
     // No device plugin: no plugin devices' card.
     expect(screen.queryByRole("region", { name: "Plugin devices" })).toBeNull();
@@ -479,6 +714,8 @@ describe("Training during the ride", () => {
     };
     hook.live = live({ devices: [device] });
     const page = renderPage();
+    expect(corner().getAttribute("aria-label")).toContain("Remote: ");
+    fireEvent.click(corner());
     expect(screen.getByRole("region", { name: "Plugin devices" }).textContent).toContain("Remote");
     hook.live = live({ devices: [device], phase: "finishing" });
     page.again();
@@ -744,11 +981,11 @@ describe("Training during the ride", () => {
   });
 
   it("centres the ERG panel, its text and the ride's controls (#325)", () => {
-    const centred = (el: HTMLElement) => {
+    const centred = (el: HTMLElement, by = "justify-center") => {
       const erg = screen.getByRole("region", { name: "ERG mode" });
       expect(erg.classList.contains("text-center")).toBe(true);
       expect(screen.getByText("ERG mode").parentElement!.classList.contains("justify-center")).toBe(true);
-      expect(el.parentElement!.classList.contains("justify-center")).toBe(true);
+      expect(el.parentElement!.classList.contains(by)).toBe(true);
     };
     const workout = {
       name: "SS",
@@ -777,7 +1014,7 @@ describe("Training during the ride", () => {
     // A trainer without ERG, before the ride: the same.
     hook.live = live({ phase: "pairing", erg_unsupported: true });
     renderPage();
-    centred(screen.getByText("Start"));
+    centred(screen.getByText("Start"), "items-center");
   });
 
   it("says whether ERG is held by the pedals' watts or the trainer's (#275)", () => {
@@ -995,10 +1232,11 @@ describe("A route (#366)", () => {
     const { again } = renderPage();
     const full = () => screen.queryByRole("region", { name: "Indoor ride" });
     const panel = () => screen.getByRole("region", { name: "Route" }).parentElement!;
-    expect(panel().inert).toBe(false);
+    const header = () => corner().closest(".sticky") as HTMLElement;
+    expect([panel().inert, header().inert]).toEqual([false, false]);
     fireEvent.keyDown(window, { key: "f", code: "KeyF" });
     // What is covered takes no Tab.
-    expect(panel().inert).toBe(true);
+    expect([panel().inert, header().inert]).toEqual([true, true]);
     hook.live = live({ sim: routeLive, phase: "finishing" });
     again();
     expect(full()).toBeNull();

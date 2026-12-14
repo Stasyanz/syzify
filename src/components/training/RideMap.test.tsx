@@ -25,5 +25,7 @@ it("draws the flat map and says why when the 3D view does not load (#408)", asyn
     </QueryClientProvider>,
   );
   expect((await screen.findByTestId("map")).dataset.fill).toBe("true");
+  // In the map's own layer, not over the page's header.
+  expect(screen.getByRole("status").closest(".isolate")).not.toBeNull();
   expect(screen.getByRole("status").textContent).toMatch(/^The 3D view cannot be drawn here, so this is the flat map\. ./);
 });
