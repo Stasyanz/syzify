@@ -26,6 +26,7 @@ vi.mock("../lib/tauri", () => ({
     trainingFinish: vi.fn(),
     trainingDiscard: vi.fn(),
     trainingLeave: vi.fn(),
+    trainingRemoveSensor: vi.fn(),
     trainingFtp: vi.fn(),
     trainingPending: vi.fn(),
     trainingFinishPending: vi.fn(),
@@ -67,7 +68,7 @@ const AGREEMENT = "https://developer.garmin.com/ant-program/licensing/adopter-ag
 
 /** A search finds `devices`; the stick says `stick`. */
 function scanned(devices: FoundDevice[], stick: StickProblem | null = null) {
-  mocked.trainingScan.mockResolvedValue({ devices, stick });
+  mocked.trainingScan.mockResolvedValue({ devices, stick, stick_in_session: false });
 }
 
 function link(over: Partial<LinkStatus> = {}): LinkStatus {
@@ -663,6 +664,36 @@ describe("Training while pairing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(toasts()).toContain("No trainer is connected"));
     expect(mocked.trainingLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes a strap in the ride, pedals before it, never the trainer (#430)", async () => {
+    hook.live = live();
+    renderPage();
+    fireEvent.click(corner());
+    expect(screen.queryByRole("button", { name: "Remove: Trainer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove: Power pedals" })).toBeNull();
+    mocked.trainingRemoveSensor.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Remove: Heart rate strap" }));
+    await waitFor(() => expect(mocked.trainingRemoveSensor).toHaveBeenCalledWith("strap"));
+    cleanup();
+    hook.live = live({ phase: "pairing", ride_s: 0 });
+    renderPage();
+    fireEvent.click(corner());
+    mocked.trainingRemoveSensor.mockRejectedValueOnce(commandError("training.none", "No trainer is connected"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove: Power pedals" }));
+    await waitFor(() => expect(toasts()).toContain("No trainer is connected"));
+  });
+
+  it("offers to add what the session lacks, in the corner (#430)", () => {
+    hook.live = live({ phase: "pairing", ride_s: 0, links: [link()] });
+    renderPage();
+    fireEvent.click(corner());
+    expect(screen.getByRole("region", { name: "Add a device" })).toBeTruthy();
+    cleanup();
+    hook.live = live();
+    renderPage();
+    fireEvent.click(corner());
+    expect(screen.queryByRole("region", { name: "Add a device" })).toBeNull();
   });
 
   it("names why a device is not available", () => {

@@ -28,7 +28,7 @@ use crate::trainer::erg::MAX_TARGET;
 use crate::trainer::fit::{Ride, SubSport};
 use crate::trainer::journal::{self, Journal, KeyFn};
 use crate::trainer::library::{self, ride_key};
-use crate::trainer::link::LinkFailure;
+use crate::trainer::link::{LinkFailure, SensorLink};
 use crate::trainer::runner::{self, Clock, Host, Order, Reply};
 use crate::trainer::ant::key as ant_key;
 use crate::trainer::course::Course;
@@ -51,6 +51,19 @@ pub struct TrainingState {
     active: Mutex<Option<PathBuf>>,
     /// A quit is waiting for the ride to finish.
     quitting: AtomicBool,
+    /// What the open session was connected with, for a device that joins it.
+    opened: Mutex<Option<Opened>>,
+}
+
+/// What a session was connected with (#430).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Opened {
+    /// Its links' time origin: a link that joins counts from it too, or its
+    /// readings would fall in other seconds than the rest's.
+    epoch: std::time::Instant,
+    /// The roles whose links are on the ANT+ stick: its channels open once,
+    /// with the first; it is free again once none is left.
+    stick: Vec<SensorRole>,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -239,6 +252,9 @@ impl<R: Runtime> Host for AppHost<'_, R> {
         if let Ok(mut live) = self.training.live.lock() {
             *live = None;
         }
+        if let Ok(mut opened) = self.training.opened.lock() {
+            *opened = None;
+        }
         if let Ok(mut orders) = self.training.orders.lock() {
             *orders = None;
         }
@@ -286,7 +302,7 @@ fn tell<R: Runtime>(app: &AppHandle<R>, order: Order) -> Result<(), CommandError
 }
 
 /// Sends an order with an answer and waits for it off the async runtime.
-async fn ask<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, order: fn(Reply<T>) -> Order) -> Result<T, CommandError> {
+async fn ask<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, order: impl FnOnce(Reply<T>) -> Order) -> Result<T, CommandError> {
     let (tx, rx) = channel();
     tell(app, order(tx))?;
     tauri::async_runtime::spawn_blocking(move || rx.recv())
@@ -299,7 +315,12 @@ async fn ask<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, order: fn(Reply<
 /// the stick did not search along. Bluetooth's failure stands only when
 /// ANT+ found nothing either.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn merge_found(ble: Result<Vec<FoundDevice>, CommandError>, ant: Result<Vec<FoundDevice>, StickProblem>) -> Result<Found, CommandError> {
+/// `held`: the open session holds the stick, which did not search (#430).
+fn merge_found(
+    ble: Result<Vec<FoundDevice>, CommandError>,
+    ant: Result<Vec<FoundDevice>, StickProblem>,
+    held: bool,
+) -> Result<Found, CommandError> {
     let (ant, stick) = match ant {
         Ok(devices) => (devices, None),
         Err(problem) => (Vec::new(), Some(problem)),
@@ -316,7 +337,7 @@ fn merge_found(ble: Result<Vec<FoundDevice>, CommandError>, ant: Result<Vec<Foun
         SensorRole::Strap => 2,
     };
     devices.sort_by_key(|f| rank(f.role));
-    Ok(Found { devices, stick })
+    Ok(Found { devices, stick, stick_in_session: held })
 }
 
 /// The channels on the stick of the picked devices that go over ANT+ (in
@@ -357,13 +378,15 @@ pub async fn training_scan<R: Runtime>(seconds: Option<u32>, app: AppHandle<R>) 
     #[cfg(target_os = "macos")]
     {
         let window = std::time::Duration::from_secs(u64::from(seconds.unwrap_or(6).clamp(2, 20)));
-        // A key that cannot be read is none: Bluetooth searches anyway.
-        let key = ant_key(&app.state::<AppState>()).ok().flatten();
+        // A key that cannot be read is none: Bluetooth searches anyway. A
+        // stick the session holds does not search.
+        let held = stick_held(&app.state::<TrainingState>());
+        let key = ant_key(&app.state::<AppState>()).ok().flatten().filter(|_| !held);
         let (ble, ant) = tokio::join!(
             crate::trainer::ble::driver::find_devices(window),
             crate::trainer::ant::driver::find_devices(window, key)
         );
-        merge_found(ble.map_err(link_failure), ant)
+        merge_found(ble.map_err(link_failure), ant, held)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -527,7 +550,7 @@ pub fn training_connect<R: Runtime>(
         use crate::trainer::ant::driver::{self as ant, AntLink};
         use crate::trainer::ble::driver::BleLink;
         use crate::trainer::ble::machine::{Role, Target};
-        use crate::trainer::link::{SensorLink, TrainerLink};
+        use crate::trainer::link::TrainerLink;
         use crate::trainer::pedals::PedalPair;
         let (trainer, pedals, strap) = targets(trainer, pedals, strap)?;
         ensure_free(&app)?;
@@ -538,6 +561,7 @@ pub fn training_connect<R: Runtime>(
         picked.extend(strap.iter().map(|a| (SensorRole::Strap, a.as_str())));
         let key = ant_key(&app.state::<AppState>())?;
         let (channels, wanted) = ant_plan(&picked, key.is_some())?;
+        let opened = Opened { epoch, stick: picked.iter().zip(&channels).filter(|(_, ch)| ch.is_some()).map(|(p, _)| p.0).collect() };
         let mut on_stick: Vec<Option<AntLink>> = match (wanted.is_empty(), key) {
             (false, Some(key)) => ant::start(wanted, key, epoch).into_iter().map(Some).collect(),
             _ => Vec::new(),
@@ -564,6 +588,7 @@ pub fn training_connect<R: Runtime>(
         let strap = strap.map(|a| sensor(strap_pick, Role::Heart, a));
         let session = Session::pairing(trainer, pedals, strap);
         start_session(&app, session, runner::SystemClock::new(epoch))?;
+        *app.state::<TrainingState>().opened.lock().map_err(|e| e.to_string())? = Some(opened);
         add_remembered_devices(&app);
         Ok(())
     }
@@ -571,6 +596,143 @@ pub fn training_connect<R: Runtime>(
     {
         targets(trainer, pedals, strap)?;
         ensure_free(&app)?;
+        Err(unsupported())
+    }
+}
+
+/// Whether the open session holds the ANT+ stick.
+fn stick_held(training: &TrainingState) -> bool {
+    training.opened.lock().is_ok_and(|o| o.as_ref().is_some_and(|o| !o.stick.is_empty()))
+}
+
+/// The addresses of a device joining the session: a strap's one, or pedals'
+/// one or a pair's two (left, right). Never a trainer.
+fn joining(role: SensorRole, addresses: Vec<String>) -> Result<Vec<String>, CommandError> {
+    let most = match role {
+        SensorRole::Trainer => return Err(CommandError::coded("training.trainerFixed", "The trainer is not changed in a session: disconnect first")),
+        SensorRole::Pedals => 2,
+        SensorRole::Strap => 1,
+    };
+    let addresses: Vec<String> = addresses.into_iter().filter(|a| !a.trim().is_empty()).collect();
+    let bad = addresses.is_empty() || addresses.len() > most || addresses.iter().any(|a| a.len() > 128);
+    if bad || addresses.windows(2).any(|w| w[0] == w[1]) {
+        return Err(CommandError::coded("training.badDevice", "That is not a device address"));
+    }
+    Ok(addresses)
+}
+
+/// The session's epoch, for a device of `role` joining it. One that goes on
+/// the stick takes it: a session holds it once, its channels opened with
+/// its first device on it.
+fn reserve(training: &TrainingState, role: SensorRole, on_stick: bool) -> Result<std::time::Instant, CommandError> {
+    let mut opened = training.opened.lock().map_err(|e| e.to_string())?;
+    let opened = opened.as_mut().ok_or_else(no_session)?;
+    if on_stick && !opened.stick.is_empty() {
+        return Err(CommandError::coded("training.stickHeld", "The ANT+ stick is in use by this session: add a Bluetooth device, or disconnect first"));
+    }
+    if on_stick {
+        opened.stick.push(role);
+    }
+    Ok(opened.epoch)
+}
+
+/// `role`'s device is off the stick (refused, or removed) in the session of
+/// `epoch`, if it is still open: not a later one's.
+fn release_stick(training: &TrainingState, role: SensorRole, epoch: Option<std::time::Instant>) {
+    let _ = training.opened.lock().map(|mut opened| {
+        opened.iter_mut().filter(|o| epoch.is_none_or(|e| e == o.epoch)).for_each(|o| o.stick.retain(|&r| r != role))
+    });
+}
+
+/// One link for a device joining the session: each address on the stick
+/// where the plan puts it, else over Bluetooth; a pair's two pedals summed
+/// into one power source.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn sensor_link(
+    addresses: Vec<String>,
+    (channels, wanted): AntPlan,
+    on_stick: impl FnOnce(Vec<crate::trainer::ant::machine::Wanted>) -> Vec<Box<dyn SensorLink>>,
+    mut ble: impl FnMut(String) -> Box<dyn SensorLink>,
+) -> Box<dyn SensorLink> {
+    let mut stick: Vec<Option<Box<dyn SensorLink>>> = match wanted.is_empty() {
+        true => Vec::new(),
+        false => on_stick(wanted).into_iter().map(Some).collect(),
+    };
+    let mut links: Vec<Box<dyn SensorLink>> = addresses
+        .into_iter()
+        .zip(channels)
+        .map(|(address, ch)| ch.and_then(|ch| stick.get_mut(ch)?.take()).unwrap_or_else(|| ble(address)))
+        .collect();
+    let first = links.remove(0);
+    match links.pop() {
+        Some(right) => Box::new(crate::trainer::pedals::PedalPair::new(first, right)),
+        None => first,
+    }
+}
+
+/// The links of a device joining the session: `(role, addresses, plan, key,
+/// epoch)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+type Radios = fn(SensorRole, Vec<String>, AntPlan, Option<[u8; 8]>, std::time::Instant) -> Box<dyn SensorLink>;
+
+/// The radios: the stick's driver and Bluetooth, counting from the session's
+/// epoch.
+#[cfg(target_os = "macos")]
+fn radios(role: SensorRole, addresses: Vec<String>, plan: AntPlan, key: Option<[u8; 8]>, epoch: std::time::Instant) -> Box<dyn SensorLink> {
+    use crate::trainer::ant::driver as ant;
+    use crate::trainer::ble::driver::BleLink;
+    use crate::trainer::ble::machine::{Role, Target};
+    let role = if role == SensorRole::Pedals { Role::Pedals } else { Role::Heart };
+    let on_stick = |wanted| key.map_or_else(Vec::new, |key| ant::start(wanted, key, epoch).into_iter().map(|l| Box::new(l) as Box<dyn SensorLink>).collect());
+    let ble = |address| Box::new(BleLink::start(Target { role, address: Some(address), name_contains: None }, epoch)) as Box<dyn SensorLink>;
+    sensor_link(addresses, plan, on_stick, ble)
+}
+
+/// Hands a device joining the session to it, its links started by `radios`
+/// (over ANT+ with `key`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn add_sensor<R: Runtime>(
+    app: &AppHandle<R>,
+    role: SensorRole,
+    addresses: Vec<String>,
+    key: Option<[u8; 8]>,
+    radios: Radios,
+) -> Result<(), CommandError> {
+    let addresses = joining(role, addresses)?;
+    let picked: Vec<(SensorRole, &str)> = addresses.iter().map(|a| (role, a.as_str())).collect();
+    let plan = ant_plan(&picked, key.is_some())?;
+    let on_stick = !plan.1.is_empty();
+    let epoch = reserve(&app.state::<TrainingState>(), role, on_stick)?;
+    let link = radios(role, addresses, plan, key, epoch);
+    let joined = ask(app, move |tx| Order::AddSensor(role, link, tx)).await;
+    if joined.is_err() && on_stick {
+        release_stick(&app.state::<TrainingState>(), role, Some(epoch));
+    }
+    joined
+}
+
+/// A strap (at any time) or pedals (before the ride) leave the open session
+/// (#430): one that never worked, or someone else's. Another may join then.
+#[tauri::command]
+pub async fn training_remove_sensor<R: Runtime>(role: SensorRole, app: AppHandle<R>) -> Result<(), CommandError> {
+    ask(&app, move |tx| Order::RemoveSensor(role, tx)).await?;
+    release_stick(&app.state::<TrainingState>(), role, None);
+    Ok(())
+}
+
+/// A strap (at any time) or pedals (before the ride) join the open session
+/// (#430), over Bluetooth, or over ANT+ while the session does not hold the
+/// stick. `addresses`: the strap's, or the pedals' one or a pair's two.
+#[tauri::command]
+pub async fn training_add_sensor<R: Runtime>(role: SensorRole, addresses: Vec<String>, app: AppHandle<R>) -> Result<(), CommandError> {
+    #[cfg(target_os = "macos")]
+    {
+        let key = ant_key(&app.state::<AppState>())?;
+        add_sensor(&app, role, addresses, key, radios).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (role, addresses, app);
         Err(unsupported())
     }
 }
@@ -1688,15 +1850,196 @@ mod tests {
         use crate::models::training::Radio::{Ant, Ble};
         let ble = vec![found(SensorRole::Trainer, Ble, "B1"), found(SensorRole::Strap, Ble, "B2")];
         let ant = vec![found(SensorRole::Trainer, Ant, "ant:17:1"), found(SensorRole::Pedals, Ant, "ant:11:2")];
-        let merged = merge_found(Ok(ble.clone()), Ok(ant.clone())).unwrap();
+        let merged = merge_found(Ok(ble.clone()), Ok(ant.clone()), false).unwrap();
         let addresses: Vec<&str> = merged.devices.iter().map(|f| f.address.as_str()).collect();
         assert_eq!(addresses, vec!["B1", "ant:17:1", "ant:11:2", "B2"], "by role, Bluetooth first within one");
         assert_eq!(merged.stick, None);
         let denied = link_failure(LinkFailure::PermissionDenied);
-        assert_eq!(merge_found(Err(denied.clone()), Ok(Vec::new())), Err(denied.clone()), "nothing else found: the reason stands");
-        assert_eq!(merge_found(Err(denied), Ok(ant.clone())).unwrap().devices.len(), 2, "the stick's finds stand");
-        let busy = merge_found(Ok(ble), Err(StickProblem::InUse)).unwrap();
+        assert_eq!(merge_found(Err(denied.clone()), Ok(Vec::new()), false), Err(denied.clone()), "nothing else found: the reason stands");
+        assert_eq!(merge_found(Err(denied), Ok(ant.clone()), false).unwrap().devices.len(), 2, "the stick's finds stand");
+        // The session holds the stick: it did not search, and says why.
+        let held = merge_found(Ok(ble.clone()), Ok(Vec::new()), true).unwrap();
+        assert_eq!((held.devices, held.stick, held.stick_in_session), (ble.clone(), None, true));
+        assert!(!merged.stick_in_session);
+        let busy = merge_found(Ok(ble), Err(StickProblem::InUse), false).unwrap();
         assert_eq!((busy.devices.len(), busy.stick), (2, Some(StickProblem::InUse)), "the stick says why it found nothing");
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn a_device_joining_is_a_strap_or_one_pair_of_pedals() {
+        assert_eq!(joining(SensorRole::Strap, strings(&["AA", " "])).unwrap(), strings(&["AA"]));
+        assert_eq!(joining(SensorRole::Pedals, strings(&["L", "R"])).unwrap(), strings(&["L", "R"]));
+        let longest = "x".repeat(128);
+        assert_eq!(joining(SensorRole::Pedals, vec![longest.clone()]).unwrap(), vec![longest.clone()]);
+        assert_eq!(joining(SensorRole::Trainer, strings(&["AA"])).unwrap_err().code, Some("training.trainerFixed"));
+        let too_long = format!("{longest}x");
+        for (role, bad) in [
+            (SensorRole::Strap, strings(&[])),
+            (SensorRole::Strap, strings(&[" "])),
+            (SensorRole::Strap, strings(&["AA", "BB"])),
+            (SensorRole::Pedals, strings(&["L", "L"])),
+            (SensorRole::Pedals, strings(&["A", "B", "C"])),
+            (SensorRole::Pedals, vec![too_long.clone()]),
+        ] {
+            assert_eq!(joining(role, bad.clone()).unwrap_err().code, Some("training.badDevice"), "{role:?} {bad:?}");
+        }
+    }
+
+    /// The stick is the session's once: a device for it is refused after,
+    /// one over Bluetooth is not, and a refused one gives it back.
+    #[test]
+    fn the_stick_is_taken_once_and_given_back() {
+        use SensorRole::{Pedals, Strap, Trainer};
+        let training = TrainingState::default();
+        assert_eq!(reserve(&training, Strap, false).unwrap_err().code, Some("training.none"));
+        assert!(!stick_held(&training));
+        release_stick(&training, Strap, None);
+        let epoch = Instant::now();
+        *training.opened.lock().unwrap() = Some(Opened { epoch, stick: Vec::new() });
+        assert_eq!(reserve(&training, Strap, false).unwrap(), epoch);
+        assert!(!stick_held(&training), "Bluetooth does not take the stick");
+        assert_eq!(reserve(&training, Strap, true).unwrap(), epoch);
+        assert!(stick_held(&training));
+        assert_eq!(reserve(&training, Pedals, true).unwrap_err().code, Some("training.stickHeld"));
+        assert_eq!(reserve(&training, Pedals, false).unwrap(), epoch, "Bluetooth still joins");
+        release_stick(&training, Pedals, None);
+        assert!(stick_held(&training), "the pedals were not on it");
+        release_stick(&training, Strap, Some(epoch + Duration::from_secs(1)));
+        assert!(stick_held(&training), "another session's refusal is not this one's");
+        release_stick(&training, Strap, Some(epoch));
+        assert!(!stick_held(&training));
+        // A trainer on the stick holds it for good.
+        *training.opened.lock().unwrap() = Some(Opened { epoch, stick: vec![Trainer, Pedals] });
+        release_stick(&training, Pedals, None);
+        assert!(stick_held(&training));
+    }
+
+    /// A link that says its name once connected.
+    struct Named {
+        identity: crate::trainer::link::Identity,
+        said: bool,
+    }
+    impl Named {
+        fn boxed(name: String) -> Box<dyn SensorLink> {
+            use crate::trainer::link::{Identity, Transport};
+            Box::new(Named { identity: Identity { name: Some(name), ..Identity::new(Transport::Ble) }, said: false })
+        }
+    }
+    impl SensorLink for Named {
+        fn identity(&self) -> Option<&crate::trainer::link::Identity> {
+            Some(&self.identity)
+        }
+        fn poll(&mut self, now: Duration) -> Vec<crate::trainer::link::LinkEvent> {
+            use crate::trainer::link::LinkEvent;
+            if std::mem::replace(&mut self.said, true) {
+                return Vec::new();
+            }
+            vec![LinkEvent::Connected { at: now }, LinkEvent::Identified { at: now, identity: self.identity.clone() }]
+        }
+    }
+
+    #[test]
+    fn a_joining_device_goes_on_the_stick_where_planned() {
+        use crate::trainer::ant::machine::Wanted;
+        let ble_calls = std::cell::RefCell::new(Vec::new());
+        let ble = |address: String| {
+            ble_calls.borrow_mut().push(address.clone());
+            Named::boxed(format!("ble {address}"))
+        };
+        let strap = sensor_link(strings(&["AA"]), (vec![None], Vec::new()), |_| panic!("no stick"), ble);
+        assert_eq!(strap.identity().and_then(|i| i.name.clone()).as_deref(), Some("ble AA"));
+        // A pair, its left on the stick: the stick asked once, the right over
+        // Bluetooth, the two summed into one.
+        let wanted = vec![Wanted { role: SensorRole::Pedals, number: 5 }];
+        let mut asked = Vec::new();
+        let on_stick = |w: Vec<Wanted>| {
+            asked.push(w);
+            vec![Named::boxed("stick 0".into())]
+        };
+        let ble = |address: String| {
+            ble_calls.borrow_mut().push(address.clone());
+            Named::boxed(format!("ble {address}"))
+        };
+        let mut pair = sensor_link(strings(&["ant:11:5", "R"]), (vec![Some(0), None], wanted.clone()), on_stick, ble);
+        assert_eq!(asked, vec![wanted]);
+        assert_eq!(*ble_calls.borrow(), strings(&["AA", "R"]));
+        assert!(pair.identity().is_none(), "a pair, not its left alone: it names itself once both are heard");
+        let events = pair.poll(Duration::from_secs(1));
+        assert!(events.iter().any(|e| matches!(e, crate::trainer::link::LinkEvent::Connected { .. })), "{events:?}");
+        // A channel the stick did not give: over Bluetooth after all.
+        let none = |_: Vec<Wanted>| Vec::new();
+        let ble = |address: String| Named::boxed(format!("ble {address}"));
+        let lone = sensor_link(strings(&["ant:120:7"]), (vec![Some(0)], vec![Wanted { role: SensorRole::Strap, number: 7 }]), none, ble);
+        assert_eq!(lone.identity().and_then(|i| i.name.clone()).as_deref(), Some("ble ant:120:7"));
+    }
+
+    /// The epochs the fake radios were given.
+    static GIVEN: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
+    fn fake_radios(role: SensorRole, addresses: Vec<String>, plan: AntPlan, _: Option<[u8; 8]>, epoch: Instant) -> Box<dyn SensorLink> {
+        GIVEN.lock().unwrap().push(epoch);
+        Named::boxed(format!("{role:?} {} {}", addresses.join("+"), plan.1.len()))
+    }
+
+    /// A strap joins the open session, its link counting from the
+    /// session's epoch; the session's end forgets what it was connected
+    /// with.
+    #[test]
+    fn a_strap_joins_the_open_session_from_its_epoch() {
+        let vault = ScratchDir::new("training_add_sensor");
+        let app = app_at(&vault);
+        let handle = app.handle().clone();
+        let strap = || strings(&["AA"]);
+        let none = block_on(add_sensor(&handle, SensorRole::Strap, strap(), None, fake_radios)).unwrap_err();
+        assert_eq!(none.code, Some("training.none"));
+        let clock = StepClock::new();
+        clock.stop_at.store(u64::MAX, Ordering::SeqCst);
+        start_session(&handle, Session::pairing(avanti(), None, None), clock.clone()).unwrap();
+        let epoch = Instant::now();
+        *app.state::<TrainingState>().opened.lock().unwrap() = Some(Opened { epoch, stick: Vec::new() });
+        block_on(add_sensor(&handle, SensorRole::Strap, strap(), None, fake_radios)).unwrap();
+        assert_eq!(*GIVEN.lock().unwrap(), vec![epoch]);
+        let live = wait_for(&app, |l| l.links.iter().any(|k| k.role == SensorRole::Strap && k.state == crate::models::training::LinkState::Connected));
+        let strap_row = live.links.iter().find(|k| k.role == SensorRole::Strap).unwrap();
+        assert_eq!(strap_row.name.as_deref(), Some("Strap AA 0"), "over Bluetooth");
+        let again = block_on(add_sensor(&handle, SensorRole::Strap, strings(&["BB"]), None, fake_radios)).unwrap_err();
+        assert_eq!(again.code, Some("training.roleTaken"));
+        // Over ANT+: no key, no stick; with one, a strap refused gives the
+        // stick back, and pedals on it take it.
+        let ant = || strings(&["ant:120:7"]);
+        let no_key = block_on(add_sensor(&handle, SensorRole::Strap, ant(), None, fake_radios)).unwrap_err();
+        assert_eq!(no_key.code, Some("training.noAntKey"));
+        let taken = block_on(add_sensor(&handle, SensorRole::Strap, ant(), Some([1; 8]), fake_radios)).unwrap_err();
+        assert_eq!(taken.code, Some("training.roleTaken"));
+        assert!(!stick_held(&app.state::<TrainingState>()), "the refused strap gave the stick back");
+        block_on(add_sensor(&handle, SensorRole::Pedals, strings(&["ant:11:5", "BLE-R"]), Some([1; 8]), fake_radios)).unwrap();
+        assert!(stick_held(&app.state::<TrainingState>()));
+        let pedals = wait_for(&app, |l| l.links.iter().any(|k| k.role == SensorRole::Pedals && k.name.is_some()));
+        let row = pedals.links.iter().find(|k| k.role == SensorRole::Pedals).unwrap();
+        assert_eq!(row.name.as_deref(), Some("Pedals ant:11:5+BLE-R 1"), "the left on the stick");
+        let trainer = block_on(training_add_sensor(SensorRole::Trainer, strap(), handle.clone())).unwrap_err();
+        assert_eq!(trainer.code, Some("training.trainerFixed"));
+        assert!(stick_held(&app.state::<TrainingState>()), "a trainer refused leaves the stick as it was");
+        let held = block_on(add_sensor(&handle, SensorRole::Strap, ant(), Some([1; 8]), fake_radios)).unwrap_err();
+        assert_eq!(held.code, Some("training.stickHeld"));
+        let over_ble = block_on(add_sensor(&handle, SensorRole::Strap, strings(&["BB"]), Some([1; 8]), fake_radios)).unwrap_err();
+        assert_eq!(over_ble.code, Some("training.roleTaken"));
+        assert!(stick_held(&app.state::<TrainingState>()), "a refusal over Bluetooth leaves the stick taken");
+        // The strap removed, another joins; the pedals removed, the stick is
+        // free.
+        block_on(training_remove_sensor(SensorRole::Strap, handle.clone())).unwrap();
+        assert!(stick_held(&app.state::<TrainingState>()), "the pedals are on it");
+        block_on(add_sensor(&handle, SensorRole::Strap, strings(&["BB"]), None, fake_radios)).unwrap();
+        block_on(training_remove_sensor(SensorRole::Pedals, handle.clone())).unwrap();
+        assert!(!stick_held(&app.state::<TrainingState>()));
+        let refused = block_on(training_remove_sensor(SensorRole::Trainer, handle.clone())).unwrap_err();
+        assert_eq!(refused.code, Some("training.trainerFixed"));
+        block_on(training_leave(handle.clone())).unwrap();
+        assert_eq!(*app.state::<TrainingState>().opened.lock().unwrap(), None, "forgotten with the session");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::plugins::device::Input;
 use super::sim::{Sim, SimHandle, SimPlan, SimShaper};
 use super::fit::{Ride, SubSport};
 use super::journal::{Journal, Source};
-use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure};
+use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure, SensorLink};
 use super::session::{Session, Tick, PEDALS_HOLD};
 use crate::error::CommandError;
 use crate::models::training::{FinishKind, LinkProblem, LinkState, LinkStatus, SimLive, TrainingFinish, TrainingLive, TrainingPhase};
@@ -104,12 +104,41 @@ pub enum Order {
     /// A plugin's devices leave the session (it was turned off, the user
     /// unpaired it): let go at once.
     RemoveDevices(String),
+    /// A strap or pedals join the session (#430); the answer says why one
+    /// may not, and the link is let go then.
+    AddSensor(Source, Box<dyn SensorLink>, Reply<()>),
+    /// A strap or pedals leave the session (#430); the answer says why they
+    /// may not.
+    RemoveSensor(Source, Reply<()>),
     /// End the ride, let the trainer go, import it.
     Finish(Reply<TrainingFinish>),
     /// End the ride, let the trainer go, throw it away.
     Discard(Reply<()>),
     /// Drop the links before a ride began.
     Leave(Reply<()>),
+}
+
+/// Whether a device of `role` may join the session (#430): a strap at any
+/// time, pedals only before the ride (mid-ride its power would change its
+/// source halfway), one of each, and never another trainer.
+fn may_join(session: &Session, role: Source) -> Result<(), CommandError> {
+    may_change(session, role)?;
+    if session.roles().contains(&role) {
+        return Err(CommandError::coded("training.roleTaken", "The session has that device already"));
+    }
+    Ok(())
+}
+
+/// Whether a device of `role` may join or leave the session now: a strap at
+/// any time, pedals only before the ride, never the trainer.
+fn may_change(session: &Session, role: Source) -> Result<(), CommandError> {
+    if role == Source::Trainer {
+        return Err(CommandError::coded("training.trainerFixed", "The trainer is not changed in a session: disconnect first"));
+    }
+    if role == Source::Pedals && session.riding() {
+        return Err(CommandError::coded("training.pedalsInRide", "Power pedals are added or removed before the ride starts"));
+    }
+    Ok(())
 }
 
 /// What the app does for a ride.
@@ -231,6 +260,18 @@ impl View {
         }
         let extra = self.warnings.len().saturating_sub(WARNINGS);
         self.warnings.drain(..extra);
+    }
+
+    /// A device joins: its row is searching, in the roles' order.
+    fn add_link(&mut self, role: Source) {
+        let at = self.links.iter().take_while(|l| slot(l.role) < slot(role)).count();
+        self.links.insert(at, LinkStatus { role, state: LinkState::Searching, name: None, problem: None, detail: None });
+    }
+
+    /// A device left: its row and its last values go.
+    fn remove_link(&mut self, role: Source) {
+        self.links.retain(|l| l.role != role);
+        self.latest[slot(role)] = Latest::default();
     }
 
     fn link(&mut self, role: Source) -> Option<&mut LinkStatus> {
@@ -481,6 +522,22 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 Order::RemoveDevices(plugin_id) => {
                     let gone: Vec<PluginDevice> = devices.extract_if(.., |d| d.plugin_id == plugin_id).collect();
                     let_go_off_the_loop(gone);
+                }
+                Order::AddSensor(role, link, reply) => {
+                    let joined = may_join(&session, role);
+                    if joined.is_ok() {
+                        session.add_sensor(role, link);
+                        view.add_link(role);
+                    }
+                    let _ = reply.send(joined);
+                }
+                Order::RemoveSensor(role, reply) => {
+                    let left = may_change(&session, role);
+                    if left.is_ok() {
+                        session.remove_sensor(role);
+                        view.remove_link(role);
+                    }
+                    let _ = reply.send(left);
                 }
                 Order::Pause => view.warn(session.pause(now)),
                 Order::Resume => view.warn(session.resume(now)),
@@ -840,6 +897,95 @@ mod tests {
             }
             out
         }
+    }
+
+    fn join(r: &Running, role: Source, link: impl SensorLink + 'static) -> Result<(), CommandError> {
+        r.ask(|tx| Order::AddSensor(role, Box::new(link), tx))
+    }
+
+    /// Before the ride a strap and pedals join, one of each and never a
+    /// trainer (#430); their rows come in the roles' order, whichever joined
+    /// first, and they stay for the next ride.
+    #[test]
+    fn a_strap_and_pedals_join_before_the_ride() {
+        let vault = ScratchDir::new("runner_join");
+        let r = Running::start(Session::pairing(avanti(), None, None), &vault, false);
+        r.run_to(2_000);
+        join(&r, Source::Strap, Strap(0)).unwrap();
+        join(&r, Source::Pedals, Pedals(0)).unwrap();
+        assert_eq!(join(&r, Source::Pedals, Pedals(2)).unwrap_err().code, Some("training.roleTaken"));
+        assert_eq!(join(&r, Source::Trainer, Strap(2)).unwrap_err().code, Some("training.trainerFixed"));
+        r.run_to(4_000);
+        let roles: Vec<(Source, LinkState)> = r.last().links.iter().map(|l| (l.role, l.state)).collect();
+        let connected = LinkState::Connected;
+        assert_eq!(roles, vec![(Source::Trainer, connected), (Source::Pedals, connected), (Source::Strap, connected)]);
+        r.ask(Order::Begin).unwrap();
+        r.run_to(10_000);
+        r.free();
+        r.ask(Order::Finish).unwrap();
+        assert_eq!(join(&r, Source::Strap, Strap(0)).unwrap_err().code, Some("training.roleTaken"), "kept for the next ride");
+        let seen = r.leave();
+        let ride = &seen.finished[0];
+        assert_eq!((ride.samples[5].watts, ride.samples[5].heart_rate), (Some(200), Some(131)));
+    }
+
+    /// A strap that does not work is removed in the ride and another joins
+    /// (#430); pedals are removed only before it, the trainer never.
+    #[test]
+    fn a_strap_is_removed_in_the_ride_and_another_joins() {
+        let vault = ScratchDir::new("runner_remove");
+        let r = Running::start(Session::pairing(avanti(), Some(Box::new(Pedals(0))), Some(Box::new(Denied))), &vault, false);
+        r.run_to(2_000);
+        r.ask(Order::Begin).unwrap();
+        r.run_to(10_000);
+        let remove = |role| r.ask(|tx| Order::RemoveSensor(role, tx));
+        assert_eq!(remove(Source::Trainer).unwrap_err().code, Some("training.trainerFixed"));
+        assert_eq!(remove(Source::Pedals).unwrap_err().code, Some("training.pedalsInRide"));
+        remove(Source::Strap).unwrap();
+        remove(Source::Strap).unwrap();
+        r.run_to(11_000);
+        let shown: Vec<Source> = r.last().links.iter().map(|l| l.role).collect();
+        assert_eq!(shown, vec![Source::Trainer, Source::Pedals]);
+        let sure = r.last();
+        join(&r, Source::Strap, Strap(sure.ride_s as u64 + 4)).unwrap();
+        r.run_to(30_000);
+        r.free();
+        r.ask(Order::Finish).unwrap();
+        remove(Source::Pedals).unwrap();
+        let shown: Vec<Source> = r.last().links.iter().map(|l| l.role).collect();
+        assert_eq!(shown, vec![Source::Trainer, Source::Strap], "pedals go before the next ride");
+        let seen = r.leave();
+        let ride = &seen.finished[0];
+        assert!(ride.samples[..8].iter().all(|s| s.heart_rate.is_none()), "the strap that did not work");
+        assert_eq!(ride.samples[20].heart_rate, Some(131), "the one that joined");
+    }
+
+    /// In a ride a strap joins, pedals do not: the ride's power would change
+    /// its source halfway. The strap gives heart rate from then on.
+    #[test]
+    fn a_strap_joins_a_ride_under_way_and_pedals_do_not() {
+        let vault = ScratchDir::new("runner_join_ride");
+        let r = Running::start(Session::pairing(avanti(), None, None), &vault, false);
+        r.run_to(2_000);
+        r.ask(Order::Begin).unwrap();
+        r.run_to(20_000);
+        assert_eq!(join(&r, Source::Pedals, Pedals(5)).unwrap_err().code, Some("training.pedalsInRide"));
+        r.run_to(21_000);
+        assert_eq!(r.last().links.len(), 1, "no row for a device refused");
+        let sure = r.last();
+        assert_eq!(sure.phase, TrainingPhase::Riding);
+        join(&r, Source::Strap, Strap(sure.ride_s as u64 + 4)).unwrap();
+        r.run_to(40_000);
+        let shown: Vec<Source> = r.last().links.iter().map(|l| l.role).collect();
+        assert_eq!(shown, vec![Source::Trainer, Source::Strap]);
+        r.free();
+        r.ask(Order::Finish).unwrap();
+        join(&r, Source::Pedals, Pedals(0)).unwrap();
+        let seen = r.leave();
+        let ride = &seen.finished[0];
+        let joined = ride.samples.iter().position(|s| s.heart_rate.is_some()).expect("a heart rate");
+        assert!(joined >= 15, "nothing before the strap: from {joined} s");
+        assert!(ride.samples[joined..ride.samples.len() - 2].iter().all(|s| s.heart_rate == Some(131)));
     }
 
     /// A strap that cannot get the radio.

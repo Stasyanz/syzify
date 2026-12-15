@@ -288,6 +288,45 @@ impl Session {
 
     /// The devices this session has: the trainer, then pedals and strap if
     /// given.
+    /// A strap or pedals join the session (#430): from the next tick they
+    /// are heard like the others, and recorded from then on. The runner says
+    /// which may join; the trainer is the session's own.
+    pub fn add_sensor(&mut self, role: Source, link: Box<dyn SensorLink>) {
+        match role {
+            Source::Pedals => self.pedals = Some(link),
+            Source::Strap => self.strap = Some(link),
+            Source::Trainer => {}
+        }
+    }
+
+    /// A strap or pedals leave the session (#430): one that never worked, or
+    /// someone else's. What they gave the ride under way stays its own;
+    /// before a ride nothing of them is kept.
+    pub fn remove_sensor(&mut self, role: Source) {
+        match role {
+            Source::Pedals => {
+                self.pedals = None;
+                self.last_pedals = None;
+                self.last_balance = None;
+            }
+            Source::Strap => {
+                self.strap = None;
+                self.last_heart_rate = None;
+            }
+            Source::Trainer => return,
+        }
+        // Lost, so nothing of it is held; another's Connected says it is back.
+        self.set_lost(role, true);
+        // Nor what it said in a second not closed yet: it would be held into
+        // the next device's first seconds. It left for not being trusted.
+        for readings in self.buckets.values_mut() {
+            readings.retain(|(source, _)| *source != role);
+        }
+        if !self.riding() {
+            self.devices[role_index(role)] = None;
+        }
+    }
+
     pub fn roles(&self) -> Vec<Source> {
         let mut roles = vec![Source::Trainer];
         roles.extend(self.pedals.as_ref().map(|_| Source::Pedals));
@@ -632,6 +671,12 @@ impl Session {
         self.last_heart_rate = None;
         self.late = 0;
         self.distance_m = 0.0;
+        // A device that left during the last ride is not the next one's.
+        for (role, gone) in [(Source::Pedals, self.pedals.is_none()), (Source::Strap, self.strap.is_none())] {
+            if gone {
+                self.devices[role_index(role)] = None;
+            }
+        }
     }
 
     /// `end`, dropping the links with the session.
@@ -722,7 +767,12 @@ mod tests {
 
     /// Ticks once a second until seconds 0..n are closed.
     fn ride(s: &mut Session, n: u64) {
-        for t in 1..=n {
+        ride_from(s, 1, n);
+    }
+
+    /// Ticks once a second from `from` s until seconds 0..n are closed.
+    fn ride_from(s: &mut Session, from: u64, n: u64) {
+        for t in from..=n {
             s.tick(secs(t));
         }
     }
@@ -751,6 +801,76 @@ mod tests {
         assert_eq!(devices[1].serial, Some(serial_of("addr-ASSIOMA55430L")));
         assert_eq!(devices[1].radio, Some(Radio::Ble));
         assert_eq!(s.late_readings(), 0);
+    }
+
+    /// A strap that joins halfway (#430): heart rate from then on, none made
+    /// up before, and the strap among the ride's devices.
+    #[test]
+    fn a_strap_joined_halfway_is_recorded_from_then_on() {
+        let mut s = session(avanti(), None, None);
+        ride(&mut s, 30);
+        let mut late = scripted("HRM-Pro", 1000, |_| Some(Reading { heart_rate: Some(130), ..Reading::default() }));
+        late.next_ms = 30_000;
+        s.add_sensor(Source::Strap, Box::new(late));
+        s.add_sensor(Source::Trainer, strap());
+        assert_eq!(s.roles(), vec![Source::Trainer, Source::Strap]);
+        ride_from(&mut s, 31, 60);
+        let seconds = s.seconds();
+        assert_eq!(seconds.len(), 60);
+        assert!(seconds[..30].iter().all(|x| x.sample.heart_rate.is_none()), "nothing before the strap");
+        assert!(seconds[30..].iter().all(|x| x.sample.heart_rate == Some(130)), "{:?}", &seconds[30..32]);
+        let kinds: Vec<DeviceKind> = s.ride().devices.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, vec![DeviceKind::FitnessEquipment, DeviceKind::HeartRate]);
+        assert_eq!(s.late_readings(), 0);
+    }
+
+    /// A strap removed halfway (#430): no heart rate after, none held; the
+    /// ride keeps it among its devices, the next ride does not. Removed
+    /// before a ride, nothing of it is kept.
+    #[test]
+    fn a_strap_removed_halfway_stays_the_rides_and_not_the_next() {
+        let mut s = session(avanti(), Some(pedals()), Some(strap()));
+        ride(&mut s, 20);
+        s.remove_sensor(Source::Trainer);
+        s.remove_sensor(Source::Strap);
+        assert_eq!(s.roles(), vec![Source::Trainer, Source::Pedals]);
+        ride_from(&mut s, 21, 40);
+        let seconds = s.seconds();
+        assert_eq!(seconds[18].sample.heart_rate, Some(120));
+        assert!(seconds[21..].iter().all(|x| x.sample.heart_rate.is_none()), "none held after: {:?}", seconds[21]);
+        let kinds: Vec<DeviceKind> = s.ride().devices.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, vec![DeviceKind::FitnessEquipment, DeviceKind::BikePower, DeviceKind::HeartRate]);
+        s.next_ride();
+        let kinds: Vec<DeviceKind> = s.ride().devices.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, vec![DeviceKind::FitnessEquipment, DeviceKind::BikePower], "the pedals stay");
+        assert_eq!(s.last_heart_rate, None);
+        // Pairing: the pedals go with what they said of themselves.
+        s.tick(secs(41));
+        s.remove_sensor(Source::Pedals);
+        assert_eq!((s.last_pedals, s.last_balance, s.pedals_lost), (None, None, true));
+        let kinds: Vec<DeviceKind> = s.ride().devices.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, vec![DeviceKind::FitnessEquipment]);
+    }
+
+    /// Removed and another joined at once: the one gone gives the newcomer
+    /// nothing, before its first reading (#430).
+    #[test]
+    fn a_device_replaced_lends_the_new_one_nothing() {
+        let mut s = session(avanti(), Some(pedals()), Some(strap()));
+        ride(&mut s, 20);
+        s.remove_sensor(Source::Strap);
+        s.remove_sensor(Source::Pedals);
+        let mut hr = scripted("HRM-Dual", 1000, |_| Some(Reading { heart_rate: Some(150), ..Reading::default() }));
+        hr.next_ms = 26_000;
+        let mut legs = scripted("ASSIOMA2", 1000, |_| Some(Reading { watts: Some(300), cadence_rpm: Some(95), ..Reading::default() }));
+        legs.next_ms = 26_000;
+        s.add_sensor(Source::Strap, Box::new(hr));
+        s.add_sensor(Source::Pedals, Box::new(legs));
+        ride_from(&mut s, 21, 30);
+        let seconds = s.seconds();
+        assert!(seconds[21..26].iter().all(|x| x.sample.heart_rate.is_none()), "{:?}", seconds[21]);
+        assert!(seconds[21..26].iter().all(|x| x.power_from == Some(Source::Trainer)), "{:?}", seconds[21]);
+        assert_eq!((seconds[27].sample.heart_rate, seconds[27].sample.watts), (Some(150), Some(300)));
     }
 
     /// The next ride after one (#429): the last one's seconds, laps, pauses,

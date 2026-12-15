@@ -21,6 +21,10 @@ describe("training api wrappers (#273)", () => {
     expect(mocked).toHaveBeenLastCalledWith("training_scan", { seconds: 8 });
     await api.trainingConnect("T", ["PL", "PR"], null);
     expect(mocked).toHaveBeenLastCalledWith("training_connect", { trainer: "T", pedals: ["PL", "PR"], strap: null });
+    await api.trainingAddSensor("pedals", ["PL", "PR"]);
+    expect(mocked).toHaveBeenLastCalledWith("training_add_sensor", { role: "pedals", addresses: ["PL", "PR"] });
+    await api.trainingRemoveSensor("strap");
+    expect(mocked).toHaveBeenLastCalledWith("training_remove_sensor", { role: "strap" });
     await api.trainingSetTarget(150);
     expect(mocked).toHaveBeenLastCalledWith("training_set_target", { watts: 150 });
     await api.trainingSetTarget(null);

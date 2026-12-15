@@ -7,6 +7,7 @@ import { errorText } from "../../lib/errors";
 import { ROLES } from "../../lib/training";
 import type { LinkStatus, PluginDeviceLive, SensorRole, TrainingLive } from "../../lib/types";
 import { useToastStore } from "../../stores/toastStore";
+import { AddSensor, removable } from "./AddSensor";
 import { AntKey } from "./AntKey";
 import { DevicePicker } from "./DevicePicker";
 import { PluginDevices, pluginDeviceOver, pluginDeviceText, pluginDeviceTrouble } from "./PluginDevices";
@@ -64,6 +65,7 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
   const idle = live === null;
   const addToast = useToastStore((s) => s.addToast);
   const leave = useMutation({ mutationFn: api.trainingLeave, onError: (e: unknown) => addToast("error", errorText(e)) });
+  const remove = useMutation({ mutationFn: (role: SensorRole) => api.trainingRemoveSensor(role), onError: (e: unknown) => addToast("error", errorText(e)) });
 
   useEffect(() => {
     if (!open) return;
@@ -151,11 +153,22 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
                     {links.map((link) => (
                       <li key={link.role} data-state={link.state} className="flex items-start gap-2.5">
                         <DeviceIcon icon={ICONS[link.role]} look={linkLook(link)} />
-                        <span className="min-w-0">
+                        <span className="min-w-0 flex-1">
                           <span className="text-muted">{roleText(link.role, t)}</span>{" "}
                           {link.name && <span translate="no">{link.name} </span>}
                           <span className={link.state === "failed" ? "text-danger" : "text-muted"}>{linkText(link, t)}</span>
                         </span>
+                        {/* One that does not work, or someone else's: another may join then. */}
+                        {removable(live, link.role) && (
+                          <button
+                            className="shrink-0 px-2 py-0.5 rounded-field border border-border-2 text-xs hover:bg-card-2 disabled:opacity-50"
+                            aria-label={`${t("training.remove")}: ${roleText(link.role, t)}`}
+                            disabled={remove.isPending}
+                            onClick={() => remove.mutate(link.role)}
+                          >
+                            {t("training.remove")}
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -178,6 +191,7 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
                   </div>
                 )}
               </section>
+              <AddSensor live={live} />
               {live.phase !== "finishing" && <PluginDevices devices={devices} />}
             </>
           ) : (

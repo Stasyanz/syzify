@@ -1034,6 +1034,8 @@ export type StickProblem = { kind: "in_use" } | { kind: "other"; detail: string 
 export interface Found {
   devices: FoundDevice[];
   stick: StickProblem | null;
+  /** The open session holds the stick, which did not search (#430). */
+  stick_in_session: boolean;
 }
 
 /** Whether ANT+ can be used: it needs Garmin's network key, which is not in

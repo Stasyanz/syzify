@@ -51,6 +51,7 @@ import type {
   RecoveryNight,
   MonitoringDeleted,
   Found,
+  SensorRole,
   TrainingFinish,
   TrainingLive,
   WorkoutList,
@@ -369,6 +370,11 @@ export const api = {
   /** `pedals`: none, one device, or a pair's two (left, right). */
   trainingConnect: (trainer: string, pedals: string[], strap: string | null) =>
     invoke<void>("training_connect", { trainer, pedals, strap }),
+  /** A strap or pedals join the open session (#430). `addresses`: the
+   * strap's, or the pedals' one or a pair's two (left, right). */
+  trainingAddSensor: (role: SensorRole, addresses: string[]) => invoke<void>("training_add_sensor", { role, addresses }),
+  /** A strap or pedals leave the open session (#430). */
+  trainingRemoveSensor: (role: SensorRole) => invoke<void>("training_remove_sensor", { role }),
   trainingBegin: () => invoke<void>("training_begin"),
   trainingLap: () => invoke<void>("training_lap"),
   trainingPause: () => invoke<void>("training_pause"),

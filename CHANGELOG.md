@@ -33,6 +33,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   and the strap still linked, ready for the next ride. *Disconnect* in the
   corner lets them go. A ride saved no longer opens on its own: the message
   that says it was saved links to it.
+- Add a device to an open session (#430): a heart rate strap or power pedals
+  turned on later are found and added from the devices panel in the corner,
+  the rest staying connected. A strap joins at any time, in a ride too, and
+  its heart rate is recorded from then on; pedals join before the ride
+  starts. While the session uses the ANT+ stick, only Bluetooth devices can
+  be added. A strap that does not work, or is someone else's, is removed from
+  its row and another added; pedals, before the ride.
 - See the route you ride in 3D (#408): the map draped over the real terrain,
   with the camera behind you turning as the road does. *Full screen* puts
   the map, 3D or flat, behind large numbers: grade, speed, what is left,

@@ -42,6 +42,8 @@ pub enum StickProblem {
 pub struct Found {
     pub devices: Vec<FoundDevice>,
     pub stick: Option<StickProblem>,
+    /// The open session holds the stick, which did not search (#430).
+    pub stick_in_session: bool,
 }
 
 /// How a device is reached.

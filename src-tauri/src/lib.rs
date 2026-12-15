@@ -753,6 +753,8 @@ pub fn run() {
             commands::training::training_shift,
             commands::training::training_scan_plugin_devices,
             commands::training::training_add_plugin_device,
+            commands::training::training_add_sensor,
+            commands::training::training_remove_sensor,
             commands::training::training_forget_plugin_device,
             commands::training::training_clear_course,
             commands::training::training_finish,
