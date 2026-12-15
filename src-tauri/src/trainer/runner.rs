@@ -1134,7 +1134,10 @@ mod tests {
         let seen = r.leave();
         assert_eq!(seen.calls, vec!["begin", "finish", "rest", "begin", "finish", "rest", "done"]);
         let (first, second) = (&seen.finished[0], &seen.finished[1]);
-        assert!(second.start_unix >= first.start_unix + 45);
+        // The first ran from 3 s to 45 s of the session. The clock stops up
+        // to a tick short of where it is held, and `at` is read as it runs
+        // free, maybe right at 45 s: 42 s apart is all that is sure.
+        assert!(second.start_unix >= first.start_unix + 42, "{} then {}", first.start_unix, second.start_unix);
         assert!((20..=23).contains(&second.samples.len()), "none of the first ride's: {}", second.samples.len());
         assert_eq!((second.lap_starts.len(), second.pauses.len()), (0, 0));
         assert_eq!(second.devices.len(), first.devices.len(), "the devices are written into the next ride too");
