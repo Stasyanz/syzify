@@ -952,6 +952,11 @@ mod tests {
         r.free();
         r.ask(Order::Finish).unwrap();
         remove(Source::Pedals).unwrap();
+        // Shown on the next rounds: the order is answered before.
+        let shows = r.seen.lock().unwrap().shows;
+        while r.seen.lock().unwrap().shows < shows + 2 {
+            std::thread::yield_now();
+        }
         let shown: Vec<Source> = r.last().links.iter().map(|l| l.role).collect();
         assert_eq!(shown, vec![Source::Trainer, Source::Strap], "pedals go before the next ride");
         let seen = r.leave();

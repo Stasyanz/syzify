@@ -725,6 +725,7 @@ pub async fn training_remove_sensor<R: Runtime>(role: SensorRole, app: AppHandle
 /// stick. `addresses`: the strap's, or the pedals' one or a pair's two.
 #[tauri::command]
 pub async fn training_add_sensor<R: Runtime>(role: SensorRole, addresses: Vec<String>, app: AppHandle<R>) -> Result<(), CommandError> {
+    let addresses = joining(role, addresses)?;
     #[cfg(target_os = "macos")]
     {
         let key = ant_key(&app.state::<AppState>())?;
@@ -732,7 +733,7 @@ pub async fn training_add_sensor<R: Runtime>(role: SensorRole, addresses: Vec<St
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (role, addresses, app);
+        let _ = (addresses, app);
         Err(unsupported())
     }
 }
@@ -2023,6 +2024,9 @@ mod tests {
         assert_eq!(row.name.as_deref(), Some("Pedals ant:11:5+BLE-R 1"), "the left on the stick");
         let trainer = block_on(training_add_sensor(SensorRole::Trainer, strap(), handle.clone())).unwrap_err();
         assert_eq!(trainer.code, Some("training.trainerFixed"));
+        // Off macOS a device that may join finds no radio to join by.
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(block_on(training_add_sensor(SensorRole::Strap, strap(), handle.clone())).unwrap_err().code, Some("training.unsupported"));
         assert!(stick_held(&app.state::<TrainingState>()), "a trainer refused leaves the stick as it was");
         let held = block_on(add_sensor(&handle, SensorRole::Strap, ant(), Some([1; 8]), fake_radios)).unwrap_err();
         assert_eq!(held.code, Some("training.stickHeld"));
