@@ -216,6 +216,18 @@ describe("Training before a session", () => {
     expect(await screen.findByText("activity page")).toBeTruthy();
   });
 
+  it("opens a left-over ride finished, but not once the user has left", async () => {
+    let done: (f: { kind: "imported"; activity_id: string }) => void = () => {};
+    mocked.trainingFinishPending.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    mocked.trainingPending.mockResolvedValue([pending()]);
+    renderPage();
+    fireEvent.click(await screen.findByText("Finish"));
+    fireEvent.click(screen.getByText("go elsewhere"));
+    await act(async () => done({ kind: "imported", activity_id: "old-ride" }));
+    expect(screen.getByText("elsewhere")).toBeTruthy();
+    expect(screen.queryByText("activity page")).toBeNull();
+  });
+
   it("says why a left-over ride did not finish, and keeps it when the discard is called off", async () => {
     mocked.trainingPending.mockResolvedValue([pending()]);
     mocked.trainingFinishPending.mockRejectedValue(commandError("vault.locked", "The vault is locked — unlock it first"));
@@ -736,7 +748,7 @@ describe("Training during the ride", () => {
     expect(await screen.findByText("Trainer: 212 W")).toBeTruthy();
   });
 
-  it("takes a lap, pauses and finishes into the new activity", async () => {
+  it("takes a lap, pauses and finishes, staying with the devices and linking to the new activity", async () => {
     hook.live = live();
     renderPage();
     fireEvent.click(screen.getByText("Lap"));
@@ -744,7 +756,13 @@ describe("Training during the ride", () => {
     fireEvent.click(screen.getByText("Pause"));
     await waitFor(() => expect(mocked.trainingPause).toHaveBeenCalled());
     fireEvent.click(screen.getByText("Finish"));
-    expect(await screen.findByText("activity page")).toBeTruthy();
+    await waitFor(() => expect(toasts()).toContain("Ride saved."));
+    const saved = useToastStore.getState().toasts.find((t) => t.message === "Ride saved.");
+    expect(saved?.link).toEqual({ label: "Open the ride", to: "/activity/new-ride" });
+    expect(saved?.type).toBe("success");
+    // The devices stay connected for the next ride (#429): no page is opened.
+    expect(screen.queryByText("activity page")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Devices./ })).toBeTruthy();
   });
 
   describe("Space", () => {
@@ -845,6 +863,7 @@ describe("Training during the ride", () => {
     await act(async () => done({ kind: "imported", activity_id: "new-ride" }));
     expect(screen.getByText("elsewhere")).toBeTruthy();
     expect(screen.queryByText("activity page")).toBeNull();
+    expect(toasts()).toContain("Ride saved.");
   });
 
   it("resumes a paused ride; no lap while paused", async () => {
@@ -866,6 +885,25 @@ describe("Training during the ride", () => {
     expect(await screen.findByText("No trainer is connected")).toBeTruthy();
   });
 
+  it("does not carry a refused order of the last ride into the next (#429)", async () => {
+    hook.live = live();
+    mocked.trainingLap.mockRejectedValue(commandError("training.none", "No trainer is connected"));
+    const page = renderPage();
+    fireEvent.click(screen.getByText("Lap"));
+    expect(await screen.findByText("No trainer is connected")).toBeTruthy();
+    // The ride over, the devices connected: the screen pairs again.
+    hook.live = live({ phase: "pairing", ride_s: 0, links: [link()] });
+    page.again();
+    expect(await screen.findByText("Start")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("No trainer is connected")).toBeNull());
+    // A refused start is said while pairing, and stays said.
+    mocked.trainingBegin.mockRejectedValue(commandError("vault.busy", "Another vault operation is already in progress"));
+    fireEvent.click(screen.getByText("Start"));
+    expect(await screen.findByText("Another vault operation is already in progress")).toBeTruthy();
+    page.again();
+    expect(screen.getByText("Another vault operation is already in progress")).toBeTruthy();
+  });
+
   it("says a duplicate or an empty ride instead of opening it", async () => {
     hook.live = live();
     mocked.trainingFinish.mockResolvedValue({ kind: "duplicate", activity_id: null });
@@ -873,26 +911,40 @@ describe("Training during the ride", () => {
     fireEvent.click(screen.getByText("Finish"));
     await waitFor(() => expect(toasts()).toContain("That ride is already in your library."));
     cleanup();
+    // The one in the library: said once, linked, never "saved".
+    useToastStore.setState({ toasts: [] });
+    mocked.trainingFinish.mockResolvedValue({ kind: "duplicate", activity_id: "old-ride" });
+    renderPage();
+    fireEvent.click(screen.getByText("Finish"));
+    await waitFor(() => expect(toasts()).toEqual(["That ride is already in your library."]));
+    expect(useToastStore.getState().toasts[0].link).toEqual({ label: "Open the ride", to: "/activity/old-ride" });
+    expect(screen.queryByText("activity page")).toBeNull();
+    cleanup();
     mocked.trainingFinish.mockResolvedValue({ kind: "empty", activity_id: null });
     renderPage();
     fireEvent.click(screen.getByText("Finish"));
     await waitFor(() => expect(toasts()).toContain("Nothing was recorded, so no ride was saved."));
   });
 
-  it("says a failed finish even though the session ended first", async () => {
+  it("says a failed finish even though the ride ended first, and offers it with the devices connected", async () => {
     let fail: (e: unknown) => void = () => {};
     mocked.trainingFinish.mockReturnValue(new Promise((_, reject) => (fail = reject)));
     mocked.trainingDiscard.mockRejectedValue(commandError("training.none", "No trainer is connected"));
     hook.live = live();
     const page = renderPage();
+    expect(screen.queryByText("Unfinished rides")).toBeNull();
     fireEvent.click(screen.getByText("Finish"));
-    // The backend ends the session (live goes null) before it answers.
-    hook.live = null;
+    // The backend ends the ride and pairs on (#429) before it answers.
+    hook.live = live({ phase: "pairing", ride_s: 0, links: [link()] });
     page.again();
-    expect(await screen.findByText("Search for devices")).toBeTruthy();
+    expect(await screen.findByText("Start")).toBeTruthy();
+    mocked.trainingPending.mockResolvedValue([pending()]);
     await act(async () => fail(commandError("vault.locked", "The vault is locked — unlock it first")));
     await waitFor(() => expect(toasts()).toContain("The vault is locked — unlock it first"));
     expect(mocked.trainingPending.mock.calls.length).toBeGreaterThan(1);
+    // The ride is offered while the devices stay connected.
+    expect(await screen.findByText("Unfinished rides")).toBeTruthy();
+    expect(screen.getByText("Start")).toBeTruthy();
 
     cleanup();
     hook.live = live();

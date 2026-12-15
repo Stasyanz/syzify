@@ -13,7 +13,7 @@ import { useFinished } from "./useFinished";
 export function PendingRides() {
   const t = useT();
   const qc = useQueryClient();
-  const finishedRide = useFinished();
+  const finishedRide = useFinished(true);
   const addToast = useToastStore((s) => s.addToast);
   const { data: pending } = useQuery({ queryKey: ["trainingPending"], queryFn: api.trainingPending });
 

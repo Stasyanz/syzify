@@ -596,6 +596,7 @@ body {
 .toast.t-warning .toast-ic { background: var(--warn-soft); color: var(--warn); }
 .toast.t-info    .toast-ic { background: var(--accent-soft); color: var(--accent-2); }
 .toast-msg { flex: 1; min-width: 0; font-size: 13px; line-height: 1.4; padding-top: 6px; }
+.toast-link { font-weight: 600; color: var(--accent); text-decoration: underline; }
 .toast-x { flex-shrink: 0; display: grid; place-items: center; padding: 4px; color: var(--faint); border: 0; background: transparent; cursor: pointer; border-radius: 7px; }
 .toast-x:hover { color: var(--muted); background: var(--card-2); }
 

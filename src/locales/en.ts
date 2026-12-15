@@ -1166,6 +1166,8 @@ export const en = {
   "training.slept": "The Mac slept for {duration}: that time is not in the ride.",
   // {why} is the system's own words.
   "training.journalWarning": "The ride could not be written to disk ({why}). It goes on; after a crash its last seconds may be missing.",
+  "training.finished.saved": "Ride saved.",
+  "training.finished.open": "Open the ride",
   "training.finished.duplicate": "That ride is already in your library.",
   "training.finished.empty": "Nothing was recorded, so no ride was saved.",
   // ERG: the trainer holds a power whatever the cadence.

@@ -83,16 +83,17 @@ function Tile({ label, value, note }: { label: string; value: string; note?: Rea
  * the live values), then the ride (Lap, Pause/Resume, Finish, Discard). */
 export function LiveRide({ live }: { live: TrainingLive }) {
   const t = useT();
-  const finishedRide = useFinished();
+  const finishedRide = useFinished(false);
   const fullscreen = useRideViewStore((s) => s.fullscreen);
   const setFullscreen = useRideViewStore((s) => s.setFullscreen);
   const { data: ftp } = useQuery({ queryKey: ["trainingFtp"], queryFn: api.trainingFtp });
 
   const qc = useQueryClient();
   const addToast = useToastStore((s) => s.addToast);
-  // The session ends before these answer (the screen goes back to the
-  // devices): an error is said in a toast, which outlives this component,
-  // and the ride is offered again among the unfinished ones.
+  // The ride ends before these answer (the screen goes back to the route,
+  // the devices still connected, #429): an error is said in a toast, which
+  // outlives what showed the ride, and the ride is offered again among the
+  // unfinished ones.
   const ended = (e: unknown) => {
     addToast("error", errorText(e));
     void qc.invalidateQueries({ queryKey: ["trainingPending"] });
@@ -139,6 +140,15 @@ export function LiveRide({ live }: { live: TrainingLive }) {
       : undefined;
   const speed = live.speed_kmh == null ? null : live.speed_kmh / 3.6;
   const pairing = live.phase === "pairing";
+  // The screen stays between rides (#429): a refused order is forgotten as
+  // a ride starts or ends, not the next one's. A refused start, said while
+  // pairing, stays.
+  const { reset: resetBegin } = begin;
+  const { reset: resetQuick } = quick;
+  useEffect(() => {
+    resetBegin();
+    resetQuick();
+  }, [pairing, resetBegin, resetQuick]);
   const ending = live.phase === "finishing" || finish.isPending || discard.isPending;
   const { mutate: order } = quick;
   const paused = live.phase === "paused";

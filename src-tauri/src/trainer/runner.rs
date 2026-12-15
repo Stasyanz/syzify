@@ -26,7 +26,7 @@ use super::journal::{Journal, Source};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure};
 use super::session::{Session, Tick, PEDALS_HOLD};
 use crate::error::CommandError;
-use crate::models::training::{LinkProblem, LinkState, LinkStatus, SimLive, TrainingFinish, TrainingLive, TrainingPhase};
+use crate::models::training::{FinishKind, LinkProblem, LinkState, LinkStatus, SimLive, TrainingFinish, TrainingLive, TrainingPhase};
 
 /// How often the session is ticked.
 pub const TICK: Duration = Duration::from_millis(250);
@@ -123,6 +123,9 @@ pub trait Host {
     /// Throw the ride away.
     fn discard(&mut self, journal: Option<&Path>) -> Result<(), CommandError>;
     fn show(&mut self, live: &TrainingLive);
+    /// The ride is over and the session goes on, its devices connected
+    /// (#429): let go of the vault and the Mac until the next ride.
+    fn rest(&mut self);
     /// The session is over, however it ended: let go of the vault and the
     /// Mac.
     fn done(&mut self);
@@ -195,6 +198,12 @@ fn problem_of(reason: &LinkFailure) -> (LinkProblem, Option<String>) {
 }
 
 impl View {
+    /// The next ride's view: the links and their last values as they are,
+    /// the ride's own numbers and warnings afresh.
+    fn next_ride(self, erg: ErgHandle, sim: SimHandle) -> View {
+        View { links: self.links, latest: self.latest, ..View::new(&[], erg, sim) }
+    }
+
     fn new(roles: &[Source], erg: ErgHandle, sim: SimHandle) -> View {
         View {
             erg,
@@ -401,11 +410,7 @@ fn let_go(session: &mut Session, view: &mut View, clock: &dyn Clock, host: &mut 
 /// Runs the session until it is finished, discarded or left, or the app
 /// lets go of its orders (it quit: a ride's journal stays for next time).
 pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, host: &mut dyn Host) {
-    let erg = ErgHandle::default();
-    session.add_controller(Box::new(Erg::new(erg.clone())));
-    let sim = SimHandle::default();
-    session.add_controller(Box::new(Sim::new(sim.clone())));
-    session.set_shaper(Box::new(SimShaper::new(sim.clone())));
+    let (mut erg, mut sim) = arm(&mut session);
     let mut view = View::new(&session.roles(), erg.clone(), sim.clone());
     // Device plugins' devices: dropped with the session, which lets them go.
     let mut devices: Vec<PluginDevice> = Vec::new();
@@ -492,28 +497,35 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
                 }
                 // The answer goes last: whoever waits for it finds the
                 // session over and the vault free.
+                // The ride ends, the session goes on with its devices
+                // (#429). The answer goes last: whoever waits for it finds
+                // the vault free and the screen pairing.
+                // No ride under way (a quit just after the end asks again):
+                // nothing to end, the trainer is not let go again.
+                Order::Finish(reply) if !session.riding() => {
+                    let _ = reply.send(Ok(TrainingFinish { kind: FinishKind::Empty, activity_id: None }));
+                }
+                Order::Discard(reply) if !session.riding() => {
+                    let _ = reply.send(Ok(()));
+                }
                 Order::Finish(reply) => {
                     let (ride, journal, warnings) = session.end(now);
                     view.warn(warnings);
                     let_go(&mut session, &mut view, clock, host);
-                    drop(session);
-                    // The devices are let go before the answer: whoever waits
-                    // for it finds them free too.
-                    devices.clear();
                     let result = host.finish(&ride, journal.as_deref());
-                    host.done();
+                    (erg, sim, view) = next_ride(&mut session, view);
+                    paused_at_finish = false;
+                    rest(&session, &mut view, &devices, clock, host);
                     let _ = reply.send(result);
-                    return;
                 }
                 Order::Discard(reply) => {
                     let (_, journal, _) = session.end(now);
                     let_go(&mut session, &mut view, clock, host);
-                    drop(session);
-                    devices.clear();
                     let result = host.discard(journal.as_deref());
-                    host.done();
+                    (erg, sim, view) = next_ride(&mut session, view);
+                    paused_at_finish = false;
+                    rest(&session, &mut view, &devices, clock, host);
                     let _ = reply.send(result);
-                    return;
                 }
             }
         }
@@ -548,6 +560,33 @@ pub fn run(mut session: Session, orders: Receiver<Order>, clock: &dyn Clock, hos
         host.show(&live);
         clock.sleep(TICK);
     }
+}
+
+/// The ride's controllers, ERG and SIM, new on `session`, and their handles.
+fn arm(session: &mut Session) -> (ErgHandle, SimHandle) {
+    let erg = ErgHandle::default();
+    session.add_controller(Box::new(Erg::new(erg.clone())));
+    let sim = SimHandle::default();
+    session.add_controller(Box::new(Sim::new(sim.clone())));
+    session.set_shaper(Box::new(SimShaper::new(sim.clone())));
+    (erg, sim)
+}
+
+/// The session ready for the next ride, with the same links (#429).
+fn next_ride(session: &mut Session, view: View) -> (ErgHandle, SimHandle, View) {
+    session.next_ride();
+    let (erg, sim) = arm(session);
+    let view = view.next_ride(erg.clone(), sim.clone());
+    (erg, sim, view)
+}
+
+/// Between rides: the screen is shown the session pairing again before the
+/// host lets go of the vault, so a quit waiting for the ride finds none.
+fn rest(session: &Session, view: &mut View, devices: &[PluginDevice], clock: &dyn Clock, host: &mut dyn Host) {
+    let mut live = view.live(session, phase_of(session), clock);
+    live.devices = devices.iter().map(PluginDevice::live).collect();
+    host.show(&live);
+    host.rest();
 }
 
 /// Devices replaced or removed mid-ride: their plugins stop (each up to a
@@ -612,7 +651,6 @@ pub mod test_clock {
 mod tests {
     use super::test_clock::{StepClock, START};
     use super::*;
-    use crate::models::training::FinishKind;
     use crate::test_support::ScratchDir;
     use crate::trainer::fake::{FakeConfig, FakeTrainer};
     use crate::trainer::journal::{self, fixed};
@@ -626,6 +664,8 @@ mod tests {
     #[derive(Default)]
     struct Seen {
         last: Option<TrainingLive>,
+        /// The last thing shown while the ride ended (letting the trainer go).
+        ending: Option<TrainingLive>,
         /// How many times the screen was shown something.
         shows: u64,
         /// Each phase once, in the order they came.
@@ -675,8 +715,18 @@ mod tests {
             if seen.phases.last() != Some(&live.phase) {
                 seen.phases.push(live.phase);
             }
+            if live.phase == TrainingPhase::Finishing {
+                seen.ending = Some(live.clone());
+            }
             seen.last = Some(live.clone());
             seen.shows += 1;
+        }
+        /// Named for what the screen was shown first: a quit waiting for
+        /// the ride must find it pairing once the vault is free.
+        fn rest(&mut self) {
+            let mut seen = self.seen.lock().unwrap();
+            let shown = seen.last.as_ref().map(|l| l.phase);
+            seen.calls.push(if shown == Some(TrainingPhase::Pairing) { "rest" } else { "rest, the ride still shown" });
         }
         fn done(&mut self) {
             self.seen.lock().unwrap().calls.push("done");
@@ -746,6 +796,13 @@ mod tests {
             let (tx, rx) = channel();
             self.tell(order(tx));
             rx.recv().unwrap()
+        }
+
+        /// Ends the session, the devices let go (a ride ended keeps them,
+        /// #429); returns what it did.
+        fn leave(self) -> Seen {
+            self.ask(Order::Leave).unwrap();
+            self.join()
         }
 
         /// Waits for the thread to end; returns what it did.
@@ -853,12 +910,20 @@ mod tests {
         r.free();
         let finished = r.ask(Order::Finish).unwrap();
         assert_eq!(finished, TrainingFinish { kind: FinishKind::Imported, activity_id: Some("new".into()) });
-        let seen = r.join();
-        assert_eq!(seen.calls, vec!["begin", "finish", "done"]);
-        assert!(seen.last.as_ref().is_some_and(|l| !l.release_unconfirmed), "the Avanti confirmed letting go");
+        assert_eq!(r.seen.lock().unwrap().calls, vec!["begin", "finish", "rest"], "the vault let go before the answer");
+        let seen = r.leave();
+        assert_eq!(seen.calls, vec!["begin", "finish", "rest", "done"]);
+        assert!(seen.ending.as_ref().is_some_and(|l| !l.release_unconfirmed), "the Avanti confirmed letting go");
         assert_eq!(
             seen.phases,
-            vec![TrainingPhase::Pairing, TrainingPhase::Riding, TrainingPhase::Paused, TrainingPhase::Riding, TrainingPhase::Finishing]
+            vec![
+                TrainingPhase::Pairing,
+                TrainingPhase::Riding,
+                TrainingPhase::Paused,
+                TrainingPhase::Riding,
+                TrainingPhase::Finishing,
+                TrainingPhase::Pairing
+            ]
         );
         let ride = &seen.finished[0];
         assert_eq!(ride.pauses, vec![(141, 190)]);
@@ -866,6 +931,82 @@ mod tests {
         assert_eq!(ride.lap_starts, vec![110]);
         assert!(ride.samples.len() >= 201);
         assert!(journal::pending(&vault).is_empty());
+    }
+
+    /// A ride's end keeps the session and its devices (#429): the next ride
+    /// starts from nothing, with the links as they were, and is recorded
+    /// on its own.
+    #[test]
+    fn the_next_ride_keeps_the_devices_and_starts_afresh() {
+        let vault = ScratchDir::new("runner_next_ride");
+        let mut inner = FakeTrainer::new(FakeConfig::elite_avanti(80));
+        let pedals = inner.pedals(Vec::new(), Vec::new());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let trainer = Box::new(Logged { inner, now: Duration::ZERO, sent: sent.clone() });
+        let r = Running::start(Session::pairing(trainer, Some(Box::new(pedals)), None), &vault, false);
+        r.run_to(3_000);
+        r.ask(Order::Begin).unwrap();
+        r.tell(Order::SetTarget(Some(150)));
+        r.run_to(30_000);
+        r.tell(Order::Lap);
+        r.run_to(40_000);
+        r.tell(Order::Pause);
+        r.run_to(45_000);
+        let links = r.last().links;
+        r.free();
+        r.ask(Order::Finish).unwrap();
+
+        let next = r.last();
+        assert_eq!((next.phase, next.ride_s, next.lap, next.avg_watts, next.erg), (TrainingPhase::Pairing, 0, 1, None, None));
+        assert!(next.links.iter().all(|l| l.state == LinkState::Connected), "{:?}", next.links);
+        assert_eq!(next.links, links, "the links as they were");
+        assert_eq!(next.profile.as_deref(), Some("Elite Avanti"));
+        assert!(journal::pending(&vault).is_empty());
+
+        let at = r.clock.ms.load(Ordering::SeqCst);
+        r.run_to(at + 2_000);
+        assert!(r.last().watts.is_some(), "the pedals still heard");
+        r.ask(Order::Begin).unwrap();
+        r.run_to(at + 22_000);
+        let riding = r.last();
+        assert_eq!((riding.phase, riding.lap), (TrainingPhase::Riding, 1));
+        assert!((19..=21).contains(&riding.ride_s), "{}", riding.ride_s);
+        assert_eq!(journal::pending(&vault).len(), 1, "a journal of its own");
+        // The last ride's ERG holds nothing in this one: its controllers went.
+        let next_began = Duration::from_millis(at + 2_000);
+        let held = sent.lock().unwrap().iter().filter(|(t, c)| *t >= next_began && matches!(c, Control::TargetPower(_))).count();
+        assert_eq!(held, 0, "no target sent in the next ride");
+        assert!(sent.lock().unwrap().iter().any(|(t, c)| *t < next_began && *c == Control::TargetPower(150)), "it was in the first");
+        r.free();
+        r.ask(Order::Finish).unwrap();
+
+        let seen = r.leave();
+        assert_eq!(seen.calls, vec!["begin", "finish", "rest", "begin", "finish", "rest", "done"]);
+        let (first, second) = (&seen.finished[0], &seen.finished[1]);
+        assert!(second.start_unix >= first.start_unix + 45);
+        assert!((20..=23).contains(&second.samples.len()), "none of the first ride's: {}", second.samples.len());
+        assert_eq!((second.lap_starts.len(), second.pauses.len()), (0, 0));
+        assert_eq!(second.devices.len(), first.devices.len(), "the devices are written into the next ride too");
+        assert!(second.samples.iter().skip(2).all(|s| s.watts.is_some()), "power from the first second on");
+        assert!(journal::pending(&vault).is_empty());
+    }
+
+    /// Finish or Discard without a ride (a quit just after the end): answered
+    /// at once, nothing imported, the trainer not let go again.
+    #[test]
+    fn ending_no_ride_is_answered_at_once() {
+        let vault = ScratchDir::new("runner_no_ride_to_end");
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let trainer = Box::new(Logged { inner: FakeTrainer::new(FakeConfig::elite_avanti(80)), now: Duration::ZERO, sent: sent.clone() });
+        let r = Running::start(Session::pairing(trainer, None, None), &vault, false);
+        r.run_to(3_000);
+        // Time runs: a release asked would come and be seen, not wait forever.
+        r.free();
+        assert_eq!(r.ask(Order::Finish).unwrap(), TrainingFinish { kind: FinishKind::Empty, activity_id: None });
+        r.ask(Order::Discard).unwrap();
+        assert_eq!(r.last().phase, TrainingPhase::Pairing);
+        assert!(!sent.lock().unwrap().iter().any(|(_, c)| *c == Control::Release), "{:?}", sent.lock().unwrap());
+        assert_eq!(r.leave().calls, vec!["done"], "nothing finished, discarded nor rested");
     }
 
     #[test]
@@ -886,9 +1027,10 @@ mod tests {
         r.run_to(6_000);
         assert_eq!(r.last().phase, TrainingPhase::Pairing);
         r.free();
+        // No ride began: nothing to discard.
         r.ask(Order::Discard).unwrap();
-        let seen = r.join();
-        assert_eq!(seen.calls, vec!["begin", "discard", "done"]);
+        let seen = r.leave();
+        assert_eq!(seen.calls, vec!["begin", "done"]);
     }
 
     /// A trainer that said it cannot hold watts: the screen says so while
@@ -947,8 +1089,11 @@ mod tests {
         assert_eq!(following.workout.map(|w| (w.name, w.step, w.done)), Some(("Steady".to_string(), 0, false)));
         r.free();
         r.ask(Order::Finish).unwrap();
-        let seen = r.join();
-        let last = seen.last.expect("shown");
+        // The next ride starts free: no target, no workout of the last one.
+        let next = r.last();
+        assert_eq!((next.phase, next.erg, next.workout), (TrainingPhase::Pairing, None, None));
+        let seen = r.leave();
+        let last = seen.ending.expect("shown");
         assert_eq!((last.erg, last.power_match, last.workout), (None, None, None), "letting go at the end is not ERG's");
     }
 
@@ -1095,6 +1240,10 @@ mod tests {
         until(&|l| l.devices.len() == 1);
         r.free();
         r.ask(Order::Discard).unwrap();
+        // The ride ended, its devices stay (#429); leaving lets them go.
+        assert!(!air_last.lock().unwrap().dropped);
+        assert_eq!(r.last().devices.len(), 1);
+        r.ask(Order::Leave).unwrap();
         assert!(air_last.lock().unwrap().dropped, "let go before the answer");
         r.join();
     }
@@ -1197,7 +1346,9 @@ mod tests {
         assert!(let_go, "the brake let go");
         r.free();
         r.ask(Order::Finish).unwrap();
-        r.join();
+        // The next ride has no course of the last one.
+        assert_eq!(r.last().sim, None);
+        r.leave();
     }
 
     #[test]
@@ -1210,10 +1361,10 @@ mod tests {
         assert_eq!(journal::pending(&vault).len(), 1);
         r.free();
         r.ask(Order::Discard).unwrap();
-        let seen = r.join();
-        assert_eq!(seen.calls, vec!["begin", "discard", "done"]);
-        assert_eq!(seen.phases.last(), Some(&TrainingPhase::Finishing));
         assert!(journal::pending(&vault).is_empty());
+        let seen = r.leave();
+        assert_eq!(seen.calls, vec!["begin", "discard", "rest", "done"]);
+        assert_eq!(seen.phases[seen.phases.len() - 2..], [TrainingPhase::Finishing, TrainingPhase::Pairing]);
     }
 
     #[test]
@@ -1281,10 +1432,12 @@ mod tests {
         trainer.use_profile(&crate::trainer::profile::GENERIC);
         let r = Running::start(Session::pairing(Box::new(trainer), None, None), &vault, false);
         r.run_to(2_000);
+        // A ride to end: with none, there is nothing to let go (#429).
+        r.ask(Order::Begin).unwrap();
         r.free();
         assert_eq!(r.ask(Order::Finish).unwrap().kind, FinishKind::Imported);
-        let seen = r.join();
-        let refused = seen.last.expect("shown").release_unconfirmed;
+        let seen = r.leave();
+        let refused = seen.ending.expect("shown").release_unconfirmed;
         let n = *asked.lock().unwrap();
         (n, refused)
     }
@@ -1320,10 +1473,10 @@ mod tests {
         r.free();
         let clock = r.clock.clone();
         assert_eq!(r.ask(Order::Finish).unwrap().kind, FinishKind::Imported);
-        let seen = r.join();
-        let last = seen.last.expect("shown");
-        assert_eq!(last.links[0].state, LinkState::Connected, "it waited for the trainer to come back");
         let ended = clock.ms.load(Ordering::SeqCst);
+        let seen = r.leave();
+        let last = seen.ending.expect("shown");
+        assert_eq!(last.links[0].state, LinkState::Connected, "it waited for the trainer to come back");
         assert!((25_000..36_000).contains(&ended), "back at 25 s, let go then, not the whole budget: {ended}");
     }
 
@@ -1355,9 +1508,10 @@ mod tests {
         let r = Running::start(Session::pairing(Box::new(silent), None, None), &vault, false);
         r.run_to(1_000);
         assert_eq!(r.last().links[0].state, LinkState::Searching);
+        r.ask(Order::Begin).unwrap();
         r.free();
-        r.ask(Order::Finish).unwrap();
-        r.join();
+        assert_eq!(r.ask(Order::Finish).unwrap().kind, FinishKind::Imported, "a ride was ended");
+        r.leave();
         assert_eq!(*asked.lock().unwrap(), 1, "the ride's end asked nothing more");
     }
 
@@ -1403,7 +1557,7 @@ mod tests {
         assert_eq!(back.ride_s, 45, "every second counted through the drop");
         r.free();
         r.ask(Order::Finish).unwrap();
-        let seen = r.join();
+        let seen = r.leave();
         let ride = &seen.finished[0];
         let without_power = ride.samples.iter().filter(|s| s.watts.is_none()).count();
         assert!((10..=16).contains(&without_power), "the drop's seconds have no power: {without_power}");

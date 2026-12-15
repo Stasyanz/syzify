@@ -1132,6 +1132,8 @@ export const it: Messages = {
   "training.trainerWatts": "Rulli: {watts}",
   "training.slept": "Il Mac è rimasto in stop per {duration}: quel tempo non è nell'uscita.",
   "training.journalWarning": "Non è stato possibile scrivere l'uscita sul disco ({why}). Prosegue; dopo un arresto anomalo potrebbero mancare gli ultimi secondi.",
+  "training.finished.saved": "Uscita salvata.",
+  "training.finished.open": "Apri l'uscita",
   "training.finished.duplicate": "Questa uscita è già nella libreria.",
   "training.finished.empty": "Non è stato registrato nulla, quindi nessuna uscita è stata salvata.",
   "training.erg.title": "Modalità ERG",

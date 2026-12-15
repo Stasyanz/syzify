@@ -222,20 +222,26 @@ impl<R: Runtime> Host for AppHost<'_, R> {
         }
     }
 
-    fn done(&mut self) {
-        self.over = true;
+    fn rest(&mut self) {
         self.flight = None;
         self.awake = None;
         if let Ok(mut active) = self.training.active.lock() {
             *active = None;
         }
+        // A quit that waited for the ride has its answer: one later waits
+        // for the next ride.
+        self.training.quitting.store(false, Ordering::SeqCst);
+    }
+
+    fn done(&mut self) {
+        self.over = true;
+        self.rest();
         if let Ok(mut live) = self.training.live.lock() {
             *live = None;
         }
         if let Ok(mut orders) = self.training.orders.lock() {
             *orders = None;
         }
-        self.training.quitting.store(false, Ordering::SeqCst);
         let _ = self.app.emit(LIVE_EVENT, None::<TrainingLive>);
     }
 }
@@ -1013,11 +1019,19 @@ mod tests {
         state.db.lock().unwrap().execute(set_ftp, [&id]).unwrap();
         assert_eq!(training_ftp(app.state()).unwrap(), Some(254.0));
 
-        // Over: nothing runs, the vault is free, no journal is left.
-        assert_eq!(training_live(app.state()).unwrap(), None);
-        assert_eq!(training_pause(handle.clone()).unwrap_err().code, Some("training.none"));
+        // The ride over, the session goes on with its devices (#429): the
+        // vault is free, no journal is left, nothing is under way.
+        assert_eq!(training_live(app.state()).unwrap().map(|l| l.phase), Some(TrainingPhase::Pairing));
         assert!(state.vault_flight.try_begin().is_some());
         assert!(journal::pending(&vault).is_empty());
+        assert!(block_on(training_pending(handle.clone())).unwrap().is_empty());
+        assert_eq!(*app.state::<TrainingState>().active.lock().unwrap(), None, "no journal is the running ride's");
+        ensure_no_ride(&handle).unwrap();
+        assert_eq!(ensure_free(&handle).unwrap_err().code, Some("training.busy"), "connected still");
+        // Disconnect: nothing runs.
+        block_on(training_leave(handle.clone())).unwrap();
+        assert_eq!(training_live(app.state()).unwrap(), None);
+        assert_eq!(training_pause(handle.clone()).unwrap_err().code, Some("training.none"));
         ensure_free(&handle).unwrap();
     }
 
@@ -1041,6 +1055,7 @@ mod tests {
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         block_on(training_discard(handle.clone())).unwrap();
         assert!(journal::pending(&vault).is_empty());
+        block_on(training_leave(handle.clone())).unwrap();
 
         let clock = StepClock::new();
         clock.stop_at.store(3_000, Ordering::SeqCst);
@@ -1049,6 +1064,8 @@ mod tests {
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         block_on(training_discard(handle.clone())).unwrap();
         assert!(journal::pending(&vault).is_empty());
+        assert_eq!(training_live(app.state()).unwrap().map(|l| l.phase), Some(TrainingPhase::Pairing), "discarded, still connected");
+        block_on(training_leave(handle.clone())).unwrap();
         let n: i64 = app.state::<AppState>().db.lock().unwrap().query_row("SELECT COUNT(*) FROM activity", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
     }
@@ -1212,7 +1229,8 @@ mod tests {
         // machine the clock already stands at its stop.
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         wait_for(&app, |l| l.erg.is_none());
-        block_on(training_discard(handle)).unwrap();
+        block_on(training_discard(handle.clone())).unwrap();
+        block_on(training_leave(handle)).unwrap();
     }
 
     /// A ride of the vault with a 1 km track climbing 5 %, titled.
@@ -1430,7 +1448,8 @@ mod tests {
         // The course gone: no track.
         assert_eq!(block_on(training_sim_track(handle.clone())).unwrap(), None);
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
-        block_on(training_discard(handle)).unwrap();
+        block_on(training_discard(handle.clone())).unwrap();
+        block_on(training_leave(handle)).unwrap();
     }
 
     /// The device plugins' commands (#385): a scan without device plugins
@@ -1784,8 +1803,10 @@ mod tests {
         assert!(journal::pending(&vault).is_empty(), "the ride was finished, not left");
         let n: i64 = app.state::<AppState>().db.lock().unwrap().query_row("SELECT COUNT(*) FROM activity", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
-        assert!(!app.state::<TrainingState>().quitting.load(Ordering::SeqCst), "the next session starts afresh");
+        assert!(!app.state::<TrainingState>().quitting.load(Ordering::SeqCst), "the next quit waits again");
+        // The app quits here; in the test the session is left.
         ensure_no_ride(&handle).unwrap();
+        block_on(training_leave(handle)).unwrap();
     }
 
     /// A ride whose thread is gone cannot be finished: the quit goes at once.

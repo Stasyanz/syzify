@@ -30,7 +30,8 @@ function ConnectFirst({ onConnect }: { onConnect: () => void }) {
 
 /** The /training page (#273, macOS only): pick a route, connect the devices
  * in the corner, then ride; a ride a crash left behind is offered first. The
- * ride itself runs in the backend, so leaving the page does not stop it. */
+ * ride itself runs in the backend, so leaving the page does not stop it, and
+ * its end keeps the devices connected for the next one (#429). */
 export function Training() {
   const t = useT();
   const live = useTrainingLive();
@@ -56,7 +57,9 @@ export function Training() {
           </div>
         </div>
         <div className={`${COLUMN} pb-6 pt-1 flex flex-col gap-4`}>
-          {live === null && <PendingRides />}
+          {/* No ride under way: a ride left behind may be finished, with the
+              devices connected too (#429). */}
+          {(live === null || live?.phase === "pairing") && <PendingRides />}
           {/* One picker before the devices are connected and after: a route
               picked is kept as they connect. */}
           {live !== undefined && (live ? live.phase === "pairing" && offersRoute(live) : supported) && <CoursePicker pairing />}

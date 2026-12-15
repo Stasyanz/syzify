@@ -28,6 +28,11 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   heart rate strap shows which are linked, and a click opens the search, or
   how each is doing. *Start* is right under the route; the live numbers, ERG
   and the workouts follow.
+- The devices stay connected after an indoor ride (#429): *Save* or
+  *Discard*, and the screen is back at the route with the trainer, the pedals
+  and the strap still linked, ready for the next ride. *Disconnect* in the
+  corner lets them go. A ride saved no longer opens on its own: the message
+  that says it was saved links to it.
 - See the route you ride in 3D (#408): the map draped over the real terrain,
   with the camera behind you turning as the road does. *Full screen* puts
   the map, 3D or flat, behind large numbers: grade, speed, what is left,

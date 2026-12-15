@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
 import { CheckCircle2, XCircle, Info, AlertTriangle, X } from "lucide-react";
 import { useToastStore, type Toast } from "../../stores/toastStore";
 import { useT } from "../../lib/i18n";
@@ -50,7 +51,17 @@ function ToastItem({ toast }: { toast: Toast }) {
       <span className="toast-ic">
         <Icon size={17} />
       </span>
-      <p className="toast-msg">{toast.message}</p>
+      <p className="toast-msg">
+        {toast.message}
+        {toast.link && (
+          <>
+            {" "}
+            <Link className="toast-link" to={toast.link.to} onClick={() => removeToast(toast.id)}>
+              {toast.link.label}
+            </Link>
+          </>
+        )}
+      </p>
       <button onClick={() => removeToast(toast.id)} className="toast-x" aria-label={t("common.dismiss")}>
         <X size={14} />
       </button>

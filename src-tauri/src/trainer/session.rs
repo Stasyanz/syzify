@@ -607,6 +607,33 @@ impl Session {
         (ride, self.journal.take().map(|j| j.path().to_path_buf()), out.warnings)
     }
 
+    /// After `end`: the next ride, with the same links (#429). What the
+    /// devices said of themselves stays (who they are, the trainer's profile
+    /// and what it can do, a link down); the ride's seconds, laps, pauses
+    /// and journal go, and so do its controllers, for the runner to give it
+    /// new ones.
+    pub fn next_ride(&mut self) {
+        self.origin = None;
+        self.ended = false;
+        self.start_unix = 0;
+        self.sub_sport = SubSport::IndoorCycling;
+        self.journal = None;
+        self.controllers.clear();
+        self.shaper = None;
+        self.seconds.clear();
+        self.lap_starts.clear();
+        self.paused_at = None;
+        self.pauses.clear();
+        self.buckets.clear();
+        self.next_second = 0;
+        self.for_controllers.clear();
+        self.last_pedals = None;
+        self.last_balance = None;
+        self.last_heart_rate = None;
+        self.late = 0;
+        self.distance_m = 0.0;
+    }
+
     /// `end`, dropping the links with the session.
     pub fn finish(mut self, now: Duration) -> (Ride, Option<PathBuf>, Vec<String>) {
         self.end(now)
@@ -724,6 +751,55 @@ mod tests {
         assert_eq!(devices[1].serial, Some(serial_of("addr-ASSIOMA55430L")));
         assert_eq!(devices[1].radio, Some(Radio::Ble));
         assert_eq!(s.late_readings(), 0);
+    }
+
+    /// The next ride after one (#429): the last one's seconds, laps, pauses,
+    /// controllers and last values go; what the devices said of themselves
+    /// stays, and the next ride counts from its own start.
+    #[test]
+    fn the_next_ride_forgets_the_last_and_keeps_the_devices() {
+        struct Quiet;
+        impl Controller for Quiet {
+            fn tick(&mut self, _: &Moment, _: &[LinkEvent], _: &mut dyn TrainerLink) {}
+        }
+        impl Shaper for Quiet {
+            fn shape(&mut self, _: &mut Second) {}
+        }
+        let mut s = session(avanti(), Some(pedals()), Some(strap()));
+        s.add_controller(Box::new(Quiet));
+        s.set_shaper(Box::new(Quiet));
+        ride(&mut s, 10);
+        s.lap(secs(10));
+        s.pause(secs(12));
+        s.resume(secs(15));
+        for t in 11..=20 {
+            s.tick(secs(t));
+        }
+        let (first, _, _) = s.end(secs(20));
+        assert!(!first.pauses.is_empty() && !first.lap_starts.is_empty());
+        let devices = first.devices.clone();
+        let (profile, target_power, simulation) = (s.identified_profile().map(|p| p.key), s.target_power(), s.simulation());
+        assert!(profile.is_some() && s.last_pedals.is_some() && s.last_heart_rate.is_some() && s.distance_m > 0.0);
+
+        s.next_ride();
+        assert!(!s.riding() && !s.ended && s.origin.is_none() && s.journal.is_none());
+        assert!(s.seconds().is_empty() && s.lap_starts.is_empty() && s.pauses.is_empty() && s.paused_at.is_none());
+        assert!(s.controllers.is_empty() && s.shaper.is_none(), "the runner gives it new ones");
+        assert!(s.buckets.is_empty() && s.for_controllers.is_empty());
+        assert_eq!((s.last_pedals, s.last_balance, s.last_heart_rate), (None, None, None));
+        assert_eq!((s.next_second, s.late, s.distance_m), (0, 0, 0.0));
+        assert_eq!((s.identified_profile().map(|p| p.key), s.target_power(), s.simulation()), (profile, target_power, simulation));
+        assert_eq!(s.ride().devices, devices, "who they are, kept");
+
+        s.begin(secs(30), START + 30, SubSport::IndoorCycling, None);
+        for t in 31..=40 {
+            s.tick(secs(t));
+        }
+        let second = s.ride();
+        assert_eq!(second.samples.len(), 10);
+        assert_eq!(second.samples[0].t, 0);
+        assert_eq!((second.start_unix, second.pauses.len(), second.lap_starts.len()), (START + 30, 0, 0));
+        assert!((second.samples[9].distance_m.unwrap_or(0.0) - 8.0 * 10.0).abs() < 1.0, "the distance from 0 again");
     }
 
     #[test]

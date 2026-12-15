@@ -20,10 +20,15 @@ export function useTrainingPageShown(): void {
   }, []);
 }
 
-/** What follows a finished ride: the new activity opens (a duplicate opens
- * the one already in the library, and says so) — if the user is still on
- * the training page; an empty ride is said in a toast. */
-export function useFinished(): (finished: TrainingFinish) => void {
+/** How long the toast of a ride saved stays, ms: time to reach its link. */
+const SAVED_FOR = 8000;
+
+/** What follows a finished ride; an empty or duplicate one is said in a
+ * toast. `open`: the new activity opens, if the user is still on the
+ * training page (a ride left behind, finished there). Else the rider stays
+ * where the devices are, still connected for the next ride (#429), and the
+ * toast links to it. */
+export function useFinished(open: boolean): (finished: TrainingFinish) => void {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const t = useT();
@@ -31,8 +36,17 @@ export function useFinished(): (finished: TrainingFinish) => void {
   return (finished) => {
     void invalidateActivityData(qc);
     void qc.invalidateQueries({ queryKey: ["trainingPending"] });
-    if (finished.kind === "duplicate") addToast("info", t("training.finished.duplicate"));
     if (finished.kind === "empty") addToast("info", t("training.finished.empty"));
-    if (finished.activity_id && pageShown) navigate(`/activity/${finished.activity_id}`);
+    const to = finished.activity_id ? `/activity/${finished.activity_id}` : null;
+    const duplicate = finished.kind === "duplicate" ? t("training.finished.duplicate") : null;
+    // A duplicate is the ride already in the library: said once, with it.
+    if (open || !to) {
+      if (duplicate) addToast("info", duplicate);
+      if (open && to && pageShown) navigate(to);
+      return;
+    }
+    const link = { label: t("training.finished.open"), to };
+    if (duplicate) addToast("info", duplicate, SAVED_FOR, false, link);
+    else addToast("success", t("training.finished.saved"), SAVED_FOR, false, link);
   };
 }

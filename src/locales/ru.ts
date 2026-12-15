@@ -1229,6 +1229,8 @@ export const ru: Messages = {
   "training.trainerWatts": "Станок: {watts}",
   "training.slept": "Mac спал {duration}: этого времени нет в заезде.",
   "training.journalWarning": "Заезд не удалось записать на диск ({why}). Он продолжается; после сбоя могут пропасть последние секунды.",
+  "training.finished.saved": "Заезд сохранён.",
+  "training.finished.open": "Открыть заезд",
   "training.finished.duplicate": "Этот заезд уже есть в библиотеке.",
   "training.finished.empty": "Ничего не записано — заезд не сохранён.",
   "training.erg.title": "Режим ERG",
