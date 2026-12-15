@@ -68,8 +68,24 @@ fn write_gpx(activity: &Activity, trackpoints: &[TrackPoint], jumps: &[usize], b
     // device's altimeter data. Honest to claim: the samples ARE that device's.
     // "with barometer" is Strava's documented escape hatch that forces the
     // file's elevation even for creators missing from its device database.
-    let device = activity.source_device.as_deref().unwrap_or("Syzify");
-    let creator = if barometric {
+    // With no device the app names itself, but as the recorder of a virtual
+    // world's ride when the sport is virtual: plain "Syzify" would read back
+    // as a ride along a real route, on the ground (`on_real_ground`, #425).
+    let fallback = if crate::models::activity::has_simulated_course(&activity.sport_type) {
+        crate::trainer::fit::VIRTUAL_PRODUCT_NAME
+    } else {
+        crate::trainer::fit::PRODUCT_NAME
+    };
+    let device = activity.source_device.as_deref().unwrap_or(fallback);
+    // A ride the app recorded takes its heights from the route, never from a
+    // barometer, even when a watch's file with one is kept beside it. Its
+    // creator stays the app's exact name, which tells a real route from a
+    // virtual world when the file is read back (#425).
+    let recorded_by_app = activity
+        .source_device
+        .as_deref()
+        .is_some_and(|d| [crate::trainer::fit::PRODUCT_NAME, crate::trainer::fit::VIRTUAL_PRODUCT_NAME].contains(&d));
+    let creator = if barometric && !recorded_by_app {
         format!("{device} with barometer")
     } else {
         device.to_string()
@@ -100,6 +116,16 @@ fn write_gpx(activity: &Activity, trackpoints: &[TrackPoint], jumps: &[usize], b
     xml.push_str(&format!(
         "    <type>{}</type>\n",
         escape_xml(gpx_type(&activity.sport_type))
+    ));
+    // The exact sport, which <type> leaves out, for the app reading the file
+    // back (#425): a virtual ride must not come back as cycling on the real
+    // map. Other readers skip an extension they don't know. Whether the
+    // points are on the ground still comes with the creator: a ride recorded
+    // by the app along a real route is "Syzify" (`on_real_ground`).
+    xml.push_str(&format!(
+        "    <extensions><syzify:sport xmlns:syzify=\"{}\">{}</syzify:sport></extensions>\n",
+        crate::parser::gpx::SYZIFY_GPX_NS,
+        escape_xml(&activity.sport_type)
     ));
     xml.push_str("    <trkseg>\n");
 
@@ -647,6 +673,12 @@ mod tests {
 
         a.source_device = None;
         assert!(activity_to_gpx(&a, &[], true).contains(r#"creator="Syzify with barometer""#));
+
+        // A ride the app recorded has the route's heights: its name is kept exact (#425).
+        for app in [crate::trainer::fit::PRODUCT_NAME, crate::trainer::fit::VIRTUAL_PRODUCT_NAME] {
+            a.source_device = Some(app.to_string());
+            assert!(activity_to_gpx(&a, &[], true).contains(&format!("creator=\"{app}\"\n")), "{app}");
+        }
     }
 
     /// The device name is parsed from third-party files — a crafted one must
@@ -666,5 +698,84 @@ mod tests {
         a.title = None;
         let gpx = activity_to_gpx(&a, &[], false);
         assert!(!gpx.contains("<name>"));
+    }
+
+    /// A straight ride of `n` fixes 10 m apart, one a second.
+    fn straight_track(n: usize) -> Vec<TrackPoint> {
+        (0..n)
+            .map(|k| TrackPoint {
+                activity_id: "test".to_string(),
+                t: Some(format!("2025-06-01T08:{:02}:{:02}+00:00", k / 60, k % 60)),
+                lat: Some(55.0 + 10.0 * k as f64 / 111_195.0),
+                lon: Some(37.0),
+                altitude_m: Some(100.0),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Exported, then read back as the import and a course read it (#425): a
+    /// virtual world stays one, a ride the app recorded along a real route
+    /// stays on the ground. <type> still says what services know.
+    #[test]
+    fn a_virtual_ride_reads_back_virtual() {
+        let cases = [
+            ("virtual_ride", Some("Zwift"), "cycling", false),
+            ("virtual_ride", Some(crate::trainer::fit::VIRTUAL_PRODUCT_NAME), "cycling", false),
+            ("virtual_ride", Some(crate::trainer::fit::PRODUCT_NAME), "cycling", true),
+            ("virtual_run", None, "running", false),
+            ("ride", Some("Garmin Edge 840"), "cycling", true),
+        ];
+        // A watch's file with a barometer kept beside the ride changes none of it.
+        for ((sport, device, word, real), barometric) in cases.iter().flat_map(|c| [(*c, false), (*c, true)]) {
+            let mut a = sample_activity();
+            a.sport_type = sport.to_string();
+            a.source_device = device.map(str::to_string);
+            let gpx = activity_to_gpx(&a, &straight_track(60), barometric);
+            assert!(gpx.contains(&format!("<type>{word}</type>")), "{sport}");
+
+            let parsed = crate::parser::gpx::parse_gpx_bytes(gpx.as_bytes(), "back").unwrap();
+            let back = crate::models::activity::SportType::from_str(parsed.sport_type.as_deref().unwrap());
+            assert_eq!(back.as_str(), sport);
+            let on_ground = crate::models::activity::on_real_ground(back.as_str(), parsed.source_device.as_deref());
+            assert_eq!(on_ground, real, "{sport} by {device:?}");
+
+            let course = crate::trainer::course::Course::from_gpx(gpx.as_bytes()).unwrap();
+            assert_eq!(course.simulated(), !real, "{sport} by {device:?} as a course");
+        }
+    }
+
+    /// The exact sport comes back, not the service's word for it.
+    #[test]
+    fn the_exact_sport_reads_back() {
+        for sport in ["mountain_bike", "indoor_ride", "trail_run", "treadmill", "open_water", "yoga"] {
+            let mut a = sample_activity();
+            a.sport_type = sport.to_string();
+            let gpx = activity_to_gpx(&a, &straight_track(3), false);
+            let parsed = crate::parser::gpx::parse_gpx_bytes(gpx.as_bytes(), "back").unwrap();
+            let back = crate::models::activity::SportType::from_str(parsed.sport_type.as_deref().unwrap());
+            assert_eq!(back.as_str(), sport);
+        }
+    }
+
+    /// The extension sits in the track, after <type> and before the first
+    /// segment, as GPX 1.1 orders a track's children.
+    #[test]
+    fn the_sport_extension_is_in_the_track_head() {
+        let mut a = sample_activity();
+        a.sport_type = "virtual_ride".into();
+        let gpx = activity_to_gpx(&a, &straight_track(2), false);
+        let ty = gpx.find("<type>cycling</type>").unwrap();
+        let ext = gpx
+            .find(&format!(
+                "<extensions><syzify:sport xmlns:syzify=\"{}\">virtual_ride</syzify:sport></extensions>",
+                crate::parser::gpx::SYZIFY_GPX_NS
+            ))
+            .unwrap();
+        let seg = gpx.find("<trkseg>").unwrap();
+        assert!(ty < ext && ext < seg);
+        // In a private export too.
+        let private = activity_to_private_gpx(&a, &straight_track(2), 1000.0, false);
+        assert!(private.contains("<syzify:sport"), "{private}");
     }
 }

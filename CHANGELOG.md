@@ -106,6 +106,14 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   world, drawn on a blank canvas with no place. A ride the app recorded is
   on the real route, so it now gets the map, the name of its place and a
   destination point. Like any indoor ride, it still counts on no segment.
+- A virtual ride exported to GPX stays virtual when it comes back (#425).
+  The file said only `cycling` or `running`, so a Zwift ride imported again
+  or opened as a route was drawn on a map of the ocean, with a 3D view and a
+  place name. The file now also carries the exact sport in an extension of
+  the app's own: other apps and services skip it, and `<type>` stays the word
+  they know. A ride the app recorded along a real route still comes back on
+  the map. Other sports come back exact too: a trail run is no longer a run.
+  Files exported before the update don't carry it.
 - Elevation gain counts slow climbs again (#411). For a file without its
   own totals (GPX, TCX, a ride on the trainer), the app counted the climb
   from the track, and dropped every one-second step under half a metre. A

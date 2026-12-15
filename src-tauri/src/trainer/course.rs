@@ -185,7 +185,7 @@ impl Course {
         if fixes.is_empty() {
             fixes = gpx.routes.iter().flat_map(|r| &r.points).map(fix).collect();
         }
-        let sport = crate::parser::gpx::sport_of(&gpx).map_or("", |s| SportType::from_str(&s).as_str());
+        let sport = crate::parser::gpx::sport_of(&gpx, &cleaned).map_or("", |s| SportType::from_str(&s).as_str());
         Ok(Course::from_fixes(&fixes)?.on_ground(on_real_ground(sport, gpx.creator.as_deref())))
     }
 

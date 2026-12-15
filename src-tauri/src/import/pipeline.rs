@@ -3737,6 +3737,40 @@ mod tests {
         assert_eq!((gain, loss), (0.0, 0.0));
     }
 
+    /// An exported Zwift ride imported again stays a virtual world's (#425),
+    /// and a ride the app recorded along a real route stays on the ground.
+    #[test]
+    fn an_exported_virtual_ride_imports_virtual() {
+        let tps: Vec<crate::models::trackpoint::TrackPoint> = (0..60)
+            .map(|k| crate::models::trackpoint::TrackPoint {
+                activity_id: "src".into(),
+                t: Some(format!("2026-09-04T08:00:{k:02}+00:00")),
+                lat: Some(-11.6 + 8.0 * k as f64 / 111_195.0),
+                lon: Some(166.9),
+                ..Default::default()
+            })
+            .collect();
+        for (device, real) in [("Zwift", false), (crate::trainer::fit::PRODUCT_NAME, true)] {
+            let activity = crate::models::activity::Activity {
+                id: "src".into(),
+                start_time: "2026-09-04T08:00:00+00:00".into(),
+                sport_type: "virtual_ride".into(),
+                source_device: Some(device.into()),
+                ..Default::default()
+            };
+            let gpx = crate::export::gpx_writer::activity_to_gpx(&activity, &tps, true);
+            let conn = crate::db::test_db();
+            let vault = fresh_vault(&format!("exported_virtual_{real}"));
+            let outcome = import_bytes(&conn, &vault, "/rides/back.gpx", gpx.as_bytes(), None).unwrap();
+            assert!(matches!(outcome, ImportOutcome::Imported));
+            let (sport, creator): (String, Option<String>) = conn
+                .query_row("SELECT sport_type, source_device FROM activity", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!(sport, "virtual_ride", "{device}");
+            assert_eq!(crate::models::activity::on_real_ground(&sport, creator.as_deref()), real, "{device}: {creator:?}");
+        }
+    }
+
     #[test]
     fn a_virtual_run_times_its_splits_without_its_jump() {
         // 3 m/s for 40 minutes, jumping 13 km at the halfway mark.

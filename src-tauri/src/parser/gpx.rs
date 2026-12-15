@@ -56,12 +56,68 @@ pub fn parse_gpx(path: &str, activity_id: &str) -> Result<ParsedActivity, String
     parse_gpx_bytes(raw.as_bytes(), activity_id)
 }
 
-/// GPX `<type>` if present; otherwise inferred from the track name's first
-/// word (Runkeeper names tracks "Running …"/"Cycling …" with no <type>).
-/// Callers normalize this via SportType::from_str.
-pub(crate) fn sport_of(gpx: &gpx::Gpx) -> Option<String> {
+/// The namespace of Syzify's own GPX extension. A name, not an address: no
+/// one fetches it.
+pub const SYZIFY_GPX_NS: &str = "https://syzify.siliconbasement.com/xmlns/gpx/1";
+
+/// The sport of the file's first track: the one Syzify wrote in its own
+/// extension, else the GPX `<type>`, else the track name's first word
+/// (Runkeeper names tracks "Running …"/"Cycling …" with no <type>). `<type>`
+/// says only what services know, cycling or running: read back alone, a
+/// virtual ride would land on the real map (#425). Callers normalize this
+/// via SportType::from_str.
+pub(crate) fn sport_of(gpx: &gpx::Gpx, xml: &str) -> Option<String> {
     let track = gpx.tracks.first()?;
-    track.type_.clone().or_else(|| track.name.as_deref().and_then(|n| n.split_whitespace().next().map(str::to_string)))
+    syzify_sport(xml)
+        .or_else(|| track.type_.clone())
+        .or_else(|| track.name.as_deref().and_then(|n| n.split_whitespace().next().map(str::to_string)))
+}
+
+/// The sport in Syzify's extension of the first track, if it names one the
+/// app knows: a sport from a newer version falls back to `<type>`. Only the
+/// track's head is read, up to its first segment, where its extensions are.
+fn syzify_sport(xml: &str) -> Option<String> {
+    use quick_xml::events::Event;
+    use quick_xml::name::{Namespace, ResolveResult};
+    let mut reader = quick_xml::NsReader::from_str(xml);
+    let mut path: Vec<Vec<u8>> = Vec::new();
+    loop {
+        match reader.read_resolved_event().ok()? {
+            (ns, Event::Start(e)) => {
+                let local = e.local_name().as_ref().to_vec();
+                let in_extensions = path.len() == 3 && path[1] == b"trk" && path[2] == b"extensions";
+                if in_extensions && local == b"sport" && ns == ResolveResult::Bound(Namespace(SYZIFY_GPX_NS.as_bytes()))
+                {
+                    let sport = reader.read_text(e.name()).ok()?.trim().to_string();
+                    let known = crate::models::activity::SportType::from_str(&sport)
+                        != crate::models::activity::SportType::Other
+                        || sport == "other";
+                    return known.then_some(sport);
+                }
+                if path.len() == 2 && path[1] == b"trk" && local == b"trkseg" {
+                    return None;
+                }
+                path.push(local);
+            }
+            (_, Event::End(_)) => {
+                if path.len() == 2 && path[1] == b"trk" {
+                    return None;
+                }
+                path.pop();
+            }
+            // An empty first track, or its empty first segment, ends the head
+            // as the open one does: the GPX reader takes `<trk/>` as the first track.
+            (_, Event::Empty(e)) => {
+                let local = e.local_name();
+                let first_track = path.len() == 1 && local.as_ref() == b"trk";
+                if first_track || (path.len() == 2 && path[1] == b"trk" && local.as_ref() == b"trkseg") {
+                    return None;
+                }
+            }
+            (_, Event::Eof) => return None,
+            _ => {}
+        }
+    }
 }
 
 /// Parse GPX from in-memory bytes (e.g. decompressed from a .gz import).
@@ -120,7 +176,7 @@ pub fn parse_gpx_bytes(bytes: &[u8], activity_id: &str) -> Result<ParsedActivity
 
     Ok(ParsedActivity {
         start_time,
-        sport_type: sport_of(&gpx_data),
+        sport_type: sport_of(&gpx_data, &cleaned),
         title,
         source_device: gpx_data.creator.clone(),
         trackpoints,
@@ -291,5 +347,86 @@ mod tests {
     fn parse_gpx_invalid_file_returns_error() {
         let result = parse_gpx("/nonexistent/path.gpx", "test");
         assert!(result.is_err());
+    }
+
+    /// A file with `trk` as its track's insides, after the given `head`.
+    fn with_track(trk: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><gpx version=\"1.1\" creator=\"t\" xmlns=\"http://www.topografix.com/GPX/1/1\" \
+             xmlns:s=\"{SYZIFY_GPX_NS}\" xmlns:other=\"https://example.com/x\">{trk}</gpx>"
+        )
+    }
+
+    fn sport_in(xml: &str) -> Option<String> {
+        parse_gpx_bytes(xml.as_bytes(), "x").unwrap().sport_type
+    }
+
+    const POINT: &str = "<trkseg><trkpt lat=\"55\" lon=\"37\"><time>2025-06-01T08:00:00Z</time></trkpt></trkseg>";
+
+    #[test]
+    fn the_apps_extension_names_the_sport() {
+        // Under any prefix bound to the app's namespace.
+        let xml = with_track(&format!("<trk><type>cycling</type><extensions><s:sport> virtual_ride </s:sport></extensions>{POINT}</trk>"));
+        assert_eq!(sport_in(&xml).as_deref(), Some("virtual_ride"));
+        let xml = with_track(&format!("<trk><type>cycling</type><extensions><s:sport>other</s:sport></extensions>{POINT}</trk>"));
+        assert_eq!(sport_in(&xml).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn a_sport_the_app_cannot_read_falls_back_to_the_type() {
+        let cases = [
+            // A sport from a newer version.
+            "<extensions><s:sport>hoverboard</s:sport></extensions>",
+            // Another namespace's sport.
+            "<extensions><other:sport>virtual_ride</other:sport></extensions>",
+            // Not right in the track's extensions.
+            "<extensions><other:wrap><s:sport>virtual_ride</s:sport></other:wrap></extensions>",
+            // Nested elements are no text.
+            "<extensions><s:sport><b>virtual_ride</b></s:sport></extensions>",
+        ];
+        for ext in cases {
+            let xml = with_track(&format!("<trk><type>cycling</type>{ext}{POINT}</trk>"));
+            assert_eq!(sport_in(&xml).as_deref(), Some("cycling"), "{ext}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_tracks_head_is_read() {
+        // After the first segment: a point's or a late extension.
+        let late = with_track(&format!("<trk><type>cycling</type>{POINT}<extensions><s:sport>virtual_ride</s:sport></extensions></trk>"));
+        assert_eq!(sport_in(&late).as_deref(), Some("cycling"));
+        // The second track's.
+        let second = with_track(&format!(
+            "<trk><type>cycling</type></trk><trk><extensions><s:sport>virtual_ride</s:sport></extensions>{POINT}</trk>"
+        ));
+        assert_eq!(sport_in(&second).as_deref(), Some("cycling"));
+        // An empty first track has no sport: the second's is not taken for it.
+        let empty = with_track(&format!("<trk/><trk><type>cycling</type><extensions><s:sport>virtual_ride</s:sport></extensions>{POINT}</trk>"));
+        assert_eq!(sport_in(&empty), None);
+        // After an empty first segment.
+        let after_empty = with_track(&format!(
+            "<trk><type>cycling</type><trkseg/><extensions><s:sport>virtual_ride</s:sport></extensions>{POINT}</trk>"
+        ));
+        assert_eq!(sport_in(&after_empty).as_deref(), Some("cycling"));
+        // Other empty elements before the extension change nothing.
+        let empties = with_track(&format!(
+            "<metadata><extensions><other:trk/></extensions></metadata><wpt lat=\"1\" lon=\"2\"/><trk><link href=\"x\"/><type>cycling</type><extensions><other:x/><s:sport>virtual_ride</s:sport></extensions>{POINT}</trk>"
+        ));
+        assert_eq!(sport_in(&empties).as_deref(), Some("virtual_ride"));
+        // Metadata's.
+        let meta = with_track(&format!(
+            "<metadata><extensions><s:sport>virtual_ride</s:sport></extensions></metadata><trk><type>cycling</type>{POINT}</trk>"
+        ));
+        assert_eq!(sport_in(&meta).as_deref(), Some("cycling"));
+    }
+
+    #[test]
+    fn the_extension_alone_is_read_without_the_whole_file() {
+        assert_eq!(syzify_sport(&with_track("<trk><extensions><s:sport>trail_run</s:sport></extensions>")), Some("trail_run".into()));
+        assert_eq!(syzify_sport(&with_track("<trk><extensions><s:sport>trail_run")), None, "cut off");
+        // The GPX reader refuses it inside another child of the track; this one doesn't take it either.
+        assert_eq!(syzify_sport(&with_track("<trk><desc><s:sport>trail_run</s:sport></desc>")), None, "in desc");
+        assert_eq!(syzify_sport(&with_track("<rte></rte>")), None, "no track");
+        assert_eq!(syzify_sport("<gpx><trk><extensions><s:sport>"), None, "unbound prefix");
     }
 }
