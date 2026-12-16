@@ -142,6 +142,9 @@ export const api = {
   exportActivityGpx: (id: string, destPath: string, privacyRadiusM?: number) =>
     invoke<void>("export_activity_gpx", { id, destPath, privacyRadiusM }),
 
+  exportActivityFit: (id: string, destPath: string) =>
+    invoke<void>("export_activity_fit", { id, destPath }),
+
   backupVault: (destPath: string) =>
     invoke<void>("backup_vault", { destPath }),
 

@@ -77,18 +77,56 @@ fn activity_has_barometer(
     };
     raws.iter()
         .filter(|rf| rf.format == "fit")
-        .any(|rf| {
-            let full = state.vault_path.join(&rf.path_in_vault);
-            let bytes = if rf.path_in_vault.ends_with(".enc") {
-                match state.encryption_key_for(|s| s.activities) {
-                    Ok(Some(key)) => crate::crypto::decrypt_file_to_memory(&key, &full).ok(),
-                    _ => None,
-                }
-            } else {
-                fs::read(&full).ok()
-            };
-            bytes.is_some_and(|b| crate::parser::fit::fit_has_barometer(&b))
-        })
+        .any(|rf| read_raw(state, &rf.path_in_vault).is_ok_and(|b| crate::parser::fit::fit_has_barometer(&b)))
+}
+
+/// A stored raw file's bytes, decrypted when it is a `.enc`: what was
+/// imported, as it came. Read with the vault's key whatever the scopes say:
+/// a reader, unlike a writer, decrypts what is there, and a Disable turns
+/// the scope off before its sweep has decrypted the files. No key at all:
+/// the vault is locked. The caller holds the db lock, which encrypting and
+/// decrypting the files hold for their whole sweep: the name read is the
+/// name on disk.
+fn read_raw(state: &AppState, path_in_vault: &str) -> Result<Vec<u8>, CommandError> {
+    let failed = |e: String| {
+        CommandError::coded("export.readFitFailed", format!("Failed to read the activity's file: {e}")).param("detail", e)
+    };
+    let full = state.vault_path.join(path_in_vault);
+    if !path_in_vault.ends_with(".enc") {
+        return fs::read(&full).map_err(|e| failed(e.to_string()));
+    }
+    match *state.encryption_key.lock().map_err(|e| failed(e.to_string()))? {
+        Some(key) => crate::crypto::decrypt_file_to_memory(&key, &full).map_err(failed),
+        None => Err(CommandError::coded("vault.locked", "The vault is locked — unlock it first")),
+    }
+}
+
+/// Writes an export where the user asked, its folders made; `failed` says
+/// a refused write in the format's words.
+fn write_export(dest_path: &str, contents: &[u8], failed: impl Fn(String) -> CommandError) -> Result<(), CommandError> {
+    // A path with an extension always has a parent; "" makes nothing.
+    fs::create_dir_all(Path::new(dest_path).parent().unwrap_or(Path::new(""))).map_err(|e| {
+        CommandError::coded("export.createDirFailed", format!("Failed to create directory: {}", e)).param("detail", e.to_string())
+    })?;
+    fs::write(dest_path, contents).map_err(|e| failed(e.to_string()))
+}
+
+/// The FIT the activity was imported from, byte for byte (#447): a ride the
+/// app recorded says there that it was virtual, which a GPX cannot say to
+/// Strava. Read under the db lock (see [`read_raw`]), written after it.
+#[tauri::command]
+pub fn export_activity_fit(id: String, dest_path: String, state: State<AppState>) -> Result<(), CommandError> {
+    ensure_extension(&dest_path, "fit", "FIT export")?;
+    let bytes = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::activities::get_activity_by_id(&conn, &id).map_err(|e| e.to_string())?.ok_or_else(|| activity_not_found(&id))?;
+        let source = db::raw_files::source_fit(&conn, &id).map_err(|e| e.to_string())?;
+        let source = source.ok_or_else(|| CommandError::coded("export.noFit", "This activity has no FIT file"))?;
+        read_raw(&state, &source)?
+    };
+    write_export(&dest_path, &bytes, |e| {
+        CommandError::coded("export.writeFitFailed", format!("Failed to write FIT file: {e}")).param("detail", e)
+    })
 }
 
 #[tauri::command]
@@ -118,19 +156,10 @@ pub fn export_activity_gpx(
         None => gpx_writer::activity_to_gpx(&activity, &trackpoints, barometric),
     };
 
-    if let Some(parent) = Path::new(&dest_path).parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            CommandError::coded("export.createDirFailed", format!("Failed to create directory: {}", e))
-                .param("detail", e.to_string())
-        })?;
-    }
-
-    fs::write(&dest_path, gpx_content).map_err(|e| {
-        CommandError::coded("export.writeGpxFailed", format!("Failed to write GPX file: {}", e))
-            .param("detail", e.to_string())
-    })?;
-
-    Ok(())
+    drop(conn);
+    write_export(&dest_path, gpx_content.as_bytes(), |e| {
+        CommandError::coded("export.writeGpxFailed", format!("Failed to write GPX file: {e}")).param("detail", e)
+    })
 }
 
 #[tauri::command]
@@ -379,6 +408,96 @@ mod tests {
         let Err(err) = export_activity_gpx("a1".into(), dest("taken.gpx"), None, app.state()) else { panic!("exported") };
         assert_eq!(err.code, Some("export.writeGpxFailed"));
         assert_eq!(err.message, format!("Failed to write GPX file: {}", err.params["detail"].as_str().unwrap()));
+    }
+
+    /// The FIT export hands over the file the activity came from, byte for
+    /// byte, decrypted; whatever stops it is said in coded words (#447).
+    #[test]
+    fn a_fit_export_hands_over_the_file_the_activity_came_from() {
+        use tauri::Manager;
+        let tmp = unique_dir("fit_cmd");
+        let app = crate::test_support::mock_app_at(&tmp);
+        let state = app.state::<AppState>();
+        let dest = |rel: &str| tmp.join(rel).to_str().unwrap().to_string();
+        let export = |id: &str, rel: &str| export_activity_fit(id.into(), dest(rel), app.state());
+        let code = |r: Result<(), CommandError>| r.unwrap_err().code;
+
+        assert_eq!(export("a1", "a.fit").unwrap_err(), crate::commands::activities::activity_not_found("a1"));
+        assert_eq!(code(export("a1", "a.gpx")), None, "a .fit only: a developer's guard");
+        fs::create_dir_all(tmp.join("raw")).unwrap();
+        fs::write(tmp.join("raw/first.fit"), b"the ride as recorded").unwrap();
+        fs::write(tmp.join("raw/dup.fit"), b"the same ride, another device").unwrap();
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO activity (id, start_time) VALUES ('a1', '2026-01-01T10:00:00+00:00'), ('gpx', '2026-01-02T10:00:00+00:00');
+                 INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES
+                   ('first', 'a1', 'raw/first.fit', 'fit', 'h1'),
+                   ('dup', 'a1', 'raw/dup.fit', 'fit', 'h2'),
+                   ('g', 'gpx', 'raw/g.gpx', 'gpx', 'h3');",
+            )
+            .unwrap();
+        assert_eq!(code(export("gpx", "g.fit")), Some("export.noFit"));
+        assert!(!tmp.join("g.fit").exists());
+
+        export("a1", "out/nested/a.fit").unwrap();
+        assert_eq!(fs::read(tmp.join("out/nested/a.fit")).unwrap(), b"the ride as recorded");
+
+        fs::write(tmp.join("file"), b"x").unwrap();
+        assert_eq!(code(export("a1", "file/a.fit")), Some("export.createDirFailed"));
+        fs::create_dir_all(tmp.join("taken.fit")).unwrap();
+        let err = export("a1", "taken.fit").unwrap_err();
+        assert_eq!(err.code, Some("export.writeFitFailed"));
+        assert_eq!(err.message, format!("Failed to write FIT file: {}", err.params["detail"].as_str().unwrap()));
+
+        // Encrypted: decrypted with the vault's key; without it, locked.
+        let key = [7u8; 32];
+        let enc = crate::crypto::encrypt_file(&key, &tmp.join("raw/first.fit")).unwrap();
+        let enc = enc.strip_prefix(&*tmp).unwrap().to_str().unwrap().to_string();
+        crate::db::raw_files::update_path(&state.db.lock().unwrap(), "raw/first.fit", &enc).unwrap();
+        assert_eq!(code(export("a1", "locked.fit")), Some("vault.locked"));
+        // The key, and no scope on: a Disable's scopes go off before its
+        // sweep decrypts the files, and a file still sealed is read anyway.
+        *state.encryption_key.lock().unwrap() = Some(key);
+        export("a1", "plain.fit").unwrap();
+        assert_eq!(fs::read(tmp.join("plain.fit")).unwrap(), b"the ride as recorded");
+        // The key of another vault reads nothing.
+        *state.encryption_key.lock().unwrap() = Some([8u8; 32]);
+        assert_eq!(code(export("a1", "wrong.fit")), Some("export.readFitFailed"));
+        // A file gone from the vault.
+        crate::db::raw_files::update_path(&state.db.lock().unwrap(), &enc, "raw/gone.fit").unwrap();
+        let err = export("a1", "gone.fit").unwrap_err();
+        assert_eq!(err.code, Some("export.readFitFailed"));
+        assert_eq!(err.message, format!("Failed to read the activity's file: {}", err.params["detail"].as_str().unwrap()));
+        for name in ["locked.fit", "wrong.fit", "gone.fit"] {
+            assert!(!tmp.join(name).exists(), "{name} not written");
+        }
+    }
+
+    /// Only a FIT that recorded a barometer makes the GPX say so: a stored
+    /// file read fine but without one leaves the device's name alone.
+    #[test]
+    fn a_gpx_export_claims_no_barometer_its_file_did_not_record() {
+        use tauri::Manager;
+        let tmp = unique_dir("gpx_baro");
+        let app = crate::test_support::mock_app_at(&tmp);
+        fs::create_dir_all(tmp.join("raw")).unwrap();
+        fs::write(tmp.join("raw/r.fit"), b"a file with no barometer in it").unwrap();
+        app.state::<AppState>()
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO activity (id, start_time, source_device) VALUES ('a1', '2026-01-01T10:00:00+00:00', 'Garmin Edge 530');
+                 INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES ('r', 'a1', 'raw/r.fit', 'fit', 'h');",
+            )
+            .unwrap();
+        let dest = tmp.join("a.gpx");
+        export_activity_gpx("a1".into(), dest.to_str().unwrap().into(), None, app.state()).unwrap();
+        let gpx = fs::read_to_string(dest).unwrap();
+        assert!(gpx.contains("creator=\"Garmin Edge 530\""), "{gpx}");
     }
 
     /// The radius reaches the file: a private export has no point of the zone.

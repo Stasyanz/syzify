@@ -168,6 +168,21 @@ pub fn activity_fit_files(conn: &Connection) -> Result<Vec<ActivityFitFile>> {
     rows.collect()
 }
 
+/// The stored file an activity was imported from, when it is a FIT (#447):
+/// its first row, in the order the rows were written. A later file of the
+/// same workout, kept linked as a duplicate — another device's FIT after a
+/// GPX — is not it.
+pub fn source_fit(conn: &Connection, activity_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT path_in_vault FROM
+           (SELECT path_in_vault, format FROM raw_file WHERE activity_id = ?1 ORDER BY imported_at, rowid LIMIT 1)
+         WHERE format = 'fit'",
+        params![activity_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 pub fn get_raw_files_for_activity(conn: &Connection, activity_id: &str) -> Result<Vec<RawFile>> {
     let mut stmt = conn.prepare(
         "SELECT id, activity_id, path_in_vault, original_path, format,
@@ -266,6 +281,36 @@ mod tests {
         let files = get_raw_files_for_activity(&conn, "act-rf").unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].hash_sha256, "xyz789");
+    }
+
+    #[test]
+    fn the_source_fit_is_the_first_file_when_it_is_a_fit() {
+        let conn = db::test_db();
+        for id in ["a1", "a2", "a3"] {
+            let a = crate::models::activity::Activity { id: id.into(), start_time: "2025-06-01T08:00:00+00:00".into(), ..Default::default() };
+            db::activities::insert_activity(&conn, &a).unwrap();
+        }
+        let raw = |id: &str, activity: &str, format: &str| {
+            let mut r = sample_raw(id, id);
+            r.activity_id = Some(activity.into());
+            r.format = format.into();
+            insert_raw_file(&conn, &r).unwrap();
+        };
+        // a1: its FIT, then a duplicate FIT linked to it, all in one
+        // second: the order they were written in decides.
+        raw("first", "a1", "fit");
+        raw("dup", "a1", "fit");
+        // a2: imported from a GPX; another device's FIT came later.
+        raw("a2-gpx", "a2", "gpx");
+        raw("a2-fit", "a2", "fit");
+        raw("only-gpx", "a3", "gpx");
+        assert_eq!(source_fit(&conn, "a1").unwrap().as_deref(), Some("raw/first.fit"));
+        // Written in another second, an earlier one comes first.
+        conn.execute("UPDATE raw_file SET imported_at = '2000-01-01 00:00:00' WHERE id = 'dup'", []).unwrap();
+        assert_eq!(source_fit(&conn, "a1").unwrap().as_deref(), Some("raw/dup.fit"));
+        assert_eq!(source_fit(&conn, "a2").unwrap(), None, "the FIT is not what a2 came from");
+        assert_eq!(source_fit(&conn, "a3").unwrap(), None);
+        assert_eq!(source_fit(&conn, "none").unwrap(), None);
     }
 
     /// The backfill listing: FIT files only, joined to their activity's

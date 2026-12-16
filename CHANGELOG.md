@@ -102,6 +102,14 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   A plugin that talks to a device gets no network of its own: such a
   manifest does not install, and an older plugin breaking these rules
   cannot be turned on.
+- Export an activity's original FIT (#447): *Export → Original FIT* hands
+  over the file the activity was imported from, as it came, every field
+  kept, decrypted when activities are encrypted. It is offered when that
+  file is a FIT. It is the recording itself: no privacy zone, no GPS
+  clean-up and none of the edits made in Syzify. A ride recorded on a
+  trainer says in its FIT that it was virtual, so on Strava it is a virtual
+  ride and stays off the road's segments; a GPX cannot say so. An export
+  that fails now says why, GPX too.
 
 ### Changed
 - Satellite imagery on the maps now uses your own Esri key, as Esri's terms

@@ -415,12 +415,14 @@ export const en = {
   "activity.header.next": "Next activity",
   "activity.header.nextTip": "Next activity (→)",
   "activity.header.unmerge": "Unmerge",
-  "activity.export.title": "Export GPX",
-  "activity.export.original": "Original GPX",
-  "activity.export.originalHint": "Full track as recorded",
-  "activity.export.private": "With privacy zone",
+  "activity.export.title": "Export",
+  "activity.export.gpx": "GPX",
+  "activity.export.gpxHint": "Full track as recorded",
+  "activity.export.gpxPrivate": "GPX with privacy zone",
   // {distance} is the radius with its unit: "200 m".
-  "activity.export.privateHint": "Hides {distance} around start & finish",
+  "activity.export.gpxPrivateHint": "Hides {distance} around start & finish",
+  "activity.export.fit": "Original FIT",
+  "activity.export.fitHint": "As recorded: no privacy zone, and edits made here are not in it",
   // A record badge's tooltip: {label} is what the record is ("Longest
   // distance"), {sport} the sport's name.
   "activity.badge.elevation": "Highest climb",
@@ -1355,6 +1357,9 @@ export const en = {
     "Nothing was changed. These files or folders in the vault could not be opened: {files}. Make sure they are downloaded and readable, and that the drive they are on is connected, or put good copies of just these in their place, then try again. You can also move them out of the vault. Keep a copy of vault.lock with them, and keep your password: both are needed to decrypt them. Do not put that vault.lock back into this vault once encryption is off",
   "error.export.createDirFailed": "Failed to create directory: {detail}",
   "error.export.writeGpxFailed": "Failed to write GPX file: {detail}",
+  "error.export.noFit": "This activity has no FIT file",
+  "error.export.readFitFailed": "Failed to read the activity's file: {detail}",
+  "error.export.writeFitFailed": "Failed to write FIT file: {detail}",
   // {count} is the limit in characters: 60, or 2000 for the notes.
   "error.gear.brandTooLong": { one: "Brand is longer than {count} character", other: "Brand is longer than {count} characters" },
   "error.gear.modelTooLong": { one: "Model is longer than {count} character", other: "Model is longer than {count} characters" },

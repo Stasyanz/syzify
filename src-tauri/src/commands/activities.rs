@@ -75,6 +75,7 @@ pub fn get_activity_detail(
     let hrv_samples = db::hrv_samples::get_hrv_samples(&conn, &id).map_err(|e| e.to_string())?;
     let gear_id = db::gear::gear_of_activity(&conn, &id).map_err(|e| e.to_string())?;
     let is_multisport = db::multisport_legs::is_multisport(&conn, &id).map_err(|e| e.to_string())?;
+    let has_fit = db::raw_files::source_fit(&conn, &id).map_err(|e| e.to_string())?.is_some();
     let recent_power = if activity.threshold_power_w.is_some() {
         let peers = crate::import::power_summary::ftp_peers(&activity.sport_type);
         db::activities::recent_power_activities(&conn, &id, &peers, db::activities::RECENT_POWER_RIDES)
@@ -95,6 +96,7 @@ pub fn get_activity_detail(
         recent_power,
         gear_id,
         is_multisport,
+        has_fit,
     })
 }
 
@@ -108,6 +110,9 @@ pub struct ActivityDetail {
     /// rule the backend applies, so the page offers no gear exactly when
     /// the command would refuse it.
     pub is_multisport: bool,
+    /// The file the activity was imported from is a FIT: the page offers it
+    /// for export (#447).
+    pub has_fit: bool,
     pub laps: Vec<Lap>,
     pub legs: Vec<crate::models::multisport_leg::MultisportLeg>,
     pub lengths: Vec<SwimLength>,
@@ -1016,12 +1021,18 @@ mod tests {
                 "INSERT INTO activity (id, start_time, sport_type, threshold_power_w) VALUES
                    ('road', '2026-10-01T08:00:00+00:00', 'ride', 250),
                    ('stryd', '2026-10-05T08:00:00+00:00', 'run', 400),
-                   ('zwift', '2026-10-17T18:00:00+00:00', 'virtual_ride', 250);",
+                   ('zwift', '2026-10-17T18:00:00+00:00', 'virtual_ride', 250);
+                 INSERT INTO raw_file (id, activity_id, path_in_vault, format, hash_sha256) VALUES
+                   ('rz', 'zwift', 'raw/rz.fit', 'fit', 'rz'),
+                   ('rr', 'road', 'raw/rr.gpx', 'gpx', 'rr');",
             )
             .unwrap();
         let detail = get_activity_detail("zwift".into(), app.state()).unwrap();
         let ids: Vec<&str> = detail.recent_power.iter().map(|p| p.activity_id.as_str()).collect();
         assert_eq!(ids, ["road"]);
+        // A ride imported from a FIT offers it for export (#447); one from a GPX does not.
+        assert!(detail.has_fit);
+        assert!(!get_activity_detail("road".into(), app.state()).unwrap().has_fit);
     }
 
     /// A ride with no HR zones of its own gets them from its heart rate

@@ -12,6 +12,7 @@ vi.mock("../lib/tauri", () => ({
     listGear: vi.fn(),
     getActivityRecordBadges: vi.fn(),
     exportActivityGpx: vi.fn(),
+    exportActivityFit: vi.fn(),
     unmergeTriathlon: vi.fn(),
     updateActivity: vi.fn(),
   },
@@ -59,6 +60,7 @@ vi.mock("../components/activity/InlineTitle", async (importOriginal) => {
 });
 
 import { api } from "../lib/tauri";
+import { save } from "@tauri-apps/plugin-dialog";
 import { useToastStore } from "../stores/toastStore";
 import { ActivityDetailPage } from "./ActivityDetail";
 import { useLanguageStore } from "../lib/i18n";
@@ -92,7 +94,7 @@ function detail(over: Partial<ActivityDetail> = {}): ActivityDetail {
     parent_id: null, gear_id: null, threshold_power_w: null, profile_name: null,
   } as unknown as Activity;
   return {
-    activity, trackpoints: columns(), gear_id: null, is_multisport: true, laps: [], legs: [],
+    activity, trackpoints: columns(), gear_id: null, is_multisport: true, has_fit: false, laps: [], legs: [],
     lengths: [], sets: [], time_in_zones: [], hrv_samples: [], recent_power: [], ...over,
   };
 }
@@ -215,7 +217,7 @@ describe("ActivityDetailPage in Russian (#234)", () => {
     vi.mocked(api.getActivityDetail).mockResolvedValue(single({ sport_type: "ride" }));
     renderPage();
     await screen.findByText("rename");
-    for (const label of ["Предыдущая тренировка", "Следующая тренировка", "Изменить", "Поделиться", "Экспорт GPX"]) {
+    for (const label of ["Предыдущая тренировка", "Следующая тренировка", "Изменить", "Поделиться", "Экспорт"]) {
       screen.getByLabelText(label);
     }
     expect(screen.getByLabelText("Предыдущая тренировка").getAttribute("data-tip")).toBe("Предыдущая тренировка (←)");
@@ -308,6 +310,62 @@ describe("ActivityDetailPage in Russian (#234)", () => {
     } finally {
       titleEditor.real = false;
     }
+  });
+});
+
+describe("ActivityDetailPage's export menu (#447)", () => {
+  const ride = (hasFit: boolean) =>
+    detail({ is_multisport: false, has_fit: hasFit, activity: { ...detail().activity, sport_type: "virtual_ride" } });
+  const items = async () => {
+    fireEvent.click(await screen.findByLabelText("Export"));
+    return screen.getAllByRole("menuitem");
+  };
+  const pick = async (label: RegExp) => fireEvent.click((await items()).find((i) => label.test(i.textContent ?? ""))!);
+
+  it("offers the original FIT only when one is stored, and writes it where asked", async () => {
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride(false));
+    const first = renderPage();
+    expect((await items()).map((i) => i.textContent)).toEqual([
+      expect.stringMatching(/^GPX/),
+      expect.stringMatching(/^GPX with privacy zone/),
+    ]);
+    first.unmount();
+
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride(true));
+    vi.mocked(save).mockResolvedValue("/out/ride.fit");
+    vi.mocked(api.exportActivityFit).mockResolvedValue(undefined);
+    renderPage();
+    await pick(/^Original FIT/);
+    await waitFor(() => expect(api.exportActivityFit).toHaveBeenCalledWith("tri", "/out/ride.fit"));
+    expect(save).toHaveBeenLastCalledWith({
+      defaultPath: "2026-07-15_virtual_ride.fit",
+      filters: [{ name: "FIT", extensions: ["fit"] }],
+    });
+    expect(lastToast()).toBeUndefined();
+  });
+
+  it("writes nothing when the save dialog is cancelled", async () => {
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride(true));
+    vi.mocked(save).mockClear().mockResolvedValue(null);
+    vi.mocked(api.exportActivityFit).mockClear();
+    renderPage();
+    await pick(/^Original FIT/);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(api.exportActivityFit).not.toHaveBeenCalled();
+  });
+
+  it("says why an export failed, GPX or FIT, and lets another one start", async () => {
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride(true));
+    vi.mocked(save).mockResolvedValueOnce("/out/a.fit").mockResolvedValueOnce("/out/a_private.gpx");
+    vi.mocked(api.exportActivityFit).mockRejectedValue(commandError("vault.locked", "The vault is locked — unlock it first"));
+    vi.mocked(api.exportActivityGpx).mockRejectedValue(commandError(null, "disk full"));
+    renderPage();
+    await pick(/^Original FIT/);
+    await waitFor(() => expect(lastToast()).toMatchObject({ type: "error", message: "The vault is locked — unlock it first" }));
+    await waitFor(() => expect(screen.getByLabelText("Export").hasAttribute("disabled")).toBe(false));
+    await pick(/^GPX with privacy zone/);
+    await waitFor(() => expect(lastToast()).toMatchObject({ type: "error", message: "disk full" }));
+    expect(api.exportActivityGpx).toHaveBeenCalledWith("tri", "/out/a_private.gpx", expect.any(Number));
   });
 });
 

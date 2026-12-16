@@ -221,21 +221,28 @@ export function ActivityDetailPage() {
     }
   };
 
-  async function handleExportGpx(privacyRadiusM?: number) {
-    const suffix = privacyRadiusM ? "_private" : "";
-    const defaultName = `${activity.start_time.slice(0, 10)}_${activity.sport_type}${suffix}.gpx`;
+  /** Asks where, then writes there; a failure is said (#447). */
+  async function exportAs(suffix: string, ext: string, write: (dest: string) => Promise<void>) {
     const dest = await save({
-      defaultPath: defaultName,
-      filters: [{ name: "GPX", extensions: ["gpx"] }],
+      defaultPath: `${activity.start_time.slice(0, 10)}_${activity.sport_type}${suffix}.${ext}`,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
     });
     if (!dest) return;
     setExporting(true);
     try {
-      await api.exportActivityGpx(activity.id, dest, privacyRadiusM);
+      await write(dest);
+    } catch (e) {
+      addToast("error", errorText(e));
     } finally {
       setExporting(false);
     }
   }
+
+  const handleExportGpx = (privacyRadiusM?: number) =>
+    exportAs(privacyRadiusM ? "_private" : "", "gpx", (dest) => api.exportActivityGpx(activity.id, dest, privacyRadiusM));
+  // The file the activity came from: a ride recorded here says in it that it
+  // was virtual, which a GPX cannot say to Strava.
+  const handleExportFit = () => exportAs("", "fit", (dest) => api.exportActivityFit(activity.id, dest));
 
   async function handleUnmerge() {
     try {
@@ -386,15 +393,18 @@ export function ActivityDetailPage() {
               className="grid place-items-center w-9 h-9 rounded-xl border border-border-2 bg-card text-muted hover:text-ink hover:bg-card-2 hover:border-faint transition-colors disabled:opacity-50"
               items={[
                 {
-                  label: t("activity.export.original"),
-                  hint: t("activity.export.originalHint"),
+                  label: t("activity.export.gpx"),
+                  hint: t("activity.export.gpxHint"),
                   onSelect: () => handleExportGpx(),
                 },
                 {
-                  label: t("activity.export.private"),
-                  hint: t("activity.export.privateHint", { distance: `${PRIVACY_RADIUS_M} ${unitLabel("m")}` }),
+                  label: t("activity.export.gpxPrivate"),
+                  hint: t("activity.export.gpxPrivateHint", { distance: `${PRIVACY_RADIUS_M} ${unitLabel("m")}` }),
                   onSelect: () => handleExportGpx(PRIVACY_RADIUS_M),
                 },
+                ...(data.has_fit
+                  ? [{ label: t("activity.export.fit"), hint: t("activity.export.fitHint"), onSelect: handleExportFit }]
+                  : []),
               ]}
             >
               <Download size={16} />

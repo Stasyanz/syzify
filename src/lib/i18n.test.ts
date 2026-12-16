@@ -306,8 +306,8 @@ describe("the dictionaries", () => {
   // the same on purpose — Italian writes the international unit symbols,
   // and takes these words from English as its own.
   const SAME_ON_PURPOSE: Record<"ru" | "it", string[]> = {
-    // A trade name (#277).
-    ru: ["training.setup.viaBle"],
+    // A file format's name (#447); a trade name (#277).
+    ru: ["activity.export.gpx", "training.setup.viaBle"],
     it: [
       "units.km", "units.mi", "units.m", "units.ft", "units.yd", "units.kmh", "units.mph", "units.kg",
       "units.lb", "units.cm", "units.in", "units.bpm", "units.w", "units.rpm", "units.kcal", "units.h", "units.min", "units.mm",
@@ -315,8 +315,9 @@ describe("the dictionaries", () => {
       // A merged event's title (#240), the sport's name.
       "title.event.triathlon", "title.event.duathlon",
       "unlock.password", "dashboard.records.sprint", "dashboard.volume.title",
-      // "Multisport", Coggan's VO2 max as Italian coaching writes it, a segment's PR.
-      "activity.header.multisport", "activity.zones.power.vo2max", "activity.segments.pr",
+      // "Multisport", a file format's name (#447), Coggan's VO2 max as Italian
+      // coaching writes it, a segment's PR.
+      "activity.header.multisport", "activity.export.gpx", "activity.zones.power.vo2max", "activity.segments.pr",
       // "Garage" and "Plugin" are Italian words too (the glossary of #237).
       "settings.tab.garage", "plugins.page.fallbackName", "settings.garage.title",
       // A trade name (#277).

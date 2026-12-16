@@ -143,6 +143,8 @@ export interface ActivityDetail {
   /** A multisport whole (merged container or FIT-native file): it carries
    * no gear of its own; the backend applies the same rule. */
   is_multisport: boolean;
+  /** The file the activity was imported from is a FIT: offered for export (#447). */
+  has_fit: boolean;
   laps: Lap[];
   legs: MultisportLeg[];
   lengths: SwimLength[];

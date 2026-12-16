@@ -681,6 +681,7 @@ pub fn run() {
             commands::activities::get_used_sport_types,
             commands::activities::get_activity_year_range,
             commands::export::export_activity_gpx,
+            commands::export::export_activity_fit,
             commands::export::backup_vault,
             commands::export::restore_vault,
             commands::segments::check_similar_segments,
