@@ -50,6 +50,9 @@ export default defineConfig(async () => ({
     // Without this, vitest run from the main checkout also picks up
     // worktree copies of the test suite under .claude/worktrees/**.
     exclude: [...configDefaults.exclude, "**/.claude/worktrees/**"],
+    // Node 25+ has a localStorage of its own, undefined without a
+    // --localstorage-file, and it hides the test DOM's (#445).
+    execArgv: ["--no-experimental-webstorage"],
     coverage: {
       provider: "v8" as const,
       // Every source file counts, not only the ones imported by tests

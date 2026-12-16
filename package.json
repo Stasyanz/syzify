@@ -4,6 +4,9 @@
   "version": "0.16.0",
   "license": "SEE LICENSE IN LICENSE-PLUGIN-EXCEPTION.md",
   "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

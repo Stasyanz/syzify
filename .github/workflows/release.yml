@@ -71,7 +71,7 @@ jobs:
           fi
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       # xdg-utils: the AppImage bundler copies /usr/bin/xdg-open into the
       # bundle; the arm64 runner image ships without it (x64 has it).
