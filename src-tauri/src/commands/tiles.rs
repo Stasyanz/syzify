@@ -28,12 +28,17 @@ pub fn clear_tile_cache(state: State<AppState>) -> Result<(), CommandError> {
     tile_cache::clear_cache(&tiles_dir)
 }
 
-/// The user's satellite key, for a tile request. None: none kept, or the
-/// vault is locked.
-pub fn satellite_key(state: &AppState) -> Result<Option<String>, String> {
+/// The user's satellite key, for a tile request, with what is stored for it
+/// (`satellite::key_stamped`). None: none kept, or the vault is locked.
+pub fn satellite_key_stamped(state: &AppState) -> Result<Option<(String, String)>, String> {
     let vault_key = *state.encryption_key.lock().map_err(|e| e.to_string())?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    satellite::key(&conn, vault_key.as_ref())
+    satellite::key_stamped(&conn, vault_key.as_ref())
+}
+
+/// The user's satellite key. None: none kept, or the vault is locked.
+pub fn satellite_key(state: &AppState) -> Result<Option<String>, String> {
+    Ok(satellite_key_stamped(state)?.map(|(key, _)| key))
 }
 
 /// Whether the user gave a satellite key (#418). The key itself is never shown
@@ -77,7 +82,8 @@ fn set_satellite_key(state: &AppState, base: &str, key: Option<String>) -> Resul
     // Strict: a locked vault is an error, not a key written in the clear.
     let vault_key = state.encryption_key_strict(|s| s.any())?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    Ok(satellite::keep_key(&conn, vault_key.as_ref(), key)?)
+    satellite::take_key(&conn, vault_key.as_ref(), key, &state.vault_path.join("tiles"))
+        .map_err(|e| CommandError::coded("satellite.notSaved", format!("The key could not be saved: {e}")).param("detail", e))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -134,6 +140,21 @@ mod tests {
         set(&base, " my-key\n").unwrap();
         assert!(known());
         assert_eq!(satellite_key(&state).unwrap().as_deref(), Some("my-key"));
+
+        // Another key is another account: the old one's imagery goes (#443).
+        tile_cache::save_tile(&vault.join("tiles"), satellite::LAYER, 1, 0, 0, JPEG).unwrap();
+        let (base, _) = esri(vec![("200 OK", "", JPEG)]);
+        set(&base, "other-key").unwrap();
+        assert!(!vault.join("tiles").join(satellite::LAYER).exists());
+        assert_eq!(satellite_key(&state).unwrap().as_deref(), Some("other-key"));
+        // Imagery that cannot be deleted keeps the old key, and says so in the user's words.
+        std::fs::write(vault.join("tiles").join(satellite::LAYER), b"a file").unwrap();
+        let (base, _) = esri(vec![("200 OK", "", JPEG)]);
+        let kept_old = set(&base, "third-key").unwrap_err();
+        assert_eq!(kept_old.code, Some("satellite.notSaved"));
+        assert!(kept_old.params["detail"].as_str().is_some_and(|d| !d.is_empty()));
+        assert_eq!(satellite_key(&state).unwrap().as_deref(), Some("other-key"));
+        std::fs::remove_file(vault.join("tiles").join(satellite::LAYER)).unwrap();
 
         tile_cache::save_tile(&vault.join("tiles"), satellite::LAYER, 1, 0, 0, JPEG).unwrap();
         tauri::async_runtime::block_on(satellite_set_key(None, app.handle().clone())).unwrap();

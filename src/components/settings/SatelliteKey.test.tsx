@@ -9,6 +9,7 @@ vi.mock("../../lib/tauri", () => ({ api: { satelliteKeyKnown: vi.fn(), satellite
 import { api } from "../../lib/tauri";
 import { commandError } from "../../test/commandError";
 import { ESRI_ACCOUNT, SatelliteKey } from "./SatelliteKey";
+import { useSatelliteRefusal } from "../../stores/satelliteRefusalStore";
 
 const mocked = vi.mocked(api);
 function show() {
@@ -40,13 +41,17 @@ describe("SatelliteKey (#418)", () => {
     expect(screen.getByRole("link", { name: "Esri's site" }).getAttribute("href")).toBe(ESRI_ACCOUNT);
     const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
     expect(save.disabled).toBe(true);
+    // The maps had found the last key refused (#443).
+    act(() => useSatelliteRefusal.getState().refuse(useSatelliteRefusal.getState().generation));
     fireEvent.change(field, { target: { value: "my-key" } });
     fireEvent.click(save);
     expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Checking…" })).disabled).toBe(true);
     expect(mocked.satelliteSetKey).toHaveBeenCalledWith("my-key");
+    expect(useSatelliteRefusal.getState().refused).toBe(true);
     mocked.satelliteKeyKnown.mockResolvedValue(true);
     taken();
     const remove = await screen.findByRole("button", { name: "Remove key" });
+    expect(useSatelliteRefusal.getState().refused).toBe(false);
     expect(document.body.innerHTML).not.toContain("my-key");
 
     mocked.satelliteSetKey.mockResolvedValueOnce(undefined);

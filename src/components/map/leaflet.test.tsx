@@ -223,4 +223,33 @@ describe("map/leaflet wrapper", () => {
     unmount();
     expect(container.querySelector(".leaflet-container")).toBeFalsy();
   });
+
+  it("tells a tile that did not load, to the callback it has now", () => {
+    let map: L.Map | null = null;
+    const first = vi.fn();
+    const second = vi.fn();
+    const ui = (onTileError?: (src: string) => void) => (
+      <MapContainer center={[55.75, 37.62]} zoom={13} className="h-64">
+        <GrabMap onMap={(m) => (map = m)} />
+        <TileLayer url="https://tiles.test/{z}/{x}/{y}.png" onTileError={onTileError} />
+      </MapContainer>
+    );
+    const { rerender } = render(ui(first));
+    const tiles = () => {
+      let found: L.TileLayer | null = null;
+      map!.eachLayer((l) => {
+        if (l instanceof L.TileLayer) found = l;
+      });
+      return found!;
+    };
+    const fail = (src: string) => tiles().fire("tileerror", { tile: { src }, coords: {}, error: new Error("x") });
+    fail("a.png");
+    expect(first).toHaveBeenCalledWith("a.png");
+    rerender(ui(second));
+    fail("b.png");
+    expect(second).toHaveBeenCalledWith("b.png");
+    expect(first).toHaveBeenCalledTimes(1);
+    rerender(ui(undefined));
+    fail("c.png");
+  });
 });

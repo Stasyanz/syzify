@@ -13,16 +13,16 @@ import {
 } from "../map/leaflet";
 import { KeepCourseInView } from "../map/KeepCourseInView";
 import L from "leaflet";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Map, Mountain, Bike, Satellite, Moon, Layers, Maximize, Minimize, MapPin } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Maximize, Minimize, MapPin } from "lucide-react";
+import { LayerSwitcher, useMapLayer } from "../map/mapLayers";
 import { onRealGround, type TrackPointColumns } from "../../lib/types";
 import { useActivityStore } from "../../stores/activityStore";
 import { useToastStore } from "../../stores/toastStore";
 import { formatDistance, formatElevation, formatPaceOrSpeed, formatHR } from "../../lib/format";
 import { useUnits } from "../../lib/units";
-import { api, isTauri } from "../../lib/tauri";
+import { api } from "../../lib/tauri";
 import { useResizeGrip } from "./useResizeGrip";
-import { protocolBase } from "../../lib/protocolUrl";
 import { errorText } from "../../lib/errors";
 import { fixRuns, gapBridges } from "../../lib/gpsGaps";
 import { useT } from "../../lib/i18n";
@@ -345,77 +345,6 @@ export function clampMapHeight(px: number): number {
   return Math.min(MAP_MAX_HEIGHT_PX, Math.max(MAP_DEFAULT_HEIGHT_PX, Math.round(px)));
 }
 
-// The name is the layer's `common.map.layer.<id>` message.
-const MAP_LAYERS = [
-  { id: "osm", icon: Map },
-  { id: "topo", icon: Mountain },
-  { id: "cycling", icon: Bike },
-  { id: "satellite", icon: Satellite },
-  { id: "dark", icon: Moon },
-] as const;
-
-type LayerId = (typeof MAP_LAYERS)[number]["id"];
-
-const BROWSER_TILE_URLS: Record<LayerId, string> = {
-  osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-  topo: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
-  cycling: "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png",
-  satellite: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  dark: "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-};
-
-const ATTRIBUTIONS: Record<LayerId, string> = {
-  osm: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  topo: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a>',
-  cycling: '&copy; <a href="https://www.cyclosm.org">CyclOSM</a>',
-  satellite: '&copy; <a href="https://www.esri.com">Esri</a>',
-  dark: '&copy; <a href="https://carto.com">CartoDB</a>',
-};
-
-function LayerSwitcher({ layer, onSelect }: { layer: LayerId; onSelect: (id: LayerId) => void }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div
-      className="absolute top-2 right-12 z-[1000]"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-    >
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="bg-card rounded-md shadow-md p-1.5 hover:bg-card-2 border border-border-2"
-        title={t("common.map.changeLayer")}
-      >
-        <Layers size={18} className="text-muted" />
-      </button>
-      {open && (
-        <div className="absolute top-0 right-0 bg-card rounded-md shadow-lg border border-border py-1 min-w-[140px]">
-          {MAP_LAYERS.map((l) => {
-            const Icon = l.icon;
-            const selected = l.id === layer;
-            return (
-              <button
-                key={l.id}
-                onClick={() => {
-                  onSelect(l.id);
-                  setOpen(false);
-                }}
-                className={`flex items-center gap-2 w-full px-3 py-1.5 text-left text-sm hover:bg-card-2 ${
-                  selected ? "font-medium text-accent-2 bg-accent-soft" : "text-ink"
-                }`}
-              >
-                <Icon size={14} />
-                {t(`common.map.layer.${l.id}`)}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** All valid GPS positions (bounds, start and end) and the same fixes as
  * the lines the map draws — broken where the GPS was gone (#256), so a
  * jammed stretch is not drawn as a solid line across the town, and where a
@@ -481,13 +410,9 @@ function RouteMapCanvas({
 }) {
   // The layer state below goes unused on a simulated course; it stays
   // unconditional, as hooks must.
-  const { data: savedLayer } = useQuery({
-    queryKey: ["setting", "map_layer"],
-    queryFn: () => api.getSetting("map_layer"),
-  });
+  const { layers, layer, select: handleLayerSelect, tiles } = useMapLayer();
 
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [layer, setLayer] = useState<LayerId>("osm");
   const { height, grip } = useResizeGrip(MAP_DEFAULT_HEIGHT_PX, clampMapHeight, "map_height");
   // A click on the route (either button, #179 — it used to take a
   // right-click) opens the one-item menu on the snapped track point. The
@@ -544,14 +469,6 @@ function RouteMapCanvas({
   );
 
   useEffect(() => {
-    if (savedLayer && MAP_LAYERS.some((l) => l.id === savedLayer)) {
-      setLayer(savedLayer as LayerId);
-    }
-  }, [savedLayer]);
-
-
-
-  useEffect(() => {
     if (!isFullscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setIsFullscreen(false);
@@ -559,15 +476,6 @@ function RouteMapCanvas({
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isFullscreen]);
-
-  const handleLayerSelect = useCallback((id: LayerId) => {
-    setLayer(id);
-    api.setSetting("map_layer", id).catch(() => {});
-  }, []);
-
-  const tileUrl = isTauri()
-    ? `${protocolBase("tile")}${layer}/{z}/{x}/{y}.png`
-    : BROWSER_TILE_URLS[layer];
 
   const start = positions[0];
   const end = positions[positions.length - 1];
@@ -592,11 +500,7 @@ function RouteMapCanvas({
       >
         <ZoomControl zoomInTitle={t("common.map.zoomIn")} zoomOutTitle={t("common.map.zoomOut")} />
         {!simulated && (
-          <TileLayer
-            key={layer}
-            attribution={ATTRIBUTIONS[layer]}
-            url={tileUrl}
-          />
+          <TileLayer key={layer} {...tiles} />
         )}
         <Polyline positions={lines} color="#d8521d" weight={3} />
         {/* The way across a plain GPS gap: a guess, so dashed and not clickable. */}
@@ -657,7 +561,7 @@ function RouteMapCanvas({
           {t("activity.map.simulated")}
         </div>
       ) : (
-        <LayerSwitcher layer={layer} onSelect={handleLayerSelect} />
+        <LayerSwitcher layers={layers} layer={layer} onSelect={handleLayerSelect} />
       )}
       <button
         onClick={() => setIsFullscreen((f) => !f)}

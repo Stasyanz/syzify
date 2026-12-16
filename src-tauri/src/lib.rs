@@ -46,6 +46,23 @@ fn ensure_vault_dirs(vault_path: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Esri's imagery once came without a key and was kept for ever, in
+/// `tiles/satellite`: its terms allow neither (#443). The satellite is the
+/// user's key's now (`esri`); the tiles kept before go, off the start's way
+/// (thousands of files, maybe on a slow disk), at every start: an older
+/// version run again would fill it anew. In the vault's slot, so moving or
+/// sealing the vault does not walk a folder going away under it; the slot
+/// taken, it waits for the next start. Gone already (every start after the
+/// first), the slot is not taken at all. Best effort: a cache.
+fn drop_keyless_satellite(state: &AppState) {
+    let old = state.vault_path.join("tiles").join("satellite");
+    if !old.exists() {
+        return;
+    }
+    let Some(_flight) = state.vault_flight.try_begin() else { return };
+    let _ = fs::remove_dir_all(old);
+}
+
 /// WAL + migrations on an already-open connection. Kept cheap so it can run in
 /// the synchronous boot path; heavy data backfills run separately off-thread
 /// (see `run_startup_backfills`). Its refusals are what the vault error
@@ -451,6 +468,7 @@ pub(crate) fn start_background_services(handle: &tauri::AppHandle) {
     let bf_handle = handle.clone();
     std::thread::spawn(move || {
         let state = bf_handle.state::<AppState>();
+        drop_keyless_satellite(&state);
         // Heavy per-activity work first, with per-chunk locking — the block
         // below holds the lock for its whole run, so it must come after.
         run_power_curve_backfill(&state);
@@ -802,10 +820,6 @@ fn tile_upstream_url(layer: &str, z: u32, x: u32, y: u32) -> Result<String, Stri
             "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/{}/{}/{}.png",
             z, x, y
         )),
-        "satellite" => Ok(format!(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
-            z, y, x
-        )),
         "dark" => Ok(format!(
             "https://basemaps.cartocdn.com/dark_all/{}/{}/{}@2x.png",
             z, x, y
@@ -891,9 +905,9 @@ fn handle_tile_request(state: &AppState, satellite_base: &str, uri: &str) -> Res
     let (layer, z, x, y) = parse_tile_uri(uri).map_err(TileError::None)?;
     let tiles_dir = state.vault_path.join("tiles");
     if layer == satellite::LAYER {
-        let key = commands::tiles::satellite_key(state).map_err(TileError::None)?;
-        let key = key.ok_or_else(|| TileError::Refused { code: 499, message: "no key".into() })?;
-        let data = satellite::tile(satellite_base, &tiles_dir, &state.db, &key, (z, x, y))?;
+        let key = commands::tiles::satellite_key_stamped(state).map_err(TileError::None)?;
+        let (key, stamp) = key.ok_or_else(|| TileError::Refused { code: 499, message: "no key".into() })?;
+        let data = satellite::tile(satellite_base, &tiles_dir, &state.db, (&key, &stamp), (z, x, y))?;
         return Ok(Tile { data, keep: false });
     }
     let data = open_tile(&tiles_dir, &layer, (z, x, y)).map_err(TileError::None)?;
@@ -1036,13 +1050,40 @@ mod tile_tests {
     fn upstream_url_for_each_valid_layer_and_reject_unknown() {
         // The layers, written out: one the URL table knows is one a tile URI
         // may name (#408), and no other.
-        for layer in ["osm", "topo", "cycling", "satellite", "dark", "dem"] {
+        for layer in ["osm", "topo", "cycling", "dark", "dem"] {
             let url = tile_upstream_url(layer, 3, 1, 2).unwrap();
             assert!(url.starts_with("https://"), "{layer} → {url}");
             assert_eq!(parse_tile_uri(&format!("tile://localhost/{layer}/3/1/2.png")).unwrap().0, layer);
         }
         assert!(tile_upstream_url("nope", 3, 1, 2).is_err());
         assert!(parse_tile_uri("tile://localhost/nope/3/1/2.png").is_err());
+        // Esri's imagery without a key is gone (#443); with the user's, it is `esri`.
+        assert!(tile_upstream_url("satellite", 3, 1, 2).is_err());
+        assert!(parse_tile_uri("tile://localhost/satellite/3/1/2.png").is_err());
+        assert_eq!(parse_tile_uri("tile://localhost/esri/3/1/2.png").unwrap().0, satellite::LAYER);
+    }
+
+    /// The tiles Esri's imagery left without a key go at start (#443); the
+    /// others stay. Not while the vault's slot is taken: next time.
+    #[test]
+    fn the_keyless_satellite_tiles_go_at_start() {
+        use tauri::Manager;
+        let vault = crate::test_support::ScratchDir::new("keyless_satellite");
+        for layer in ["satellite", "osm", "esri"] {
+            tile_cache::save_tile(&vault.join("tiles"), layer, 1, 0, 0, b"tile").unwrap();
+        }
+        let app = crate::test_support::mock_app_at(&vault);
+        let state = app.state::<AppState>();
+        {
+            let _moving = state.vault_flight.try_begin().unwrap();
+            drop_keyless_satellite(&state);
+            assert!(vault.join("tiles/satellite").exists(), "the vault is busy");
+        }
+        drop_keyless_satellite(&state);
+        assert!(!vault.join("tiles/satellite").exists());
+        assert!(vault.join("tiles/osm").exists() && vault.join("tiles/esri").exists());
+        assert!(state.vault_flight.try_begin().is_some(), "the slot is given back");
+        drop_keyless_satellite(&state);
     }
 }
 

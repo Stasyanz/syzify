@@ -65,6 +65,15 @@ pub fn key(conn: &Connection, vault_key: Option<&[u8; 32]>) -> Result<Option<Str
     Ok(opened.and_then(|bytes| String::from_utf8(bytes).ok()))
 }
 
+/// The user's key with what is stored for it, read together: a tile asked
+/// for with the key is kept, and a refusal of it clears the tiles, only while
+/// that is still what is stored (#443). A key saved meanwhile, even the same
+/// one sealed anew, makes the answer stale.
+pub fn key_stamped(conn: &Connection, vault_key: Option<&[u8; 32]>) -> Result<Option<(String, String)>, String> {
+    let stamp = settings::get_setting(conn, SETTING).map_err(|e| e.to_string())?;
+    Ok(key(conn, vault_key)?.zip(stamp))
+}
+
 /// Keeps `key`, sealed under `vault_key` if the vault has one.
 pub fn keep_key(conn: &Connection, vault_key: Option<&[u8; 32]>, key: &str) -> Result<(), String> {
     let kept = match vault_key {
@@ -74,15 +83,30 @@ pub fn keep_key(conn: &Connection, vault_key: Option<&[u8; 32]>, key: &str) -> R
     settings::set_setting(conn, SETTING, &kept).map_err(|e| e.to_string())
 }
 
+/// Takes `key` as the user's, sealed under `vault_key` if the vault has one.
+/// Another key than the one kept is another account: the tiles the old one
+/// brought go first (agreement, 7.3.b, #443).
+pub fn take_key(conn: &Connection, vault_key: Option<&[u8; 32]>, key: &str, tiles_dir: &Path) -> Result<(), String> {
+    if self::key(conn, vault_key)?.as_deref() != Some(key) {
+        drop_tiles(tiles_dir)?;
+    }
+    keep_key(conn, vault_key, key)
+}
+
 /// Forgets the key and the tiles it brought (agreement, 7.3.b). The tiles go
 /// first: if they cannot, the key is still there to try again with. No tile
 /// lands meanwhile, `keep_tile` waits for `conn` too.
 pub fn forget_key(conn: &Connection, tiles_dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(tiles_dir.join(LAYER)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-        _ => {}
-    }
+    drop_tiles(tiles_dir)?;
     settings::delete_setting(conn, SETTING).map_err(|e| e.to_string())
+}
+
+/// Every tile of the satellite on disk, gone.
+fn drop_tiles(tiles_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(tiles_dir.join(LAYER)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// Seals a key kept in the clear, when the vault's encryption is turned on
@@ -115,8 +139,15 @@ pub fn check(base: &str, key: &str) -> Result<(), TileError> {
 }
 
 /// A tile: the cache's while its time lasts, else Esri's. `db` is where the
-/// key is kept; not held while Esri is asked.
-pub fn tile(base: &str, tiles_dir: &Path, db: &Mutex<Connection>, key: &str, (z, x, y): (u32, u32, u32)) -> Result<Vec<u8>, TileError> {
+/// key is kept; not held while Esri is asked. `stamp`: what was stored for
+/// `key` when it was read (`key_stamped`).
+pub fn tile(
+    base: &str,
+    tiles_dir: &Path,
+    db: &Mutex<Connection>,
+    (key, stamp): (&str, &str),
+    (z, x, y): (u32, u32, u32),
+) -> Result<Vec<u8>, TileError> {
     let now = unix_now();
     let cached = tile_cache::get_dated_tile(tiles_dir, LAYER, z, x, y);
     if let Some((data, kept)) = &cached {
@@ -125,22 +156,45 @@ pub fn tile(base: &str, tiles_dir: &Path, db: &Mutex<Connection>, key: &str, (z,
         }
     }
     let etag = cached.as_ref().and_then(|(_, kept)| kept.etag.clone());
-    let (data, keep_s, etag) = match (ask(base, key, (z, x, y), etag.as_deref())?, cached) {
+    let answer = ask(base, key, (z, x, y), etag.as_deref()).inspect_err(|e| {
+        // A key Esri calls invalid or missing is over, and so is the use of
+        // what it brought (7.3.b, #443): nothing kept is shown any more.
+        // Not if another key came meanwhile: its tiles are its own.
+        // The lock held while they go, as `take_key` holds it.
+        let dead = matches!(e, TileError::Refused { code: 498 | 499, .. });
+        let conn = dead.then(|| db.lock().ok()).flatten();
+        if conn.as_ref().is_some_and(|conn| still_stored(conn, stamp)) {
+            let _ = drop_tiles(tiles_dir);
+        }
+    })?;
+    let (data, keep_s, etag) = match (answer, cached) {
         (Answer::Unchanged { keep_s }, Some((data, kept))) => (data, keep_s, kept.etag),
         (Answer::Unchanged { .. }, None) => return Err(TileError::None("unchanged, though nothing was kept".into())),
         (Answer::Picture { data, keep_s, etag }, _) => (data, keep_s, etag),
     };
     // Best effort, as for every layer: without it the tile is asked for again.
-    let _ = keep_tile(tiles_dir, db, (z, x, y), &data, keep_s.map(|s| tile_cache::Kept { until: now + s, etag }));
+    let _ = keep_tile(tiles_dir, db, stamp, (z, x, y), &data, keep_s.map(|s| tile_cache::Kept { until: now + s, etag }));
     Ok(data)
 }
 
+/// Whether `stamp` is still what is stored for the key.
+fn still_stored(conn: &Connection, stamp: &str) -> bool {
+    settings::get_setting(conn, SETTING).ok().flatten().as_deref() == Some(stamp)
+}
+
 /// Keeps a tile on disk, or takes the one there away (`kept`: None). Under
-/// the lock `forget_key` runs under: a tile asked for before the key was
-/// removed may come after, and stays nowhere.
-fn keep_tile(tiles_dir: &Path, db: &Mutex<Connection>, (z, x, y): (u32, u32, u32), data: &[u8], kept: Option<tile_cache::Kept>) -> Result<(), String> {
+/// the lock `forget_key` and `take_key` run under: a tile asked for with a
+/// key since removed or replaced may come after, and stays nowhere (#443).
+fn keep_tile(
+    tiles_dir: &Path,
+    db: &Mutex<Connection>,
+    stamp: &str,
+    (z, x, y): (u32, u32, u32),
+    data: &[u8],
+    kept: Option<tile_cache::Kept>,
+) -> Result<(), String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    let known = settings::get_setting(&conn, SETTING).map_err(|e| e.to_string())?.is_some();
+    let known = still_stored(&conn, stamp);
     match kept {
         // Out of date at once and nothing to ask about it by: of no use.
         Some(kept) if known && (kept.until > unix_now() || kept.etag.is_some()) => {
@@ -287,6 +341,8 @@ mod tests {
     use crate::test_support::ScratchDir;
 
     const KEY: &str = "my-key";
+    /// What `db_with_key` stores for it.
+    const STAMP: &str = "plain:my-key";
     const DAY: &str = "Cache-Control: max-age=86400\r\nETag: \"one\"\r\n";
 
     fn db_with_key() -> Mutex<Connection> {
@@ -371,7 +427,7 @@ mod tests {
             ("304 Not Modified", DAY, b""),
             ("200 OK", "Cache-Control: no-store\r\nETag: \"two\"\r\n", b"\x89PNG\r\n\x1a\nnew"),
         ]);
-        let get = || tile(&base, &tiles, &db, KEY, (3, 4, 2));
+        let get = || tile(&base, &tiles, &db, (KEY, STAMP), (3, 4, 2));
         assert_eq!(get().unwrap(), JPEG);
         assert_eq!(get().unwrap(), JPEG);
         assert_eq!(asked.lock().unwrap().len(), 1, "the second came from the cache");
@@ -411,7 +467,7 @@ mod tests {
             ("304 Not Modified", "Cache-Control: no-store\r\n", b""),
             ("200 OK", "", JPEG),
         ]);
-        let get = || tile(&base, &tiles, &db, KEY, (3, 4, 2)).unwrap();
+        let get = || tile(&base, &tiles, &db, (KEY, STAMP), (3, 4, 2)).unwrap();
         for _ in 0..4 {
             assert_eq!(get(), JPEG);
         }
@@ -430,13 +486,67 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/tile", listener.local_addr().unwrap());
         std::thread::scope(|s| {
-            let late = s.spawn(|| tile(&base, &tiles, &db, KEY, (3, 4, 2)));
+            let late = s.spawn(|| tile(&base, &tiles, &db, (KEY, STAMP), (3, 4, 2)));
             let (mut stream, _) = listener.accept().unwrap();
             forget_key(&db.lock().unwrap(), &tiles).unwrap();
             super::fake::answer(&mut stream, "200 OK", DAY, JPEG);
             assert_eq!(late.join().unwrap().unwrap(), JPEG);
         });
         assert!(!tiles.join("esri/3/4/2.png").exists() && !tiles.join("esri/3/4/2.kept").exists());
+    }
+
+    /// A tile asked for with the old key and come after another took its
+    /// place stays nowhere; a refusal of the old key, come as late, leaves
+    /// the new one's tiles (#443).
+    #[test]
+    fn a_late_answer_for_a_key_replaced_touches_nothing_of_the_new_one() {
+        let tiles = ScratchDir::new("satellite_replaced");
+        let db = db_with_key();
+        let fresh = tile_cache::Kept { until: unix_now() + 3600, etag: None };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/tile", listener.local_addr().unwrap());
+        let replaced_meanwhile = |status: &str, body: &[u8]| {
+            std::thread::scope(|s| {
+                let late = s.spawn(|| tile(&base, &tiles, &db, (KEY, STAMP), (3, 4, 2)));
+                let (mut stream, _) = listener.accept().unwrap();
+                {
+                    let conn = db.lock().unwrap();
+                    forget_key(&conn, &tiles).unwrap();
+                    take_key(&conn, None, "new-key", &tiles).unwrap();
+                }
+                tile_cache::save_dated_tile(&tiles, LAYER, 1, 0, 0, JPEG, &fresh).unwrap();
+                super::fake::answer(&mut stream, status, DAY, body);
+                let _ = late.join().unwrap();
+            });
+            keep_key(&db.lock().unwrap(), None, KEY).unwrap();
+        };
+        replaced_meanwhile("200 OK", JPEG);
+        assert!(tile_cache::get_dated_tile(&tiles, LAYER, 3, 4, 2).is_none(), "the old key's tile");
+        assert!(tile_cache::get_dated_tile(&tiles, LAYER, 1, 0, 0).is_some());
+        replaced_meanwhile("200 OK", BAD_KEY);
+        assert!(tile_cache::get_dated_tile(&tiles, LAYER, 1, 0, 0).is_some(), "the new key's tiles stay");
+        // The key still stored, refused: its tiles go.
+        let (base, _) = esri(vec![("200 OK", "", BAD_KEY)]);
+        assert!(tile(&base, &tiles, &db, (KEY, STAMP), (2, 0, 0)).is_err());
+        assert!(tile_cache::get_dated_tile(&tiles, LAYER, 1, 0, 0).is_none());
+    }
+
+    #[test]
+    fn a_key_is_read_with_what_is_stored_for_it() {
+        let conn = crate::db::test_db();
+        assert_eq!(key_stamped(&conn, None).unwrap(), None);
+        keep_key(&conn, None, KEY).unwrap();
+        assert_eq!(key_stamped(&conn, None).unwrap(), Some((KEY.to_string(), STAMP.to_string())));
+        // Sealed: the stamp is the sealed text, and anew at every sealing.
+        let vault = [5u8; 32];
+        seal_key(&conn, &vault).unwrap();
+        let (key, first) = key_stamped(&conn, Some(&vault)).unwrap().unwrap();
+        assert_eq!(key, KEY);
+        assert!(first.starts_with(SEALED));
+        keep_key(&conn, Some(&vault), KEY).unwrap();
+        assert_ne!(key_stamped(&conn, Some(&vault)).unwrap().unwrap().1, first);
+        // Sealed under a key the vault no longer has: none.
+        assert_eq!(key_stamped(&conn, None).unwrap(), None);
     }
 
     /// The key is in the address: it goes nowhere else.
@@ -446,7 +556,7 @@ mod tests {
         let (elsewhere, asked) = esri(vec![("200 OK", DAY, JPEG)]);
         let to: &'static str = Box::leak(format!("Location: {elsewhere}/stolen\r\n").into_boxed_str());
         let (base, _) = esri(vec![("302 Found", to, b"")]);
-        assert!(matches!(tile(&base, &tiles, &db_with_key(), KEY, (3, 4, 2)), Err(TileError::None(_))));
+        assert!(matches!(tile(&base, &tiles, &db_with_key(), (KEY, STAMP), (3, 4, 2)), Err(TileError::None(_))));
         assert!(asked.lock().unwrap().is_empty());
     }
 
@@ -456,10 +566,52 @@ mod tests {
         let tiles = ScratchDir::new("satellite_stale");
         tile_cache::save_dated_tile(&tiles, LAYER, 1, 0, 0, JPEG, &tile_cache::Kept { until: 5, etag: None }).unwrap();
         let (base, _) = esri(vec![]);
-        assert!(matches!(tile(&base, &tiles, &db_with_key(), KEY, (1, 0, 0)), Err(TileError::None(_))));
+        assert!(matches!(tile(&base, &tiles, &db_with_key(), (KEY, STAMP), (1, 0, 0)), Err(TileError::None(_))));
         // "Unchanged", about nothing: no tile either.
         let (base, _) = esri(vec![("304 Not Modified", DAY, b"")]);
-        assert!(matches!(tile(&base, &tiles, &db_with_key(), KEY, (1, 1, 0)), Err(TileError::None(_))));
+        assert!(matches!(tile(&base, &tiles, &db_with_key(), (KEY, STAMP), (1, 1, 0)), Err(TileError::None(_))));
+    }
+
+    /// A key Esri calls invalid or missing takes the tiles it brought; a
+    /// refusal of another kind (over the limit, too many asked) leaves them
+    /// for their time (#443).
+    #[test]
+    fn a_dead_key_takes_its_tiles() {
+        let tiles = ScratchDir::new("satellite_dead");
+        let fresh = tile_cache::Kept { until: unix_now() + 3600, etag: None };
+        let left = |status, body: &'static [u8]| {
+            tile_cache::save_dated_tile(&tiles, LAYER, 1, 0, 0, JPEG, &fresh).unwrap();
+            tile_cache::save_tile(&tiles, "osm", 1, 0, 0, JPEG).unwrap();
+            let (base, _) = esri(vec![(status, "", body)]);
+            assert!(matches!(tile(&base, &tiles, &db_with_key(), (KEY, STAMP), (2, 0, 0)), Err(TileError::Refused { .. })));
+            assert!(tiles.join("osm").exists(), "another layer's stay");
+            tile_cache::get_dated_tile(&tiles, LAYER, 1, 0, 0).is_some()
+        };
+        assert!(!left("200 OK", BAD_KEY));
+        assert!(!left("200 OK", br#"{"error":{"code":499,"message":"Token Required"}}"#));
+        assert!(left("200 OK", br#"{"error":{"code":403,"message":"over its limit"}}"#));
+        assert!(left("429 Too Many Requests", b""));
+        assert!(left("401 Unauthorized", b""));
+    }
+
+    /// Another key is another account: the old one's tiles go. The same key
+    /// again keeps them (#443).
+    #[test]
+    fn another_key_takes_the_old_ones_tiles() {
+        let conn = crate::db::test_db();
+        let tiles = ScratchDir::new("satellite_take");
+        let vault = [3u8; 32];
+        take_key(&conn, Some(&vault), KEY, &tiles).unwrap();
+        tile_cache::save_tile(&tiles, LAYER, 1, 0, 0, JPEG).unwrap();
+        take_key(&conn, Some(&vault), KEY, &tiles).unwrap();
+        assert!(tiles.join(LAYER).exists(), "the same key");
+        take_key(&conn, Some(&vault), "other-key", &tiles).unwrap();
+        assert!(!tiles.join(LAYER).exists());
+        assert_eq!(key(&conn, Some(&vault)).unwrap().as_deref(), Some("other-key"));
+        // Tiles that cannot be taken are said, and the old key stays.
+        std::fs::write(tiles.join(LAYER), b"a file").unwrap();
+        assert!(take_key(&conn, Some(&vault), KEY, &tiles).is_err());
+        assert_eq!(key(&conn, Some(&vault)).unwrap().as_deref(), Some("other-key"));
     }
 
     #[test]
@@ -467,7 +619,7 @@ mod tests {
         let tiles = ScratchDir::new("satellite_refused");
         let refused = |status, body| {
             let (base, _) = esri(vec![(status, DAY, body)]);
-            let e = tile(&base, &tiles, &db_with_key(), KEY, (3, 4, 2)).unwrap_err();
+            let e = tile(&base, &tiles, &db_with_key(), (KEY, STAMP), (3, 4, 2)).unwrap_err();
             assert!(tile_cache::get_dated_tile(&tiles, LAYER, 3, 4, 2).is_none(), "nothing kept");
             e
         };

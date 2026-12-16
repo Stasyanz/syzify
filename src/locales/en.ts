@@ -35,8 +35,8 @@ export const en = {
   "settings.general.tileCache": "Map tile cache",
   "settings.general.tileCacheHint": "Cached map tiles on disk: {size}",
   "settings.general.clearCache": "Clear Cache",
-  "settings.satellite.title": "Satellite imagery in 3D",
-  "settings.satellite.why": "Shows satellite imagery in the 3D ride view. It needs your own Esri key: make an API key with basemap access in a free ArcGIS Location Platform account and paste it here. The places you ride are then requested from Esri with your key. Until vault encryption is on, the key is stored unencrypted.",
+  "settings.satellite.title": "Satellite imagery",
+  "settings.satellite.why": "Shows satellite imagery on the maps and in the 3D ride view. It needs your own Esri key: make an API key with basemap access in a free ArcGIS Location Platform account and paste it here. A key made in ArcGIS Online won't do: Esri's terms ask for a Location Platform one. Your use of the imagery is under your own agreement with Esri. The places you look at and ride are then requested from Esri with your key. Until vault encryption is on, the key is stored unencrypted.",
   "settings.satellite.account": "Esri's site",
   "settings.satellite.kept": "Your Esri key is saved. Removing it also deletes the downloaded imagery.",
   "settings.satellite.field": "Esri API key",
@@ -1434,6 +1434,7 @@ export const en = {
   "error.satellite.refused": "Esri refused the key ({detail})",
   "error.satellite.unchecked": "The key could not be checked: {detail}",
   "error.satellite.notRemoved": "The key could not be removed: {detail}",
+  "error.satellite.notSaved": "The key could not be saved: {detail}",
   "error.updates.checkFailed": "Update check failed: {detail}",
   "error.updates.noReleases": "No releases published yet",
   // {status} is the HTTP status, "503 Service Unavailable".

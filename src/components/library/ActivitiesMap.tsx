@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,9 +12,9 @@ import {
   ZoomControl,
 } from "../map/leaflet";
 import L from "leaflet";
-import { Map, Mountain, Bike, Satellite, Moon, Layers, ChevronRight, Maximize, Minimize } from "lucide-react";
-import { api, isTauri } from "../../lib/tauri";
-import { protocolBase } from "../../lib/protocolUrl";
+import { ChevronRight, Maximize, Minimize } from "lucide-react";
+import { LayerSwitcher, useMapLayer } from "../map/mapLayers";
+import { api } from "../../lib/tauri";
 import { useActivityStore } from "../../stores/activityStore";
 import { getSportColor } from "../../lib/sportColors";
 import { SportGlyph } from "../brand/SportIcon";
@@ -29,33 +29,6 @@ import {
   CLUSTER_SPLIT_MAX_ZOOM,
   type Cluster,
 } from "./clusterLocations";
-
-// The name is the layer's `common.map.layer.<id>` message.
-const MAP_LAYERS = [
-  { id: "osm", icon: Map },
-  { id: "topo", icon: Mountain },
-  { id: "cycling", icon: Bike },
-  { id: "satellite", icon: Satellite },
-  { id: "dark", icon: Moon },
-] as const;
-
-type LayerId = (typeof MAP_LAYERS)[number]["id"];
-
-const BROWSER_TILE_URLS: Record<LayerId, string> = {
-  osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-  topo: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
-  cycling: "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png",
-  satellite: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  dark: "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-};
-
-const ATTRIBUTIONS: Record<LayerId, string> = {
-  osm: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  topo: '&copy; <a href="https://opentopomap.org">OpenTopoMap</a>',
-  cycling: '&copy; <a href="https://www.cyclosm.org">CyclOSM</a>',
-  satellite: '&copy; <a href="https://www.esri.com">Esri</a>',
-  dark: '&copy; <a href="https://carto.com">CartoDB</a>',
-};
 
 /** Last view the user left the map in, tagged with the dataset signature it
  * was seen on. Module scope on purpose: the map unmounts when navigating
@@ -226,50 +199,6 @@ function ClusterMarker({
   );
 }
 
-function LayerSwitcher({ layer, onSelect }: { layer: LayerId; onSelect: (id: LayerId) => void }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div
-      className="absolute top-2 right-12 z-[1000]"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-    >
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="bg-card rounded-md shadow-md p-1.5 hover:bg-card-2 border border-border-2"
-        title={t("common.map.changeLayer")}
-      >
-        <Layers size={18} className="text-muted" />
-      </button>
-      {open && (
-        <div className="absolute top-0 right-0 bg-card rounded-md shadow-lg border border-border py-1 min-w-[140px]">
-          {MAP_LAYERS.map((l) => {
-            const Icon = l.icon;
-            const selected = l.id === layer;
-            return (
-              <button
-                key={l.id}
-                onClick={() => {
-                  onSelect(l.id);
-                  setOpen(false);
-                }}
-                className={`flex items-center gap-2 w-full px-3 py-1.5 text-left text-sm hover:bg-card-2 ${
-                  selected ? "font-medium text-accent-2 bg-accent-soft" : "text-ink"
-                }`}
-              >
-                <Icon size={14} />
-                {t(`common.map.layer.${l.id}`)}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function ActivitiesMap() {
   useUnits();
   const t = useT();
@@ -317,27 +246,8 @@ export function ActivitiesMap() {
     [positions],
   );
 
-  const { data: savedLayer } = useQuery({
-    queryKey: ["setting", "map_layer"],
-    queryFn: () => api.getSetting("map_layer"),
-  });
+  const { layers, layer, select: handleLayerSelect, tiles } = useMapLayer();
 
-  const [layer, setLayer] = useState<LayerId>("osm");
-
-  useEffect(() => {
-    if (savedLayer && MAP_LAYERS.some((l) => l.id === savedLayer)) {
-      setLayer(savedLayer as LayerId);
-    }
-  }, [savedLayer]);
-
-  const handleLayerSelect = useCallback((id: LayerId) => {
-    setLayer(id);
-    api.setSetting("map_layer", id).catch(() => {});
-  }, []);
-
-  const tileUrl = isTauri()
-    ? `${protocolBase("tile")}${layer}/{z}/{x}/{y}.png`
-    : BROWSER_TILE_URLS[layer];
 
   if (isLoading) {
     return (
@@ -364,11 +274,7 @@ export function ActivitiesMap() {
         zoomControl={false}
       >
         <ZoomControl zoomInTitle={t("common.map.zoomIn")} zoomOutTitle={t("common.map.zoomOut")} />
-        <TileLayer
-          key={layer}
-          attribution={ATTRIBUTIONS[layer]}
-          url={tileUrl}
-        />
+        <TileLayer key={layer} {...tiles} />
         <ViewTracker onZoom={setZoom} sig={viewSig} />
         {clusters.map((cluster, i) =>
           cluster.members.length === 1 ? (
@@ -406,7 +312,7 @@ export function ActivitiesMap() {
         <FitBounds positions={positions} sig={viewSig} />
         <InvalidateSize isFullscreen={isFullscreen} />
       </MapContainer>
-      <LayerSwitcher layer={layer} onSelect={handleLayerSelect} />
+      <LayerSwitcher layers={layers} layer={layer} onSelect={handleLayerSelect} />
       {/* [data-tip] forces position:relative (unlayered CSS beats the
           `absolute` utility), so the tooltip button needs an absolute
           wrapper — same shape as LayerSwitcher. */}

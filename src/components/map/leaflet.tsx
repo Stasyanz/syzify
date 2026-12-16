@@ -134,12 +134,26 @@ export function ZoomControl({ zoomInTitle, zoomOutTitle }: { zoomInTitle: string
   return null;
 }
 
-export function TileLayer({ url, attribution }: { url: string; attribution?: string }) {
+export function TileLayer({
+  url,
+  attribution,
+  onTileError,
+}: {
+  url: string;
+  attribution?: string;
+  /** A tile that did not load, by its address. */
+  onTileError?: (src: string) => void;
+}) {
   const map = useMap();
   const layerRef = useRef<L.TileLayer | null>(null);
+  const tileError = useRef(onTileError);
+  useEffect(() => {
+    tileError.current = onTileError;
+  });
 
   useEffect(() => {
     const layer = L.tileLayer("", attribution ? { attribution } : undefined).addTo(map);
+    layer.on("tileerror", (e: L.TileErrorEvent) => tileError.current?.((e.tile as HTMLImageElement).src));
     layerRef.current = layer;
     return () => {
       layerRef.current = null;

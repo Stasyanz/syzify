@@ -59,6 +59,9 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   for as long as Esri allows, then checked with Esri again; it is deleted
   when you remove the key. If the key stops working the view says so and
   goes back to the map.
+- A key Esri no longer takes deletes the imagery it brought, and so does a
+  new key in place of the old one (#443). A key must be made in ArcGIS
+  Location Platform: one from ArcGIS Online won't do.
 - Space pauses an indoor ride and rides on again, full screen too, with or
   without a route.
 - Virtual gears on a route (#384), for a trainer with a single cog such as
@@ -99,6 +102,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   A plugin that talks to a device gets no network of its own: such a
   manifest does not install, and an older plugin breaking these rules
   cannot be turned on.
+
+### Changed
+- Satellite imagery on the maps now uses your own Esri key, as Esri's terms
+  require (#443): the same key as the 3D ride view, in Settings → General.
+  Without a key the maps have no Satellite layer, and a map left on it shows
+  the standard one. The imagery downloaded before is deleted once, after the
+  update. The maps credit Esri and the imagery's sources in full.
 
 ### Fixed
 - A ride on a route (SIM) shows the map under its track again (#413). It is

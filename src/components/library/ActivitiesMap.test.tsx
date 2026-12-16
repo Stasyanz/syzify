@@ -115,9 +115,11 @@ describe("ActivitiesMap in the interface language (#233)", () => {
       "Выйти из полноэкранного режима",
     );
     fireEvent.click(screen.getByTitle("Сменить слой карты"));
-    for (const name of ["Стандартная", "Топографическая", "Велосипедная", "Спутниковая", "Тёмная"]) {
+    for (const name of ["Стандартная", "Топографическая", "Велосипедная", "Тёмная"]) {
       screen.getByText(name);
     }
+    // No satellite outside the app: it needs the user's Esri key (#443).
+    expect(screen.queryByText("Спутниковая")).toBeNull();
   });
 
   it("titles the zoom buttons in Russian, once, and counts a crowd the language's way", async () => {

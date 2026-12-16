@@ -625,7 +625,7 @@ describe("RouteMap in Russian (#234)", () => {
     expect(document.querySelector(".leaflet-control-zoom-in")!.getAttribute("title")).toBe("Приблизить");
     expect(document.querySelector(".leaflet-control-zoom-out")!.getAttribute("title")).toBe("Отдалить");
     fireEvent.click(getByTitle("Сменить слой карты"));
-    for (const name of ["Стандартная", "Топографическая", "Велосипедная", "Спутниковая", "Тёмная"]) getByText(name);
+    for (const name of ["Стандартная", "Топографическая", "Велосипедная", "Тёмная"]) getByText(name);
     fireEvent.click(getByTitle("Карта на весь экран"));
     fireEvent.click(getByTitle("Выйти из полноэкранного режима"));
     getByTitle("Карта на весь экран");

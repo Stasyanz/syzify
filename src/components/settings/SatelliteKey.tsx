@@ -3,12 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
 import { useT } from "../../lib/i18n";
+import { useSatelliteRefusal } from "../../stores/satelliteRefusalStore";
 
 /** Where a key is made, on Esri's site. */
 export const ESRI_ACCOUNT = "https://location.arcgis.com/";
 
-/** The user's own key to Esri's satellite imagery (#418), for the 3D ride
- * view. Checked with Esri before it is kept; never shown again. */
+/** The user's own key to Esri's satellite imagery (#418), for the maps and
+ * the 3D ride view (#443). Checked with Esri before it is kept; never shown
+ * again. */
 export function SatelliteKey() {
   const t = useT();
   const qc = useQueryClient();
@@ -16,7 +18,11 @@ export function SatelliteKey() {
   const { data: known, error } = useQuery({ queryKey: ["satelliteKey"], queryFn: () => api.satelliteKeyKnown() });
   const set = useMutation({
     mutationFn: (key: string | null) => api.satelliteSetKey(key),
-    onSuccess: () => setText(""),
+    onSuccess: () => {
+      setText("");
+      // Another key, or none: what Esri said of the last one is over.
+      useSatelliteRefusal.getState().forget();
+    },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["satelliteKey"] });
       // Its tiles go with a key removed, some of them even if not all could.
