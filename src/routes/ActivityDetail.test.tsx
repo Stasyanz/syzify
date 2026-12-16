@@ -344,6 +344,19 @@ describe("ActivityDetailPage's export menu (#447)", () => {
     expect(lastToast()).toBeUndefined();
   });
 
+  it("names a plain GPX export without the private suffix", async () => {
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride(false));
+    vi.mocked(save).mockResolvedValue("/out/ride.gpx");
+    vi.mocked(api.exportActivityGpx).mockResolvedValue(undefined);
+    renderPage();
+    await pick(/^GPXFull track/);
+    await waitFor(() => expect(api.exportActivityGpx).toHaveBeenCalledWith("tri", "/out/ride.gpx", undefined));
+    expect(save).toHaveBeenLastCalledWith({
+      defaultPath: "2026-07-15_virtual_ride.gpx",
+      filters: [{ name: "GPX", extensions: ["gpx"] }],
+    });
+  });
+
   it("writes nothing when the save dialog is cancelled", async () => {
     vi.mocked(api.getActivityDetail).mockResolvedValue(ride(true));
     vi.mocked(save).mockClear().mockResolvedValue(null);
