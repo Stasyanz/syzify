@@ -30,7 +30,7 @@ import { NATURAL, type Style } from "./style";
 
 const h = vi.hoisted(() => ({
   noWebGL: false,
-  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
+  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; localClippingEnabled: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
   build: (..._args: unknown[]): Promise<unknown> => Promise.resolve(null),
   fetchTerrarium: (_url: string): Promise<Float32Array | null> => Promise.resolve(null),
   /** Every pose the rider's model was given: the cranks' angle, the metres rolled. */
@@ -47,6 +47,7 @@ vi.mock("three", async (original) => {
     domElement = document.createElement("canvas");
     shadowMap = { enabled: false, type: 0 };
     toneMapping = 0;
+    localClippingEnabled = false;
     info = { render: { calls: 7, triangles: 1234 } };
     capabilities = { getMaxAnisotropy: () => 8 };
     frames = 0;
@@ -738,12 +739,17 @@ it("builds anew with another reader of models, and says in development why a sty
   expect(warn).toHaveBeenCalledTimes(1);
 });
 
-it("sets the water back in depth by steps alone, so that a far shore wins and the sea's bed does not (#454)", async () => {
+it("draws the water after the sky and before the world, without depths, and lets the ground cut itself at it (#454)", async () => {
   builds(fakeWorld());
   render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
   await settle();
   await step(16);
-  const sea = (renderer().scene as Scene).children.find((c): c is Mesh => c instanceof Mesh && c.geometry instanceof PlaneGeometry)!;
+  const scene = renderer().scene as Scene;
+  const sea = scene.children.find((c): c is Mesh => c instanceof Mesh && c.geometry instanceof PlaneGeometry)!;
   const water = sea.material as MeshLambertMaterial;
-  expect([water.polygonOffset, water.polygonOffsetFactor, water.polygonOffsetUnits]).toEqual([true, 0, 6]);
+  expect([water.depthTest, water.depthWrite]).toEqual([false, false]);
+  const sky = scene.children.find((c): c is Mesh => c instanceof Mesh && c.geometry.type === "SphereGeometry")!;
+  expect(sky.renderOrder).toBeLessThan(sea.renderOrder);
+  expect(sea.renderOrder).toBeLessThan(0);
+  expect(renderer().localClippingEnabled).toBe(true);
 });

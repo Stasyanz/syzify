@@ -1,4 +1,4 @@
-import { Group, InstancedMesh, Mesh, MeshLambertMaterial, type BufferGeometry, type Object3D } from "three";
+import { Group, InstancedMesh, Mesh, MeshLambertMaterial, Plane, Vector3, type BufferGeometry, type Object3D } from "three";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
@@ -9,7 +9,7 @@ import { buildingBlocks } from "./buildings";
 import { fitHouse, houses, type Fit } from "./houses";
 import type { Model, Models } from "./models";
 import { NATURAL, styleFaults, type Style } from "./style";
-import { CORRIDOR, FAR_MARGIN, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
@@ -167,7 +167,8 @@ export async function buildWorld(
   ground.palette = style.ground;
 
   const group = new Group();
-  const groundMat = new MeshLambertMaterial({ vertexColors: true });
+  // The ground ends at the water: what is under its sheet is not drawn.
+  const groundMat = new MeshLambertMaterial({ vertexColors: true, clippingPlanes: [new Plane(new Vector3(0, 1, 0), -(ground.sea + SEA_SHEET))] });
   const roadMat = roadMaterial(anisotropy, style.road);
   // The models' material: colours in the corners, every face lit flat.
   const treeMat = treeMaterial();

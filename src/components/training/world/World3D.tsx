@@ -23,7 +23,7 @@ import type { CourseSample } from "../../../lib/types";
 import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { fetchTerrarium, type TileFetch } from "./dem";
-import { skyDome } from "./meshes";
+import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
@@ -50,13 +50,6 @@ const SHADOW_MAP = 2048;
 const SUN_AWAY = 600;
 /** The rider's lean and climb reach the road's at this rate, 1/s. */
 const TILT_RATE = 4;
-/** The water's sheet lies this far over the sea's level, metres. */
-const SEA_SHEET = 0.3;
-/** The water is set back in depth by this many of the depth buffer's steps:
- * nothing near the camera, metres at the horizon, where land a metre over
- * the water must still win (#454). By steps alone, not by the water's slope
- * to the eye: that would show the sea's bed through it. */
-const SEA_BACK = 6;
 /** What a style's `post.tone` names. */
 const TONES = { neutral: NeutralToneMapping, aces: ACESFilmicToneMapping, linear: LinearToneMapping, none: NoToneMapping };
 
@@ -149,6 +142,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       return;
     }
     renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio, 2));
+    // The ground's material cuts itself at the water.
+    renderer.localClippingEnabled = true;
     renderer.toneMapping = TONES[style.post.tone];
     renderer.toneMappingExposure = style.post.exposure;
     renderer.shadowMap.enabled = true;
@@ -174,9 +169,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
-    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: SEA_BACK }));
+    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
+    // After the sky, before all else: the world is drawn over the water.
+    sea.renderOrder = -0.5;
     sea.rotation.x = -Math.PI / 2;
-    sea.position.y = SEA_SHEET;
     scene.add(sea);
     const model = riderModel();
     const bike = model.group;

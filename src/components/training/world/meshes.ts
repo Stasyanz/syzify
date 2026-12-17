@@ -45,6 +45,11 @@ const WARPED = 256;
  * buffer cannot tell them apart; the far sheet's land at the sea's level
  * lay 6 m under the water. */
 const SHORE = 0.6;
+/** The water's sheet lies this far over the sea's level, metres. The ground
+ * is not drawn under it, and the water is drawn before all else and without
+ * depths: where the two would be told apart by the depth buffer, far away,
+ * it cannot, and a shore flickers between sand and water (#454). */
+export const SEA_SHEET = 0.3;
 const SEABED = 12;
 /** Ground that another sheet draws better sinks this much under it. */
 const SINK = 3;

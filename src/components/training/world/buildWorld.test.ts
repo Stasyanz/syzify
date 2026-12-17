@@ -220,6 +220,8 @@ it("places a course's world from the map: a wood, a village and water where they
   expect(world.stats.buildings).toBe(6);
   const cast = world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.castShadow) as Mesh[];
   expect(cast.length).toBe(1);
+  // The blocks are the ground's: cut at the water with it (#454).
+  expect((cast[0].material as { clippingPlanes: unknown[] | null }).clippingPlanes).toHaveLength(1);
   const blocks = cast[0].geometry;
   blocks.computeBoundingBox();
   expect(blocks.boundingBox!.min.x).toBeCloseTo(40, 0);
@@ -705,4 +707,32 @@ it("draws by rule the kind of tree a style has no model of, beside the kind it h
   // Halfway up there are both kinds: each in turn is the rule's one tree, the other the style's.
   expect(await count("conifer")).toEqual({ conifer: 0, broadleaf: all.broadleaf, ruled: all.conifer, shapes: 1 });
   expect(await count("broadleaf")).toEqual({ conifer: all.conifer, broadleaf: 0, ruled: all.broadleaf, shapes: 1 });
+});
+
+it("cuts the ground at the water's sheet, 0.3 m over the sea's level, wherever the sea is (#454)", async () => {
+  const cut = async (height: number) => {
+    const world = (await buildWorld(course(height), tilesAt(height), 1, () => false, () => {}))!;
+    type Cut = { clippingPlanes: { normal: Vector3; constant: number }[] | null; map?: unknown };
+    const meshes = world.group.children.filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh));
+    const cuts = meshes.filter((m) => (m.material as Cut).clippingPlanes);
+    // The far hills, the squares and the verges: one material, one cut. The road and the trees are not cut.
+    expect(cuts.length).toBeGreaterThan(2);
+    expect(new Set(cuts.map((m) => m.material)).size).toBe(1);
+    expect(cuts.some((m) => (m.material as Cut).map)).toBe(false);
+    // All but the road's own pieces: the verges beside them are cut too.
+    expect(world.stats.chunks).toBeGreaterThan(0);
+    expect(meshes.length - cuts.length).toBe(world.stats.chunks);
+    const planes = (cuts[0].material as Cut).clippingPlanes!;
+    expect(planes.length).toBe(1);
+    const [plane] = planes;
+    // What is kept is what is over the plane: up is the kept side.
+    expect(plane.normal.toArray()).toEqual([0, 1, 0]);
+    world.dispose();
+    return [world.ground.sea, -plane.constant];
+  };
+  expect(await cut(500)).toEqual([0, 0.3]);
+  // A polder: the sea, and the cut with it, well under the land.
+  const [sea, level] = await cut(-3);
+  expect(sea).toBe(-15);
+  expect(level).toBeCloseTo(-14.7, 6);
 });
