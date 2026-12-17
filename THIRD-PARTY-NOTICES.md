@@ -15,6 +15,36 @@ by hand.
 - The ANT+ network key is published by Garmin Canada Inc., subject to its
   ANT+ Adopter Agreement. It is not part of Syzify's sources; a build may
   carry it (see LICENSE-ANT-KEY.md), or the user types it in.
+- Terrain elevation in the 3D route view: Terrain Tiles by Mapzen (Tilezen
+  Joerd), hosted on AWS Open Data, fetched on demand, not bundled. Sources:
+  - ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc.,
+    imagery and funded under National Science Foundation awards 1043681,
+    1559691, and 1542736;
+  - Australia terrain data © Commonwealth of Australia (Geoscience
+    Australia) 2017 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/);
+  - Austria terrain data © offene Daten Österreichs – Digitales
+    Geländemodell (DGM) Österreich (CC BY 3.0 AT,
+    https://creativecommons.org/licenses/by/3.0/at/);
+  - Canada terrain data contains information licensed under the Open
+    Government Licence – Canada
+    (https://open.canada.ca/en/open-government-licence-canada);
+  - Europe terrain data produced using Copernicus data and information
+    funded by the European Union - EU-DEM layers;
+  - Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric
+    Administration;
+  - Mexico terrain data source: INEGI, Continental relief, 2016;
+  - New Zealand terrain data Copyright 2011 Crown copyright (c) Land
+    Information New Zealand and the New Zealand Government (All rights
+    reserved) (CC BY 3.0 NZ, https://creativecommons.org/licenses/by/3.0/nz/);
+  - Norway terrain data © Kartverket (CC BY 4.0,
+    https://creativecommons.org/licenses/by/4.0/);
+  - United Kingdom terrain data © Environment Agency copyright and/or
+    database right 2015. All rights reserved (Open Government Licence v3.0,
+    https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/);
+  - United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain
+    data courtesy of the U.S. Geological Survey.
+  Changes: the sources were merged and resampled into tiles by Mapzen;
+  Syzify draws the relief with vertical exaggeration. Not for navigation.
 
 ## (Apache-2.0 OR MIT) AND BSD-3-Clause (1)
 
@@ -48,7 +78,7 @@ by hand.
 
 ## Apache-2.0 AND MIT (1)
 
-- **dpi 0.1.2** (crates.io) — Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al.; Copyright © 1993,2004 Sun Microsystems or
+- **dpi 0.1.2** (crates.io) — Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al.; Copyright © 1993,2004 Sun Microsystems or; Copyright © 2003-2011 David Schultz or; Copyright © 2003-2009 Steven G. Kargl or; Copyright © 2003-2009 Bruce D. Evans or; Copyright © 2008 Stephen L. Moshier or; Copyright © 2017-2018 Arm Limited
 
 ## Apache-2.0 WITH LLVM-exception (35)
 
@@ -88,14 +118,17 @@ by hand.
 - **winch-codegen 41.0.4** (crates.io) — Copyright the winch-codegen authors (The Winch Project Developers)
 - **winx 0.36.4** (crates.io) — Copyright the winx authors (Jakub Konka <kubkon@jakubkonka.com>, Dan Gohman <dev@sunfishcode.online>)
 
-## BSD-2-Clause (3)
+## BSD-2-Clause (5)
 
+- **@mapbox/tiny-sdf 2.3.0** (npm) — Copyright (c) 2016-2024 Mapbox, Inc.
+- **@mapbox/unitbezier 1.0.0** (npm) — Copyright (C) 2008 Apple Inc. All Rights Reserved.
 - **kamadak-exif 0.6.1** (crates.io) — Copyright (c) 2016-2023 KAMADA Ken'ichi.
 - **leaflet 1.9.4** (npm) — Copyright (c) 2010-2023, Volodymyr Agafonkin; Copyright (c) 2010-2011, CloudMade
 - **mutate_once 0.1.2** (crates.io) — Copyright (c) 2019 KAMADA Ken'ichi.
 
-## BSD-3-Clause (13)
+## BSD-3-Clause (16)
 
+- **@mapbox/vector-tile 3.0.0** (npm) — Copyright (c) 2024, Mapbox
 - **alloc-no-stdlib 3.0.0** (crates.io) — Copyright (c) 2016 Dropbox, Inc.
 - **alloc-stdlib 0.3.0** (crates.io) — Copyright the alloc-stdlib authors (Daniel Reiter Horn <danielrh@dropbox.com>)
 - **curve25519-dalek 4.1.3** (crates.io) — Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.; Copyright (c) 2016-2021 Henry de Valence. All rights reserved.; Copyright (c) 2012 The Go Authors. All rights reserved.
@@ -108,6 +141,8 @@ by hand.
 - **ittapi 0.4.0** (crates.io) — licensed `GPL-2.0-only OR BSD-3-Clause` — Copyright the ittapi authors (Johnnie Birch <45402135+jlb6740@users.noreply.github.com>, Benjamin Bouvier <public@benj.me>)
 - **ittapi-sys 0.4.0** (crates.io) — licensed `GPL-2.0-only OR BSD-3-Clause` — Copyright the ittapi-sys authors (Johnnie Birch <45402135+jlb6740@users.noreply.github.com>)
 - **jni-utils 0.1.1** (crates.io) — Copyright 2021-2022 Gedgy Gedgy, Kyle Machulis <kyle@nonpolynomial.com>
+- **maplibre-gl 6.20.0** (npm) — Copyright (c) 2023, MapLibre contributors; Copyright (c) 2020, Mapbox; Copyright (C) 2011 by Evan Wallace; Copyright 2010-2016 Mike Bostock
+- **pbf 5.2.1** (npm) — Copyright (c) 2026, Mapbox
 - **subtle 2.6.1** (crates.io) — Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.; Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
 
 ## BSD-3-Clause AND MIT (1)
@@ -123,23 +158,35 @@ by hand.
 - **webpki-root-certs 1.0.9** (crates.io) — Copyright the webpki-root-certs authors
 - **webpki-roots 1.0.7** (crates.io) — Copyright the webpki-roots authors
 
-## ISC (6)
+## ISC (14)
 
+- **@mapbox/point-geometry 1.1.0** (npm) — Copyright (c) 2024, Mapbox
+- **@maplibre/geojson-vt 7.0.1** (npm) — Copyright (c) 2025 MapLibre contributors; Copyright (c) 2024, Mapbox
+- **@maplibre/maplibre-gl-style-spec 26.11.0** (npm) — Copyright (c) 2020, MapLibre contributors; Copyright (c) 2020, Mapbox; Copyright (C) 2011 by Evan Wallace; Copyright 2010-2016 Mike Bostock
+- **earcut 3.2.4** (npm) — Copyright (c) 2026, Mapbox
 - **inotify 0.10.2** (crates.io) — Copyright (c) Hanno Braun and contributors
 - **inotify-sys 0.1.5** (crates.io) — Copyright (c) Hanno Braun and contributors
+- **kdbush 4.1.0** (npm) — Copyright (c) 2026, Vladimir Agafonkin
 - **libloading 0.7.4** (crates.io) — Copyright © 2015, Simonas Kazlauskas
 - **lucide-react 0.564.0** (npm) — Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.; Copyright (c) 2013-2026 Cole Bemis
+- **potpack 2.1.0** (npm) — Copyright (c) 2025, Mapbox
+- **quickselect 3.0.0** (npm) — Copyright (c) 2024, Vladimir Agafonkin
 - **rustls-webpki 0.103.9** (crates.io) — Copyright 2015 Brian Smith.
+- **tinyqueue 3.0.0** (npm) — Copyright (c) 2017, Vladimir Agafonkin
 - **untrusted 0.9.0** (crates.io) — Copyright 2015-2016 Brian Smith.
 
-## MIT (662)
+## MIT (673)
 
 - **@kurkle/color 0.3.4** (npm) — Copyright (c) 2018-2024 Jukka Kurkela
+- **@mapbox/jsonlint-lines-primitives 2.0.3** (npm) — Copyright (c) 2012 Zachary Carter
+- **@maplibre/mlt 1.4.0** (npm) — licensed `(MIT OR Apache-2.0)` — Copyright (c) 2024 MapLibre contributors; Copyright 2024 MapLibre contributors
+- **@maplibre/vt-pbf 4.3.4** (npm) — Copyright (c) 2025 MapLibre contributors; Copyright (c) 2015 Anand Thakker; Copyright (c) 2014, Mapbox
 - **@tanstack/query-core 5.90.20** (npm) — Copyright (c) 2021-present Tanner Linsley
 - **@tanstack/react-query 5.90.21** (npm) — Copyright (c) 2021-present Tanner Linsley
 - **@tauri-apps/api 2.12.5** (npm) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2017 - Present Tauri Apps Contributors
 - **@tauri-apps/plugin-dialog 2.8.4** (npm) — licensed `MIT OR Apache-2.0` — Copyright the @tauri-apps/plugin-dialog authors
 - **@tauri-apps/plugin-opener 2.7.3** (npm) — licensed `MIT OR Apache-2.0` — Copyright the @tauri-apps/plugin-opener authors
+- **@types/geojson 7946.0.16** (npm) — Copyright (c) Microsoft Corporation.
 - **@types/react 19.2.14** (npm) — Copyright (c) Microsoft Corporation.
 - **addr2line 0.25.1** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2016-2018 The gimli Developers
 - **adler2 2.0.1** (crates.io) — licensed `0BSD OR MIT OR Apache-2.0` — Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
@@ -170,6 +217,7 @@ by hand.
 - **base64 0.22.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2015 Alice Maz
 - **base64 0.23.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2025 Alice Maz, Marshall Pierce
 - **base64ct 1.8.3** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2021-2025 The RustCrypto Project Developers
+- **bidi-js 1.1.0** (npm) — Copyright (c) 2021 Jason Johnston
 - **bit-set 0.11.1** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2023 The Rust Project Developers
 - **bit-set 0.8.0** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2023 The Rust Project Developers
 - **bit-vec 0.10.2** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2023 The Rust Project Developers
@@ -213,7 +261,7 @@ by hand.
 - **concurrent-queue 2.5.0** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright the concurrent-queue authors (Stjepan Glavina <stjepang@gmail.com>, Taiki Endo <te316e89@gmail.com>, John Nunley <dev@notgull.net>)
 - **const-oid 0.10.3** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2020-2026 The RustCrypto Project Developers
 - **const-oid 0.9.6** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2020-2022 The RustCrypto Project Developers
-- **cookie 0.18.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2017 Sergio Benitez; Copyright 2014 Alex Chricton; Copyright (c) 2017 Sergio Benitez
+- **cookie 0.18.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2017 Sergio Benitez; Copyright 2014 Alex Chricton; Copyright (c) 2017 Sergio Benitez; Copyright (c) 2014 Alex Crichton
 - **cookie 1.1.1** (npm) — Copyright (c) 2012-2014 Roman Shtylman <shtylman@gmail.com>; Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com>
 - **core-foundation 0.10.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2012-2013 Mozilla Foundation
 - **core-foundation 0.9.4** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2012-2013 Mozilla Foundation
@@ -324,6 +372,7 @@ by hand.
 - **gimli 0.32.3** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2015 The Rust Project Developers
 - **gio 0.18.4** (crates.io) — Copyright the gio authors (The gtk-rs Project Developers)
 - **gio-sys 0.18.1** (crates.io) — Copyright the gio-sys authors (The gtk-rs Project Developers)
+- **gl-matrix 3.4.4** (npm) — Copyright (c) 2015-2025, Brandon Jones, Colin MacKenzie IV.
 - **glib 0.18.5** (crates.io) — Copyright the glib authors (The gtk-rs Project Developers)
 - **glib-macros 0.18.5** (crates.io) — Copyright the glib-macros authors (The gtk-rs Project Developers)
 - **glib-sys 0.18.1** (crates.io) — Copyright the glib-sys authors (The gtk-rs Project Developers)
@@ -385,6 +434,7 @@ by hand.
 - **jni-sys 0.3.0** (crates.io) — licensed `MIT/Apache-2.0` — Copyright (c) 2015 The rust-jni-sys Developers
 - **js-sys 0.3.91** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2014 Alex Crichton
 - **json-patch 4.2.0** (crates.io) — licensed `MIT/Apache-2.0` — Copyright (c) 2017 Ivan Dubrov
+- **json-stringify-pretty-compact 4.0.0** (npm) — Copyright (c) 2014, 2016, 2017, 2019, 2021, 2022 Simon Lydell
 - **jsonptr 0.7.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2024 Chance Dinkins; Copyright (c) 2022 Chance Dinkins
 - **keyboard-types 0.8.3** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2017 Pyfisch
 - **kqueue 1.1.1** (crates.io) — Copyright (c) 2016 William Orr <will@worrbase.com>
@@ -396,7 +446,7 @@ by hand.
 - **libappindicator-sys 0.9.0** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright the libappindicator-sys authors
 - **libc 0.2.183** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) The Rust Project Developers
 - **libdbus-sys 0.2.7** (crates.io) — licensed `Apache-2.0/MIT` — Copyright 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors; Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
-- **libm 0.2.16** (crates.io) — Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al.; Copyright © 1993,2004 Sun Microsystems or
+- **libm 0.2.16** (crates.io) — Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al.; Copyright © 1993,2004 Sun Microsystems or; Copyright © 2003-2011 David Schultz or; Copyright © 2003-2009 Steven G. Kargl or; Copyright © 2003-2009 Bruce D. Evans or; Copyright © 2008 Stephen L. Moshier or; Copyright © 2017-2018 Arm Limited
 - **libredox 0.1.14** (crates.io) — Copyright (c) 2023 4lDO2
 - **libsqlite3-sys 0.28.0** (crates.io) — Copyright (c) 2014-2021 The rusqlite developers
 - **link-section 0.19.4** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright the link-section authors (Matt Mastracci <matthew@mastracci.com>)
@@ -418,10 +468,12 @@ by hand.
 - **memoffset 0.9.1** (crates.io) — Copyright (c) 2017 Gilad Naaman
 - **mime 0.3.17** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2014 Sean McArthur
 - **minimal-lexical 0.2.1** (crates.io) — licensed `MIT/Apache-2.0` — Copyright (c) 2009 The Go Authors. All rights reserved.
+- **minimist 1.2.8** (npm) — Copyright the minimist authors (James Halliday)
 - **minisign-verify 0.3.0** (crates.io) — Copyright (c) 2019-2025 Frank Denis; Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation
-- **miniz_oxide 0.8.9** (crates.io) — licensed `MIT OR Zlib OR Apache-2.0` — Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi
+- **miniz_oxide 0.8.9** (crates.io) — licensed `MIT OR Zlib OR Apache-2.0` — Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln; Copyright (c) 2020 Frommi
 - **mio 1.1.1** (crates.io) — Copyright (c) 2014 Carl Lerche and other MIO contributors
 - **muda 0.20.0** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
+- **murmurhash-js 1.0.0** (npm) — Copyright (c) 2011 Gary Court
 - **native-tls 0.2.18** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2016 The rust-native-tls Developers
 - **ndk 0.9.0** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright the ndk authors (The Rust Mobile contributors)
 - **ndk-context 0.1.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright the ndk-context authors (The Rust Windowing contributors)
@@ -505,6 +557,7 @@ by hand.
 - **proc-macro-error-attr 1.0.4** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2019-2020 CreepySkeleton <creepy-skeleton@yandex.ru>; Copyright (c) 2019-2020 CreepySkeleton
 - **proc-macro-utils 0.10.0** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2023 Roland Fredenhagen
 - **proc-macro2 1.0.106** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright the proc-macro2 authors (David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com>)
+- **protocol-buffers-schema 3.6.1** (npm) — Copyright (c) 2014 Mathias Buus
 - **quick-error 2.0.1** (crates.io) — licensed `MIT/Apache-2.0` — Copyright (c) 2015 The quick-error Developers
 - **quick-xml 0.36.2** (crates.io) — Copyright (c) 2016 Johann Tuffe
 - **quick-xml 0.38.4** (crates.io) — Copyright (c) 2016 Johann Tuffe
@@ -531,6 +584,7 @@ by hand.
 - **regex 1.12.3** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2014 The Rust Project Developers
 - **regex-automata 0.4.14** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2014 The Rust Project Developers
 - **regex-syntax 0.8.10** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2014 The Rust Project Developers
+- **require-from-string 2.0.2** (npm) — Copyright (c) Vsevolod Strukchinsky <floatdrop@gmail.com> (github.com/floatdrop)
 - **reqwest 0.12.28** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2016 Sean McArthur; Copyright (c) 2016-2025 Sean McArthur
 - **reqwest 0.13.2** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright 2016 Sean McArthur; Copyright (c) 2016-2026 Sean McArthur
 - **rfd 0.17.2** (crates.io) — Copyright (c) 2022 Bartłomiej Maryńczak
@@ -580,7 +634,7 @@ by hand.
 - **set-cookie-parser 2.7.2** (npm) — Copyright (c) 2015 Nathan Friedly <nathan@nfriedly.com> (http://nfriedly.com/)
 - **sha1 0.10.6** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2016 Artyom Pavlov
 - **sha2 0.10.9** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2016 Artyom Pavlov
-- **sha2 0.11.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation
+- **sha2 0.11.1** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
 - **sharded-slab 0.1.7** (crates.io) — Copyright (c) 2019 Eliza Weisman
 - **signal-hook-registry 1.4.8** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2017 tokio-jsonrpc developers
 - **signature 2.2.0** (crates.io) — licensed `Apache-2.0 OR MIT` — Copyright (c) 2018-2023 RustCrypto Developers
@@ -792,7 +846,7 @@ by hand.
 - **zstd-sys 2.0.16+zstd.1.5.7** (crates.io) — licensed `MIT/Apache-2.0` — Copyright (c) 2016-present, Facebook, Inc. All rights reserved.; Copyright (c) 2016 Alexandre Bury
 - **zune-core 0.5.1** (crates.io) — licensed `MIT OR Apache-2.0 OR Zlib` — Copyright (c) zune-image developers
 - **zune-jpeg 0.5.15** (crates.io) — licensed `MIT OR Apache-2.0 OR Zlib` — Copyright (c) zune-image developers
-- **zustand 5.0.11** (npm) — Copyright (c) 2019 Paul Henschel
+- **zustand 5.1.0** (npm) — Copyright (c) 2019 Paul Henschel
 - **zvariant 5.10.0** (crates.io) — Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 - **zvariant_derive 5.10.0** (crates.io) — Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 - **zvariant_utils 3.3.0** (crates.io) — Copyright the zvariant_utils authors (Zeeshan Ali Khan <zeeshanak@gnome.org>, turbocooler <turbocooler@cocaine.ninja>)
@@ -1892,51 +1946,52 @@ Software.
 
 ## BSD-2-Clause
 
-_Text as included with kamadak-exif 0.6.1; the same terms apply to every component listed under this license (with the respective copyright holders)._
+_Text as included with @mapbox/tiny-sdf 2.3.0; the same terms apply to every component listed under this license (with the respective copyright holders)._
 
 ```
-Copyright (c) 2016-2023 KAMADA Ken'ichi.
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
-OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
-OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
-SUCH DAMAGE.
-```
-
-## BSD-3-Clause
-
-_Text as included with alloc-no-stdlib 3.0.0; the same terms apply to every component listed under this license (with the respective copyright holders)._
-
-```
-Copyright (c) 2016 Dropbox, Inc.
-All rights reserved.
+BSD-2-Clause
+Copyright (c) 2016-2024 Mapbox, Inc.
 
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
 
 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-
 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
 
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS “AS IS” AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+## BSD-3-Clause
+
+_Text as included with @mapbox/vector-tile 3.0.0; the same terms apply to every component listed under this license (with the respective copyright holders)._
+
+```
+Copyright (c) 2024, Mapbox
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+    * Neither the name of Mapbox nor the names of its contributors
+      may be used to endorse or promote products derived from this software
+      without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## BSD-3-Clause AND MIT
@@ -2076,22 +2131,22 @@ insights.
 
 ## ISC
 
-_Text as included with inotify 0.10.2; the same terms apply to every component listed under this license (with the respective copyright holders)._
+_Text as included with @mapbox/point-geometry 1.1.0; the same terms apply to every component listed under this license (with the respective copyright holders)._
 
 ```
-Copyright (c) Hanno Braun and contributors
+Copyright (c) 2024, Mapbox
 
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
 
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
 ## MIT

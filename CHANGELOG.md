@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-17
+
 ### Added
 - Ride a route on a smart trainer (#341, #366). On the training screen, pick
   one of your rides with a GPS track, or open a route you planned as GPX.
@@ -54,14 +56,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 - Satellite imagery in the 3D ride view (#418), with a key of your own:
   make an API key in a free ArcGIS Location Platform account and paste it in
   Settings → General. S, or the button on the map, then switches between the
-  map and the satellite. The key is checked before it is saved, and
+  map and the satellite. The key must be made in ArcGIS Location Platform:
+  one from ArcGIS Online won't do. It is checked before it is saved, and
   encrypted with the vault when encryption is on. Imagery on disk is shown
   for as long as Esri allows, then checked with Esri again; it is deleted
-  when you remove the key. If the key stops working the view says so and
+  when you remove the key, when you replace it with another, and when Esri
+  no longer takes it (#443). If the key stops working the view says so and
   goes back to the map.
-- A key Esri no longer takes deletes the imagery it brought, and so does a
-  new key in place of the old one (#443). A key must be made in ArcGIS
-  Location Platform: one from ArcGIS Online won't do.
 - Space pauses an indoor ride and rides on again, full screen too, with or
   without a route.
 - Virtual gears on a route (#384), for a trainer with a single cog such as
