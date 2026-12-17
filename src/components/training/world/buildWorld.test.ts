@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
+import { Color, InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { buildWorld, type World } from "./buildWorld";
@@ -7,6 +7,9 @@ import { square, vectorTile } from "../../../test/vectorTile";
 import { TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Cover } from "./places";
+import { builtModels } from "../../../test/glb";
+import { readModels } from "./models";
+import { NATURAL, type Rgb, type Style } from "./style";
 
 // A world is a second of work here and four on the CI's machine, and some
 // tests build two or three to compare them.
@@ -399,4 +402,307 @@ it("stops when the view closes in a frame given while the places are read", asyn
   // Nothing was handed to a view that is gone.
   expect(ready).not.toHaveBeenCalled();
   expect(frames).toBeGreaterThan(0);
+});
+
+/** The natural style's models, as built. */
+const natural = async () => readModels(await builtModels(NATURAL.models!.file), NATURAL.models!);
+const instanced = (world: World) => world.group.children.filter((c): c is InstancedMesh => c instanceof InstancedMesh);
+const plainCast = (world: World) => world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.castShadow) as Mesh[];
+
+it("draws the trees and the houses with a style's models, in detail near the camera only (#437)", async () => {
+  const models = await natural();
+  const freed = vi.fn();
+  models.houses[0].near.addEventListener("dispose", freed);
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(models) }))!;
+  // The village's six houses are boxes of a house's size: all six are models, none a block.
+  expect(world.stats.buildings).toBe(6);
+  expect(world.stats.houses).toBe(6);
+  expect(plainCast(world).length).toBe(0);
+
+  const all = instanced(world);
+  const nearOf = new Map([...models.conifer, ...models.broadleaf, ...models.houses].map((m) => [m.near, m]));
+  const farOf = new Map([...models.conifer, ...models.broadleaf, ...models.houses].map((m) => [m.far, m]));
+  const near = all.filter((mesh) => nearOf.has(mesh.geometry));
+  const far = all.filter((mesh) => farOf.has(mesh.geometry));
+  // Every mesh is of a model of the style, and each near one has its far one, of the same things.
+  expect(near.length + far.length).toBe(all.length);
+  expect(far.length).toBe(near.length);
+  near.forEach((mesh) => {
+    const other = all[all.indexOf(mesh) + 1];
+    expect(other.geometry).toBe(nearOf.get(mesh.geometry)!.far);
+    expect(other.count).toBe(mesh.count);
+    const a = new Matrix4();
+    const b = new Matrix4();
+    mesh.getMatrixAt(mesh.count - 1, a);
+    other.getMatrixAt(mesh.count - 1, b);
+    expect(a.equals(b)).toBe(true);
+  });
+  const isHouse = (mesh: InstancedMesh) => models.houses.some((h) => h.near === mesh.geometry || h.far === mesh.geometry);
+  const houseMeshes = near.filter(isHouse);
+  const treeMeshes = near.filter((mesh) => !isHouse(mesh));
+  expect(houseMeshes.reduce((sum, mesh) => sum + mesh.count, 0)).toBe(6);
+  expect(treeMeshes.reduce((sum, mesh) => sum + mesh.count, 0)).toBe(world.stats.trees);
+  // Every one of the three models of a kind is planted somewhere.
+  for (const kind of [models.conifer, models.broadleaf]) {
+    for (const model of kind) expect(treeMeshes.some((mesh) => mesh.geometry === model.near)).toBe(true);
+  }
+  // All cast shadows; the houses take them too.
+  expect(all.every((mesh) => mesh.castShadow && !mesh.matrixAutoUpdate)).toBe(true);
+  expect(all.filter(isHouse).every((mesh) => mesh.receiveShadow)).toBe(true);
+  expect(all.filter((mesh) => !isHouse(mesh)).some((mesh) => mesh.receiveShadow)).toBe(false);
+  // What is counted is what is drawn in detail.
+  const drawn = near.reduce((sum, mesh) => sum + (mesh.geometry.index!.count / 3) * mesh.count, 0);
+  const ground = world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh)).reduce((sum, c) => sum + (c as Mesh).geometry.index!.count / 3, 0);
+  expect(drawn).toBeGreaterThan(10_000);
+  expect(world.stats.triangles).toBe(ground + drawn);
+
+  // A house stands on its building: the village runs from x = 40 to x = 252.
+  const m = new Matrix4();
+  const spots: Vector3[] = [];
+  for (const mesh of houseMeshes) {
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, m);
+      spots.push(new Vector3().setFromMatrixPosition(m));
+    }
+  }
+  expect(spots.map((p) => Math.round(p.x)).sort((a, b) => a - b)).toEqual([46, 86, 126, 166, 206, 246]);
+  expect(spots.every((p) => Math.round(p.z) === 37 && Math.abs(p.y - 500) < 0.5)).toBe(true);
+
+  // Before the first look: in detail. By the camera: in detail.
+  const pairs = near.map((mesh) => ({ mesh, other: all[all.indexOf(mesh) + 1], house: isHouse(mesh) }));
+  expect(pairs.every((p) => p.mesh.visible && !p.other.visible)).toBe(true);
+  const village = pairs.find((p) => p.house)!;
+  const { center, radius } = village.mesh.boundingSphere!;
+  world.look(center.x, center.z);
+  expect(village.mesh.visible).toBe(true);
+  expect(village.other.visible).toBe(false);
+  // 250 m from the houses' edge, not from their middle: plain beyond.
+  world.look(center.x + radius + 245, center.z);
+  expect([village.mesh.visible, village.other.visible]).toEqual([true, false]);
+  world.look(center.x + radius + 255, center.z);
+  expect([village.mesh.visible, village.other.visible]).toEqual([false, true]);
+  // A wood: in detail to 150 m, plain to 2600 m, then not at all. A house is seen from any distance.
+  const wood = pairs.find((p) => !p.house)!;
+  const at = wood.mesh.boundingSphere!;
+  world.look(at.center.x + at.radius + 145, at.center.z);
+  expect([wood.mesh.visible, wood.other.visible]).toEqual([true, false]);
+  world.look(at.center.x + at.radius + 155, at.center.z);
+  expect([wood.mesh.visible, wood.other.visible]).toEqual([false, true]);
+  world.look(at.center.x + at.radius + 2595, at.center.z);
+  expect([wood.mesh.visible, wood.other.visible]).toEqual([false, true]);
+  world.look(at.center.x + at.radius + 2605, at.center.z);
+  expect([wood.mesh.visible, wood.other.visible]).toEqual([false, false]);
+  world.look(60_000, 0);
+  expect(pairs.filter((p) => !p.house).some((p) => p.mesh.visible || p.other.visible)).toBe(false);
+  expect(pairs.filter((p) => p.house).every((p) => !p.mesh.visible && p.other.visible)).toBe(true);
+
+  const gone = vi.fn();
+  for (const mesh of all) mesh.addEventListener("dispose", gone);
+  world.dispose();
+  expect(gone).toHaveBeenCalledTimes(all.length);
+  // The models are the world's to let go.
+  expect(freed).toHaveBeenCalledTimes(1);
+});
+
+it("leaves as a block a building no house of the style fits, beside one that a house does", async () => {
+  // A house of 12 m by 14 m, a hall of 60 m by 14 m, and an L.
+  const mixed = async (zoom: number, tx: number, ty: number) => {
+    const u = (x: number) => tileX(toLon(mid, x), zoom) - tx;
+    const v = (z: number) => tileY(toLat(mid, z), zoom) - ty;
+    const ell = [u(300), v(30), u(320), v(30), u(320), v(38), u(308), v(38), u(308), v(50), u(300), v(50)];
+    return vectorTile([{ name: "building", extent: 65536, features: [{ type: 3, tags: { render_height: 6 }, rings: [square(u(100), v(30), u(112), v(44)), square(u(160), v(30), u(220), v(44)), ell] }] }]);
+  };
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, mixed, { models: natural() }))!;
+  expect(world.stats.buildings).toBe(3);
+  expect(world.stats.houses).toBe(1);
+  const blocks = plainCast(world);
+  expect(blocks.length).toBe(1);
+  blocks[0].geometry.computeBoundingBox();
+  expect(blocks[0].geometry.boundingBox!.min.x).toBeCloseTo(160, 0);
+  expect(blocks[0].geometry.boundingBox!.max.x).toBeCloseTo(320, 0);
+  world.dispose();
+});
+
+it("draws by rule, as before, without a style's models or with ones that could not be read", async () => {
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const plain = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places))!;
+  const looks = [() => ({ models: null }), () => ({ models: Promise.resolve(null) }), () => ({ models: Promise.reject(new Error("no such file")) }), () => ({ style: NATURAL })];
+  for (const look of looks) {
+    const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, look()))!;
+    expect(world.stats.houses).toBe(0);
+    expect(world.stats.buildings).toBe(6);
+    expect(plainCast(world).length).toBe(1);
+    expect(world.stats.trees).toBe(plain.stats.trees);
+    expect(world.stats.triangles).toBe(plain.stats.triangles);
+    // Two trees, each in one detail: one mesh a kind a piece, shown or not.
+    const woods = instanced(world);
+    expect(new Set(woods.map((w) => w.geometry)).size).toBe(2);
+    expect(woods.length).toBe(instanced(plain).length);
+    world.look(world.road.x[0], world.road.z[0]);
+    expect(woods.every((w) => w.visible)).toBe(true);
+    world.look(60_000, 0);
+    expect(woods.some((w) => w.visible)).toBe(false);
+    world.dispose();
+  }
+  plain.dispose();
+});
+
+it("lets a style's models go when the view is gone before the world stands", async () => {
+  const freed = vi.fn();
+  const mine = async () => {
+    const models = await natural();
+    models.conifer[0].near.addEventListener("dispose", freed);
+    return models;
+  };
+  // Gone from the start.
+  expect(await buildWorld(course(500), tilesAt(500), 1, () => true, () => {}, null, { models: mine() })).toBeNull();
+  expect(freed).toHaveBeenCalledTimes(1);
+
+  // Gone in a frame given while the places are read.
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (clock += 20));
+  let closed = false;
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => {
+    closed = true;
+    setTimeout(() => f(clock));
+    return 1;
+  });
+  const built = await buildWorld(course(500), tilesAt(500), 1, () => closed, () => {}, async (zoom, x, y) => country(zoom, x, y), { models: mine() });
+  vi.unstubAllGlobals();
+  expect(built).toBeNull();
+  expect(freed).toHaveBeenCalledTimes(2);
+
+  // Gone among the meshes: with the world.
+  let seen: World | null = null;
+  expect(await buildWorld(course(500), tilesAt(500), 1, () => seen !== null, (w) => (seen = w), null, { models: mine() })).toBeNull();
+  expect(freed).toHaveBeenCalledTimes(3);
+});
+
+it("colours the ground and the blocks as the style says", async () => {
+  const red: Rgb = [1, 0, 0];
+  const style: Style = {
+    ...NATURAL,
+    ground: Object.fromEntries(Object.keys(NATURAL.ground).map((key) => [key, red])) as unknown as Style["ground"],
+    buildings: { walls: [[0, 0, 1]], roofLow: [0, 1, 0], roofHigh: [1, 1, 1], tints: [[1, 1, 1]] },
+    models: null,
+  };
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style }))!;
+  expect(world.ground.palette).toBe(style.ground);
+  const meshes = world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh)) as Mesh[];
+  let ground = 0;
+  for (const mesh of meshes) {
+    const color = mesh.geometry.getAttribute("color");
+    if (!color) continue;
+    const parts = [...color.array];
+    if (mesh.castShadow) {
+      // The blocks: blue walls, darker by the ground, under green roofs.
+      const seen = new Set<string>();
+      for (let i = 0; i < parts.length; i += 3) seen.add(parts.slice(i, i + 3).map((p) => Math.round(p * 100) / 100).join());
+      expect([...seen].sort()).toEqual(["0,0,0.82", "0,0,1", "0,1,0"]);
+      continue;
+    }
+    // The squares, the far hills, the verges: a palette of one red is red everywhere.
+    ground++;
+    for (let i = 0; i < parts.length; i += 3) expect(parts.slice(i, i + 3)).toEqual([1, 0, 0]);
+  }
+  expect(ground).toBeGreaterThan(5);
+  world.dispose();
+});
+
+it("plants a conifer's model where a conifer grows and a broadleaf's where a broadleaf does", async () => {
+  // Down low most trees are broadleaves (15 in 100 conifers), at 1400 m nearly all are conifers (95).
+  const share = async (height: number) => {
+    const models = await natural();
+    const world = (await buildWorld(course(height), tilesAt(height), 1, () => false, () => {}, null, { models: Promise.resolve(models) }))!;
+    let conifers = 0;
+    for (const mesh of instanced(world)) if (models.conifer.some((m) => m.near === mesh.geometry)) conifers += mesh.count;
+    const out = conifers / world.stats.trees;
+    expect(world.stats.trees).toBeGreaterThan(100);
+    world.dispose();
+    return out;
+  };
+  expect(await share(300)).toBeLessThan(0.3);
+  expect(await share(1400)).toBeGreaterThan(0.85);
+});
+
+it("tints the houses and the trees, and paints the road, as the style says", async () => {
+  const style: Style = {
+    ...NATURAL,
+    buildings: { ...NATURAL.buildings, tints: [[1, 0, 0]] },
+    trees: { tint: [[0, 0, 1], [0, 0, 1]] },
+    road: { asphalt: "#102030", line: "#ffee00" },
+  };
+  const painted: string[] = [];
+  const ctx = { fillStyle: "", fillRect: () => painted.push(ctx.fillStyle) };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  const models = await natural();
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style, models: Promise.resolve(models) }))!;
+  expect(painted[0]).toBe("#102030");
+  expect(painted[painted.length - 1]).toBe("#ffee00");
+  const tint = new Color();
+  let houses = 0;
+  let trees = 0;
+  for (const mesh of instanced(world)) {
+    const house = models.houses.some((h) => h.near === mesh.geometry || h.far === mesh.geometry);
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getColorAt(i, tint);
+      expect(tint.toArray()).toEqual(house ? [1, 0, 0] : [0, 0, 1]);
+      if (house) houses++;
+      else trees++;
+    }
+  }
+  expect(houses).toBe(12);
+  expect(trees).toBe(world.stats.trees * 2);
+  world.dispose();
+});
+
+it("refuses a style that lacks what the world is drawn with, and lets its models go", async () => {
+  const freed = vi.fn();
+  const models = await natural();
+  models.conifer[0].near.addEventListener("dispose", freed);
+  const fetchTile = tilesAt(500);
+  const broken = { ...NATURAL, id: "broken", sea: "wet", buildings: { ...NATURAL.buildings, tints: [] } } as Style;
+  await expect(buildWorld(course(500), fetchTile, 1, () => false, () => {}, null, { style: broken, models: Promise.resolve(models) })).rejects.toThrow('The style "broken" lacks sea, buildings.tints');
+  // Before a tile is asked for.
+  expect(fetchTile).not.toHaveBeenCalled();
+  await Promise.resolve();
+  expect(freed).toHaveBeenCalledTimes(1);
+  // With no models, or ones that could not be read, there is nothing to let go.
+  await expect(buildWorld(course(500), fetchTile, 1, () => false, () => {}, null, { style: broken })).rejects.toThrow("lacks sea");
+  await expect(buildWorld(course(500), fetchTile, 1, () => false, () => {}, null, { style: broken, models: Promise.reject(new Error("no file")) })).rejects.toThrow("lacks sea");
+});
+
+it("draws by rule the kind of tree a style has no model of, beside the kind it has", async () => {
+  const count = async (empty: "conifer" | "broadleaf" | null) => {
+    const models = await natural();
+    const mine = empty ? { ...models, [empty]: [] } : models;
+    const world = (await buildWorld(course(900), tilesAt(900), 1, () => false, () => {}, null, { models: Promise.resolve(mine) }))!;
+    const of = { conifer: 0, broadleaf: 0, ruled: 0 };
+    const ruled = new Set<unknown>();
+    for (const mesh of instanced(world)) {
+      const kind = models.conifer.some((m) => m.near === mesh.geometry) ? "conifer" : models.broadleaf.some((m) => m.near === mesh.geometry) ? "broadleaf" : null;
+      if (kind) of[kind] += mesh.count;
+      else if (![...models.conifer, ...models.broadleaf].some((m) => m.far === mesh.geometry)) {
+        of.ruled += mesh.count;
+        ruled.add(mesh.geometry);
+      }
+    }
+    // All of the trees are drawn, whatever with.
+    expect(of.conifer + of.broadleaf + of.ruled).toBe(world.stats.trees);
+    const gone = vi.fn();
+    for (const g of ruled) (g as Mesh["geometry"]).addEventListener("dispose", gone);
+    world.dispose();
+    expect(gone).toHaveBeenCalledTimes(ruled.size);
+    return { ...of, shapes: ruled.size };
+  };
+  const all = await count(null);
+  expect(all.ruled).toBe(0);
+  expect(all.conifer).toBeGreaterThan(50);
+  expect(all.broadleaf).toBeGreaterThan(50);
+  // Halfway up there are both kinds: each in turn is the rule's one tree, the other the style's.
+  expect(await count("conifer")).toEqual({ conifer: 0, broadleaf: all.broadleaf, ruled: all.conifer, shapes: 1 });
+  expect(await count("broadleaf")).toEqual({ conifer: all.conifer, broadleaf: 0, ruled: all.broadleaf, shapes: 1 });
 });

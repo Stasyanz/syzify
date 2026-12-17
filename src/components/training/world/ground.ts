@@ -2,6 +2,7 @@ import type { HeightField } from "./dem";
 import { fbm, hash2, lerp, smoothstep } from "./geo";
 import { Cover, type Places } from "./places";
 import { SHOULDER, type Road, type RoadIndex } from "./road";
+import { NATURAL, type GroundPalette, type Rgb } from "./style";
 
 export { SHOULDER };
 /** Where the cut or the fill has met the natural slope. No more than a cell
@@ -56,6 +57,8 @@ export class Ground {
   private above: Float32Array;
   /** What stands where (#436): given once it is known, after the ground. */
   places: Places | null = null;
+  /** The colours the ground is drawn in: the style's. */
+  palette: GroundPalette = NATURAL.ground;
 
   constructor(
     private near: HeightField,
@@ -134,21 +137,6 @@ export class Ground {
   }
 }
 
-type Rgb = [number, number, number];
-const GRASS_A: Rgb = [0.19, 0.34, 0.11];
-const GRASS_B: Rgb = [0.3, 0.42, 0.15];
-const DRY: Rgb = [0.5, 0.47, 0.2];
-const ROCK: Rgb = [0.4, 0.38, 0.35];
-const SNOW: Rgb = [0.93, 0.95, 0.97];
-const VERGE: Rgb = [0.47, 0.42, 0.33];
-const SAND: Rgb = [0.72, 0.68, 0.5];
-const FOREST: Rgb = [0.13, 0.24, 0.1];
-const FIELD_A: Rgb = [0.55, 0.5, 0.22];
-const FIELD_B: Rgb = [0.36, 0.45, 0.17];
-const LAWN: Rgb = [0.27, 0.44, 0.16];
-const YARD: Rgb = [0.45, 0.44, 0.36];
-const MARSH: Rgb = [0.24, 0.3, 0.18];
-const WATER: Rgb = [0.16, 0.36, 0.5];
 /** Fields lie in strips this wide, metres, each of its own crop. */
 const FIELD = 90;
 /** Water is drawn no nearer the road than this, metres, and whole from
@@ -157,26 +145,26 @@ const WATER_FROM = 9;
 const WATER_WHOLE = 16;
 
 /** How a cover tints the ground under it. */
-function tint(out: Rgb, cover: Cover, x: number, z: number) {
+function tint(out: Rgb, cover: Cover, x: number, z: number, p: GroundPalette) {
   switch (cover) {
     case Cover.Wood:
-      return mix(out, FOREST, 0.65);
+      return mix(out, p.forest, 0.65);
     case Cover.Scrub:
-      return mix(out, FOREST, 0.3);
+      return mix(out, p.forest, 0.3);
     case Cover.Farmland:
-      return mix(out, hash2(Math.floor(x / FIELD), Math.floor(z / FIELD)) < 0.5 ? FIELD_A : FIELD_B, 0.8);
+      return mix(out, hash2(Math.floor(x / FIELD), Math.floor(z / FIELD)) < 0.5 ? p.fieldA : p.fieldB, 0.8);
     case Cover.Park:
-      return mix(out, LAWN, 0.7);
+      return mix(out, p.lawn, 0.7);
     case Cover.Town:
-      return mix(out, YARD, 0.4);
+      return mix(out, p.yard, 0.4);
     case Cover.Wetland:
-      return mix(out, MARSH, 0.7);
+      return mix(out, p.marsh, 0.7);
     case Cover.Sand:
-      return mix(out, SAND, 0.9);
+      return mix(out, p.sand, 0.9);
     case Cover.Rock:
-      return mix(out, ROCK, 0.85);
+      return mix(out, p.rock, 0.85);
     case Cover.Ice:
-      return mix(out, SNOW, 0.9);
+      return mix(out, p.snow, 0.9);
     default:
   }
 }
@@ -187,21 +175,21 @@ function mix(out: Rgb, c: Rgb, t: number) {
   out[2] = lerp(out[2], c[2], t);
 }
 
-/** The ground's color at a place (linear RGB): meadow in patches, rock
- * where it is steep, snow up high, gravel by the road. */
-export function groundColor(x: number, z: number, spot: Spot, sea = 0): Rgb {
-  const out: Rgb = [...GRASS_A];
-  mix(out, GRASS_B, fbm(x / 140, z / 140));
-  mix(out, DRY, smoothstep(0.5, 0.75, fbm(x / 520 + 40, z / 520 - 12)) * 0.7);
-  if (spot.cover !== undefined) tint(out, spot.cover, x, z);
+/** The ground's color at a place (linear RGB), of the style's palette `p`:
+ * meadow in patches, rock where it is steep, snow up high, gravel by the road. */
+export function groundColor(x: number, z: number, spot: Spot, sea = 0, p: GroundPalette = NATURAL.ground): Rgb {
+  const out: Rgb = [...p.grassA];
+  mix(out, p.grassB, fbm(x / 140, z / 140));
+  mix(out, p.dry, smoothstep(0.5, 0.75, fbm(x / 520 + 40, z / 520 - 12)) * 0.7);
+  if (spot.cover !== undefined) tint(out, spot.cover, x, z, p);
   // Thin grass and scree toward the heights.
-  mix(out, DRY, smoothstep(1800, 2400, spot.y) * 0.5);
-  mix(out, ROCK, smoothstep(2200, 2800, spot.y) * 0.6);
-  mix(out, SAND, 1 - smoothstep(0.5, 2.5, spot.y - sea));
-  mix(out, ROCK, smoothstep(0.55, 0.95, spot.slope));
-  mix(out, SNOW, smoothstep(2800, 3150, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(0.9, 1.4, spot.slope)));
-  if (spot.cover === Cover.Water) mix(out, WATER, smoothstep(WATER_FROM, WATER_WHOLE, spot.road));
-  mix(out, VERGE, 1 - smoothstep(SHOULDER - 0.5, SHOULDER + 2, spot.road));
+  mix(out, p.dry, smoothstep(1800, 2400, spot.y) * 0.5);
+  mix(out, p.rock, smoothstep(2200, 2800, spot.y) * 0.6);
+  mix(out, p.sand, 1 - smoothstep(0.5, 2.5, spot.y - sea));
+  mix(out, p.rock, smoothstep(0.55, 0.95, spot.slope));
+  mix(out, p.snow, smoothstep(2800, 3150, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(0.9, 1.4, spot.slope)));
+  if (spot.cover === Cover.Water) mix(out, p.water, smoothstep(WATER_FROM, WATER_WHOLE, spot.road));
+  mix(out, p.verge, 1 - smoothstep(SHOULDER - 0.5, SHOULDER + 2, spot.road));
   return out;
 }
 

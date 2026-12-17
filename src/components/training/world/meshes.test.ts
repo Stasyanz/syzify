@@ -5,7 +5,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
-import { CORRIDOR, farHills, gridTile, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, vergeChunk } from "./meshes";
+import { CORRIDOR, farHills, gridTile, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
@@ -306,4 +306,69 @@ it("keeps a quay's land dry: no pit beside the road, the verge over the water", 
     const verge = vergeChunk(road, ground, 10, 11);
     for (let i = 1; i <= 6; i++) expect(at(verge, i).y).toBeGreaterThan(water);
   }
+});
+
+it("gives a tree one of its kind's models, the same one always, all of them in a wood (#437)", () => {
+  const tree = (shade: number) => ({ x: 0, y: 0, z: 0, scale: 1, turn: 0, shade, conifer: true });
+  const picked = Array.from({ length: 200 }, (_, i) => variantOf(tree(i / 200), 3));
+  expect(picked.every((v) => v === 0 || v === 1 || v === 2)).toBe(true);
+  for (const v of [0, 1, 2]) expect(picked.filter((p) => p === v).length).toBeGreaterThan(40);
+  expect(variantOf(tree(0.37), 3)).toBe(variantOf(tree(0.37), 3));
+  // Not by how dark it is: neighbours in shade are of different models.
+  expect(new Set([0.5, 0.504, 0.508, 0.512].map((shade) => variantOf(tree(shade), 3))).size).toBeGreaterThan(1);
+  expect(picked.map((_, i) => variantOf(tree(i / 200), 1)).every((v) => v === 0)).toBe(true);
+  expect(variantOf(tree(0.999999), 3)).toBeLessThan(3);
+});
+
+it("paints the road in the style's colours, the same grit every time (#437)", () => {
+  const paint = (look?: { asphalt: string; line: string }) => {
+    const drawn: [string, number, number, number, number][] = [];
+    const ctx = { fillStyle: "", fillRect: (x: number, y: number, w: number, h: number) => drawn.push([ctx.fillStyle, x, y, w, h]) };
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    roadMaterial(1, look);
+    getContext.mockRestore();
+    return drawn;
+  };
+  const natural = paint();
+  expect(natural[0]).toEqual(["#3b3b3f", 0, 0, 128, 512]);
+  expect(natural.slice(-3).every((d) => d[0] === "#e8e8e2")).toBe(true);
+  // The grit of the natural asphalt (59, 59, 63): from 11 darker to 22 lighter, a little less blue than it.
+  const grit = natural.slice(1, -3).map((d) => /^rgb\((\d+),(\d+),(\d+)\)$/.exec(d[0])!.slice(1).map(Number));
+  expect(grit.length).toBe(5000);
+  expect(Math.min(...grit.map((g) => g[0]))).toBe(48);
+  expect(Math.max(...grit.map((g) => g[0]))).toBe(81);
+  expect(grit.every((g) => g[1] === g[0] && g[2] === g[0] + 2)).toBe(true);
+  // Scattered over the whole picture, and the same again.
+  const xs = natural.slice(1, -3).map((d) => d[1]);
+  const ys = natural.slice(1, -3).map((d) => d[2]);
+  expect([Math.min(...xs) < 5, Math.max(...xs) > 123, Math.max(...xs) < 128, Math.min(...ys) < 10, Math.max(...ys) > 500, Math.max(...ys) < 512]).toEqual(Array(6).fill(true));
+  expect(new Set(xs.map((x) => Math.round(x))).size).toBeGreaterThan(100);
+  expect(xs.some((x, i) => Math.abs(x / 128 - ys[i] / 512) > 0.3)).toBe(true);
+  expect(paint()).toEqual(natural);
+
+  const night = paint({ asphalt: "#000004", line: "#ffee00" });
+  expect(night[0][0]).toBe("#000004");
+  expect(night[night.length - 1][0]).toBe("#ffee00");
+  // No darker than black; a white road's grit no lighter than white.
+  expect(night.slice(1, -3).some((d) => d[0] === "rgb(0,0,0)")).toBe(true);
+  expect(night.slice(1, -3).some((d) => d[0] === "rgb(22,22,24)")).toBe(true);
+  const white = paint({ asphalt: "#ffffff", line: "#000000" });
+  expect(white.slice(1, -3).some((d) => d[0] === "rgb(255,255,253)")).toBe(true);
+  expect(white.slice(1, -3).every((d) => !/25[6-9]|2[6-9]\d/.test(d[0]))).toBe(true);
+});
+
+it("tints a tree between the style's two colours by its shade", () => {
+  const tree = (shade: number) => ({ x: 0, y: 0, z: 0, scale: 1, turn: 0, shade, conifer: true });
+  const models = treeModels();
+  const tint = new Color();
+  const of = (mesh: ReturnType<typeof plant>, i: number) => (mesh.getColorAt(i, tint), tint.toArray().map((c) => Math.round(c * 1000) / 1000));
+  // The natural style's own, unless told.
+  const natural = plant(models.conifer, treeMaterial(), [tree(0), tree(0.5), tree(1)]);
+  expect(of(natural, 0)).toEqual([0.8, 0.85, 0.8]);
+  expect(of(natural, 1)).toEqual([1, 1, 0.925]);
+  expect(of(natural, 2)).toEqual([1.2, 1.15, 1.05]);
+  const autumn = plant(models.conifer, treeMaterial(), [tree(0), tree(0.25), tree(1)], [[1, 0.5, 0], [0.2, 0.1, 0.4]]);
+  expect(of(autumn, 0)).toEqual([1, 0.5, 0]);
+  expect(of(autumn, 1)).toEqual([0.8, 0.4, 0.1]);
+  expect(of(autumn, 2)).toEqual([0.2, 0.1, 0.4]);
 });

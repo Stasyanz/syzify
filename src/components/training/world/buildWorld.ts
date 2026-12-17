@@ -1,4 +1,4 @@
-import { Group, InstancedMesh, Mesh, MeshLambertMaterial, type BufferGeometry } from "three";
+import { Group, InstancedMesh, Mesh, MeshLambertMaterial, type BufferGeometry, type Object3D } from "three";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
@@ -6,7 +6,10 @@ import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
 import { buildingBlocks } from "./buildings";
-import { CORRIDOR, FAR_MARGIN, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, vergeChunk } from "./meshes";
+import { fitHouse, houses, type Fit } from "./houses";
+import type { Model, Models } from "./models";
+import { NATURAL, styleFaults, type Style } from "./style";
+import { CORRIDOR, FAR_MARGIN, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
@@ -20,6 +23,10 @@ const PLACES_MARGIN = Math.max(BUILDING_REACH, CORRIDOR);
 const BLOCK = 512;
 /** Trees farther than this from the camera are not drawn, metres. */
 const TREE_VIEW = 2600;
+/** A piece of trees or houses nearer the camera than this is drawn in the
+ * models' full detail, metres; farther, in their plain one. */
+const DETAIL_TREES = 150;
+const DETAIL_HOUSES = 250;
 
 /** What building the world cost. */
 export interface BuildStats {
@@ -32,8 +39,10 @@ export interface BuildStats {
   chunks: number;
   /** The ground's squares. */
   squares: number;
-  /** The buildings drawn, and the tiles of places that told of them. */
+  /** The buildings drawn, how many of them as models of houses, and the
+   * tiles of places that told of them. */
   buildings: number;
+  houses: number;
   placeTiles: number;
   roadKm: number;
 }
@@ -45,9 +54,28 @@ export interface World {
   /** What stands where: from the map, or from the terrain alone. */
   places: Places;
   stats: BuildStats;
-  /** Show the trees near the camera only. */
+  /** Show the trees near the camera only, and what is near it in detail. */
   look(x: number, z: number): void;
   dispose(): void;
+}
+
+/** How the world is drawn: its style, and the style's models once read
+ * (none, or none that could be read: trees and buildings by rule). */
+export interface WorldLook {
+  style?: Style;
+  models?: Promise<Models | null> | null;
+}
+
+/** Things drawn in two details: `near` by the camera, `far` away from it
+ * (none: not drawn there at all), and not past `view`. */
+interface Piece {
+  near: Object3D;
+  far: Object3D | null;
+  x: number;
+  z: number;
+  radius: number;
+  detail: number;
+  view: number;
 }
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -58,7 +86,7 @@ const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => r
  * `ready` is called once the road and the terrain stand, before the meshes.
  * `gone` stops it (the view closed). `fetchPlaces` brings what stands
  * where from the map (#436); without it, or where it brings nothing, the
- * terrain alone tells. */
+ * terrain alone tells. `look` says what it is drawn with (#437). */
 export async function buildWorld(
   points: CourseSample[],
   fetchTile: TileFetch,
@@ -66,7 +94,16 @@ export async function buildWorld(
   gone: () => boolean,
   ready: (world: World) => void,
   fetchPlacesTile: PlacesFetch | null = null,
+  look: WorldLook = {},
 ): Promise<World | null> {
+  const style = look.style ?? NATURAL;
+  // Models that cannot be read are done without.
+  const modelsRead = Promise.resolve(look.models ?? null).catch(() => null);
+  const faults = styleFaults(style);
+  if (faults.length > 0) {
+    void modelsRead.then((models) => models?.dispose());
+    throw new Error(`The style "${style.id}" lacks ${faults.join(", ")}`);
+  }
   let lat = 0;
   let lon = 0;
   for (const p of points) {
@@ -98,8 +135,11 @@ export async function buildWorld(
   const nearTiles = tilesAround(f, NEAR_ZOOM, road.x, road.z, CORRIDOR + 200, 10);
   // The places a little past the buildings' reach: a wood's edge is seen from afar.
   const placeTiles = fetchPlacesTile ? fetchPlaces(tilesAround(f, PLACES_ZOOM, road.x, road.z, PLACES_MARGIN, 10), fetchPlacesTile, 6, gone) : Promise.resolve<PlacesTile[]>([]);
-  const [nearCame, farCame, placesCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile, 8, gone), loadTiles(far, farTiles, fetchTile, 8, gone), placeTiles]);
-  if (gone()) return null;
+  const [nearCame, farCame, placesCame, models] = await Promise.all([loadTiles(near, nearTiles, fetchTile, 8, gone), loadTiles(far, farTiles, fetchTile, 8, gone), placeTiles, modelsRead]);
+  if (gone()) {
+    models?.dispose();
+    return null;
+  }
   const tilesMs = performance.now() - t0;
 
   settle(road, (x, z) => {
@@ -119,17 +159,50 @@ export async function buildWorld(
   };
   const places: Places = (await readPlaces(f, index, placesCame, terrain, breathe)) ?? terrain;
   // The view may have closed in a frame given while they were read.
-  if (gone()) return null;
+  if (gone()) {
+    models?.dispose();
+    return null;
+  }
   ground.places = places;
+  ground.palette = style.ground;
 
   const group = new Group();
   const groundMat = new MeshLambertMaterial({ vertexColors: true });
-  const roadMat = roadMaterial(anisotropy);
+  const roadMat = roadMaterial(anisotropy, style.road);
+  // The models' material: colours in the corners, every face lit flat.
   const treeMat = treeMaterial();
-  const models = treeModels();
-  const geometries: BufferGeometry[] = [models.conifer, models.broadleaf];
-  const woods: InstancedMesh[] = [];
-  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
+  // A kind of tree the style has no model of: the spike's own, in one detail.
+  const geometries: BufferGeometry[] = [];
+  let ruled: ReturnType<typeof treeModels> | null = null;
+  const byRule = (kind: "conifer" | "broadleaf"): Model[] => {
+    if (!ruled) {
+      ruled = treeModels();
+      geometries.push(ruled.conifer, ruled.broadleaf);
+    }
+    return [{ near: ruled[kind], far: ruled[kind] }];
+  };
+  const conifers: Model[] = models && models.conifer.length > 0 ? models.conifer : byRule("conifer");
+  const broadleaves: Model[] = models && models.broadleaf.length > 0 ? models.broadleaf : byRule("broadleaf");
+  const instanced: InstancedMesh[] = [];
+  const pieces: Piece[] = [];
+  const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
+  /** Instances in the scene, in two details where the model has two. */
+  const stand = (model: Model, make: (shape: BufferGeometry) => InstancedMesh, detail: number, view: number, shaded = false) => {
+    const near = make(model.near);
+    const far = model.far === model.near ? null : make(model.far);
+    for (const mesh of far ? [near, far] : [near]) {
+      mesh.matrixAutoUpdate = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = shaded;
+      instanced.push(mesh);
+      group.add(mesh);
+    }
+    if (far) far.visible = false;
+    const sphere = near.boundingSphere!;
+    pieces.push({ near, far, x: sphere.center.x, z: sphere.center.z, radius: sphere.radius, detail, view });
+    stats.triangles += triangles(model.near) * near.count;
+  };
+  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, houses: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
   const add = (g: BufferGeometry, material: MeshLambertMaterial) => {
     geometries.push(g);
     stats.triangles += g.index!.count / 3;
@@ -146,14 +219,17 @@ export async function buildWorld(
     places,
     stats,
     look(x, z) {
-      for (const w of woods) {
-        const c = w.boundingSphere!.center;
-        w.visible = Math.hypot(c.x - x, c.z - z) < TREE_VIEW + w.boundingSphere!.radius;
+      for (const piece of pieces) {
+        const away = Math.hypot(piece.x - x, piece.z - z) - piece.radius;
+        const inDetail = away < piece.detail || piece.far === null;
+        piece.near.visible = inDetail && away < piece.view;
+        if (piece.far) piece.far.visible = !inDetail && away < piece.view;
       }
     },
     dispose() {
       for (const g of geometries) g.dispose();
-      for (const w of woods) w.dispose();
+      for (const mesh of instanced) mesh.dispose();
+      models?.dispose();
       roadMat.map?.dispose();
       for (const m of [groundMat, roadMat, treeMat]) m.dispose();
     },
@@ -188,8 +264,24 @@ export async function buildWorld(
     const key = `${Math.floor(building.ring[0] / BLOCK)}/${Math.floor(building.ring[1] / BLOCK)}`;
     blocks.set(key, [...(blocks.get(key) ?? []), building]);
   }
+  const heightAt = (x: number, z: number) => ground.height(x, z);
   for (const block of blocks.values()) {
-    add(buildingBlocks(block, (x, z) => ground.height(x, z)), groundMat).castShadow = true;
+    // A building that one of the style's houses fits is drawn as it; the
+    // rest (a hall, a row, a tower) as plain blocks.
+    const fits: Fit[][] = (models?.houses ?? []).map(() => []);
+    const plain: Building[] = [];
+    for (const building of block) {
+      const fit = models ? fitHouse(building, models.houses) : null;
+      if (fit) fits[fit.model].push(fit);
+      else plain.push(building);
+    }
+    fits.forEach((of, i) => {
+      if (of.length === 0) return;
+      const model = models!.houses[i];
+      stand(model, (shape) => houses(shape, model, treeMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
+      stats.houses += of.length;
+    });
+    if (plain.length > 0) add(buildingBlocks(plain, heightAt, style.buildings), groundMat).castShadow = true;
     stats.buildings += block.length;
     await pause();
     if (gone()) {
@@ -203,16 +295,11 @@ export async function buildWorld(
     add(vergeChunk(road, ground, s0, s1), groundMat);
     add(roadChunk(road, s0, s1), roadMat);
     const trees = treesBeside(road, ground, s0, s1, seen);
-    for (const conifer of [true, false]) {
-      const kind = trees.filter((t) => t.conifer === conifer);
-      if (kind.length === 0) continue;
-      const model = conifer ? models.conifer : models.broadleaf;
-      const mesh = plant(model, treeMat, kind);
-      mesh.matrixAutoUpdate = false;
-      mesh.castShadow = true;
-      woods.push(mesh);
-      group.add(mesh);
-      stats.triangles += (model.getAttribute("position").count / 3) * kind.length;
+    for (const kinds of [conifers, broadleaves]) {
+      kinds.forEach((model, variant) => {
+        const kind = trees.filter((t) => t.conifer === (kinds === conifers) && variantOf(t, kinds.length) === variant);
+        if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint), DETAIL_TREES, TREE_VIEW);
+      });
     }
     stats.trees += trees.length;
     stats.chunks++;

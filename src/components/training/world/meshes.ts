@@ -20,9 +20,11 @@ import {
   type Material,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { hash2, lerp } from "./geo";
 import { BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn } from "./ground";
 import { CELLS, FINEST, type Leaf } from "./grid";
 import { HALF_WIDTH, STEP, type Road, type RoadIndex } from "./road";
+import { NATURAL, type Rgb, type Style } from "./style";
 
 /** The corridor's half width: ground is drawn this far from the road. */
 export const CORRIDOR = 1500;
@@ -114,7 +116,7 @@ export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): 
       normal[k] = spot.gx / len;
       normal[k + 1] = 1 / len;
       normal[k + 2] = spot.gz / len;
-      color.set(groundColor(x, z, spot, ground.sea), k);
+      color.set(groundColor(x, z, spot, ground.sea, ground.palette), k);
       k += 3;
     }
   }
@@ -162,7 +164,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
         normal[v * 3] = gx / len;
         normal[v * 3 + 1] = 1 / len;
         normal[v * 3 + 2] = gz / len;
-        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT, cover: ground.cover(x, z) }, ground.sea), v * 3);
+        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT, cover: ground.cover(x, z) }, ground.sea, ground.palette), v * 3);
         v++;
       }
     }
@@ -239,24 +241,26 @@ export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
   return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2) });
 }
 
-/** Asphalt with its lines, drawn once: solid edges, a broken middle (3 m of
- * line in 13 m of road). */
-export function roadMaterial(anisotropy: number): MeshLambertMaterial {
+/** Asphalt with its lines, drawn once in the style's colours: solid edges,
+ * a broken middle (3 m of line in 13 m of road). */
+export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.road): MeshLambertMaterial {
   const w = 128;
   const h = 512;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = "#3b3b3f";
+  ctx.fillStyle = look.asphalt;
   ctx.fillRect(0, 0, w, h);
-  // Grit: asphalt is never one color.
+  // Grit: asphalt is never one color. The same grit every time.
+  const base = new Color(look.asphalt).convertLinearToSRGB();
   for (let i = 0; i < 5000; i++) {
-    const shade = 48 + Math.floor(Math.random() * 34);
-    ctx.fillStyle = `rgb(${shade},${shade},${shade + 2})`;
-    ctx.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5);
+    const by = -11 + Math.floor(hash2(i, 1) * 34);
+    const part = (c: number, more: number) => Math.max(0, Math.min(255, Math.round(c * 255) + by + more));
+    ctx.fillStyle = `rgb(${part(base.r, 0)},${part(base.g, 0)},${part(base.b, -2)})`;
+    ctx.fillRect(hash2(i, 2) * w, hash2(i, 3) * h, 1.5, 1.5);
   }
-  ctx.fillStyle = "#e8e8e2";
+  ctx.fillStyle = look.line;
   ctx.fillRect(5, 0, 3, h);
   ctx.fillRect(w - 8, 0, 3, h);
   ctx.fillRect(w / 2 - 1.5, 0, 3, (h * 3) / ROAD_TILE);
@@ -326,7 +330,7 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
       normal[k + 1] = 1 / len;
       normal[k + 2] = gz / len;
       // Slopes look gentler on a coarse grid: count them steeper for rock.
-      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity, cover: ground.cover(x, z) }, ground.sea), k);
+      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity, cover: ground.cover(x, z) }, ground.sea, ground.palette), k);
       k += 3;
     }
   }
@@ -404,18 +408,25 @@ export function treeMaterial(): MeshLambertMaterial {
   return new MeshLambertMaterial({ vertexColors: true, flatShading: true });
 }
 
-/** One draw call for all of `trees` of one kind. */
-export function plant(model: BufferGeometry, material: Material, trees: Tree[]): InstancedMesh {
+/** Which of a kind's `n` models a tree is: the same tree, the same model. */
+export function variantOf(tree: Tree, n: number): number {
+  return Math.floor(((tree.shade * 97) % 1) * n);
+}
+
+/** One draw call for all of `trees` of one kind, each tinted between the
+ * two colours of `tints` by its shade. */
+export function plant(model: BufferGeometry, material: Material, trees: Tree[], tints: [Rgb, Rgb] = NATURAL.trees.tint): InstancedMesh {
   const mesh = new InstancedMesh(model, material, trees.length);
   const m = new Matrix4();
   const q = new Quaternion();
   const up = new Vector3(0, 1, 0);
   const tint = new Color();
+  const [from, to] = tints;
   trees.forEach((t, i) => {
     q.setFromAxisAngle(up, t.turn);
     m.compose(new Vector3(t.x, t.y, t.z), q, new Vector3(t.scale, t.scale * (0.9 + t.shade * 0.3), t.scale));
     mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, tint.setRGB(0.8 + t.shade * 0.4, 0.85 + t.shade * 0.3, 0.8 + t.shade * 0.25));
+    mesh.setColorAt(i, tint.setRGB(lerp(from[0], to[0], t.shade), lerp(from[1], to[1], t.shade), lerp(from[2], to[2], t.shade)));
   });
   mesh.instanceMatrix.needsUpdate = true;
   mesh.computeBoundingSphere();

@@ -130,3 +130,14 @@ it("fills an outline with corners on a straight wall and a corner told twice", (
   }
   expect(area).toBe(100);
 });
+
+it("colours the blocks as a style says: its walls, its roofs (#437)", () => {
+  const look = { walls: [[0, 0, 1]], roofLow: [0, 1, 0], roofHigh: [1, 0, 0], tints: [] } as unknown as Parameters<typeof buildingBlocks>[2];
+  const g = buildingBlocks([{ ring: SQUARE, height: 7 }, { ring: SQUARE.map((v) => v + 900), height: 40 }] as Building[], () => 0, look);
+  const color = g.getAttribute("color");
+  const rgb = (i: number) => [color.getX(i), color.getY(i), color.getZ(i)].map((c) => c.toFixed(2)).join(" ");
+  expect(rgb(1)).toBe("0.00 0.00 1.00");
+  expect(rgb(16)).toBe("0.00 1.00 0.00");
+  expect(rgb(21)).toBe("0.00 0.00 1.00");
+  expect(rgb(36)).toBe("1.00 0.00 0.00");
+});

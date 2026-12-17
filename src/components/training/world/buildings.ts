@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry } from "three";
 import { hash2 } from "./geo";
 import type { Building } from "./places";
+import { NATURAL, type BuildingLook, type Rgb } from "./style";
 
 // The buildings of the map as plain blocks (#436): walls on each one's
 // outline, a flat top. Where they stand and how high is the map's; what a
@@ -10,15 +11,6 @@ import type { Building } from "./places";
  * metres: on a slope no daylight shows under it. */
 const FOOTING = 1.5;
 
-type Rgb = [number, number, number];
-const WALLS: Rgb[] = [
-  [0.8, 0.76, 0.68],
-  [0.74, 0.7, 0.64],
-  [0.83, 0.8, 0.74],
-  [0.7, 0.64, 0.56],
-];
-const ROOF_LOW: Rgb = [0.42, 0.2, 0.15];
-const ROOF_HIGH: Rgb = [0.4, 0.4, 0.42];
 /** A building taller than this has a flat grey roof, not a tiled one, metres. */
 const TALL = 14;
 
@@ -68,8 +60,9 @@ export function triangulate(ring: ArrayLike<number>): number[] {
 }
 
 /** The blocks of `buildings` as one shape, each standing on the ground
- * that `height` tells: its top level, over its highest corner. */
-export function buildingBlocks(buildings: Building[], height: (x: number, z: number) => number): BufferGeometry {
+ * that `height` tells: its top level, over its highest corner. Coloured as
+ * the style's `look` says. */
+export function buildingBlocks(buildings: Building[], height: (x: number, z: number) => number, look: BuildingLook = NATURAL.buildings): BufferGeometry {
   const position: number[] = [];
   const color: number[] = [];
   const index: number[] = [];
@@ -87,8 +80,8 @@ export function buildingBlocks(buildings: Building[], height: (x: number, z: num
     const foot = low - FOOTING;
     const top = high + building.height;
     const pick = hash2(Math.round(ring[0]), Math.round(ring[1]));
-    const wall = WALLS[Math.floor(pick * WALLS.length)];
-    const roof = building.height > TALL ? ROOF_HIGH : ROOF_LOW;
+    const wall = look.walls[Math.floor(pick * look.walls.length)];
+    const roof = building.height > TALL ? look.roofHigh : look.roofLow;
     // Every wall has corners of its own, so that it is lit as a flat face.
     for (let i = 0; i < corners; i++) {
       const j = (i + 1) % corners;

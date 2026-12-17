@@ -69,3 +69,6 @@ docs/*
 PRD.md
 scripts/find_race_day_activities.py
 scripts/fix_race_durations.py
+
+# Python bytecode, should a script of the asset build be imported
+__pycache__/

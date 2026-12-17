@@ -1,0 +1,53 @@
+{
+  "id": "natural",
+  "sky": { "horizon": "#c3d6e6", "zenith": "#4f86c6" },
+  "light": { "sky": "#dfeaff", "ground": "#5a6440", "ambient": 1.25, "sun": "#fff0d8", "sunStrength": 2.6, "sunFrom": [-0.55, 0.64, 0.54] },
+  "fog": { "near": 1500, "far": 30000 },
+  "sea": "#3f7fa8",
+  "post": { "tone": "neutral", "exposure": 1 },
+  "road": { "asphalt": "#3b3b3f", "line": "#e8e8e2" },
+  "trees": {
+    "tint": [
+      [0.8, 0.85, 0.8],
+      [1.2, 1.15, 1.05]
+    ]
+  },
+  "ground": {
+    "grassA": [0.19, 0.34, 0.11],
+    "grassB": [0.3, 0.42, 0.15],
+    "dry": [0.5, 0.47, 0.2],
+    "rock": [0.4, 0.38, 0.35],
+    "snow": [0.93, 0.95, 0.97],
+    "verge": [0.47, 0.42, 0.33],
+    "sand": [0.72, 0.68, 0.5],
+    "forest": [0.13, 0.24, 0.1],
+    "fieldA": [0.55, 0.5, 0.22],
+    "fieldB": [0.36, 0.45, 0.17],
+    "lawn": [0.27, 0.44, 0.16],
+    "yard": [0.45, 0.44, 0.36],
+    "marsh": [0.24, 0.3, 0.18],
+    "water": [0.16, 0.36, 0.5]
+  },
+  "buildings": {
+    "walls": [
+      [0.8, 0.76, 0.68],
+      [0.74, 0.7, 0.64],
+      [0.83, 0.8, 0.74],
+      [0.7, 0.64, 0.56]
+    ],
+    "roofLow": [0.42, 0.2, 0.15],
+    "roofHigh": [0.4, 0.4, 0.42],
+    "tints": [
+      [1, 1, 1],
+      [1, 0.96, 0.86],
+      [0.98, 0.9, 0.78],
+      [0.9, 0.92, 0.94]
+    ]
+  },
+  "models": {
+    "file": "natural.glb",
+    "conifer": ["conifer_a", "conifer_b", "conifer_c"],
+    "broadleaf": ["broadleaf_a", "broadleaf_b", "broadleaf_c"],
+    "houses": ["house_cottage", "house_two", "house_long", "house_three", "house_barn"]
+  }
+}

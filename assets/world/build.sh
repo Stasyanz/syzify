@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Rebuilds the 3D world's models (#437): `npm run build:assets`.
+# Blender is taken from $BLENDER, else from PATH, else from where macOS has it.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/../../src/assets/world"
+blender="${BLENDER:-$(command -v blender || true)}"
+if [ -z "$blender" ] && [ -x /Applications/Blender.app/Contents/MacOS/Blender ]; then
+  blender=/Applications/Blender.app/Contents/MacOS/Blender
+fi
+if [ -z "$blender" ]; then
+  echo "Blender is not found: install it, or set BLENDER to its program." >&2
+  exit 1
+fi
+mkdir -p "$out"
+# Blender ends well even when its script fails, unless told otherwise.
+"$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/natural.glb"

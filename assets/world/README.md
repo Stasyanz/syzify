@@ -1,0 +1,50 @@
+# The 3D world's models
+
+The trees and houses of the 3D ride view (#433) are built, not drawn by hand:
+`build.py` makes every one of them in Blender, by rule, and writes them as one
+binary glTF file a style, into `src/assets/world/`. The built file is committed,
+so nobody needs Blender to build the app.
+
+## Rebuilding
+
+```sh
+npm run build:assets
+```
+
+It needs Blender 4.2 or later (it was written against 5.2 and tried on no other): on `PATH`, at the
+usual place on macOS, or named by `BLENDER=/path/to/blender`. The same script
+gives the same file byte for byte; a diff in `natural.glb` after a rebuild
+means the script or Blender's exporter changed.
+
+## What a model must be
+
+- One object a model, named `<kind>_<variant>`, and `<kind>_<variant>_far` for
+  the plainer one drawn far from the camera. No dots in a name: three.js takes
+  them out.
+- A unit is a metre. The model stands on the ground at its own origin.
+- A house's long side lies along X (Blender's), its ridge too. Its `_far`
+  model is the plinth, the walls and the roof alone, with no eaves: the app
+  takes the house's size from it, and how far its plinth reaches under the
+  ground.
+- Colours are in the faces' corners (the `Color` attribute). No textures, no
+  materials: the file stays small, and the app needs no decoder for it.
+- No compression (Draco, meshopt): their decoders are WebAssembly, which the
+  app's content security policy does not let run. At 140 kB there is nothing
+  to gain by it.
+
+## A style
+
+A style is a file in `src/components/training/world/styles/`: the sky, the
+light, the fog, the palette, and the names of its models in its `.glb`. A new
+style is a new JSON file there, and a new function in `build.py` if it has
+models of its own. No other code changes.
+
+What a style cannot add is a kind of thing: there are two kinds of tree and
+houses, and a palm or a lamp post is new code. A kind the style names no model
+for is drawn by rule.
+
+## Licences
+
+`src/assets/world/LICENSES.md` has a row for every file: where it comes from
+and under what licence. Everything so far is made by `build.py` from nothing.
+A model taken from a pack goes in only with its row there.

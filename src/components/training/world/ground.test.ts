@@ -3,6 +3,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { BLEND_OUT, Ground, SHOULDER, TREE_CELL, WARP_IN, WARP_OUT, groundColor, treeIn, type Spot } from "./ground";
+import { NATURAL, type GroundPalette } from "./style";
 import { Cover, type Places } from "./places";
 import { RoadIndex, layRoad, settle } from "./road";
 
@@ -283,4 +284,38 @@ it("keeps the tree line in a square the map did not tell of, though the places a
   let planted = 0;
   for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, ground)) planted++;
   expect(planted).toBe(0);
+});
+
+it("colours the ground from the style's palette: each of its colours where the natural one has its own (#437)", () => {
+  // The natural style's, unless told another.
+  expect(groundColor(10, 20, spot({}))).toEqual(groundColor(10, 20, spot({}), 0, NATURAL.ground));
+  // A palette with one colour changed draws differently just where that colour is used.
+  const where: Record<keyof GroundPalette, Partial<Spot>> = {
+    grassA: {},
+    grassB: {},
+    dry: { y: 2300 },
+    rock: { slope: 1.2 },
+    snow: { y: 3600 },
+    verge: { road: 3.2 },
+    sand: { y: 0.2 },
+    forest: { cover: Cover.Wood },
+    fieldA: { cover: Cover.Farmland },
+    fieldB: { cover: Cover.Farmland },
+    lawn: { cover: Cover.Park },
+    yard: { cover: Cover.Town },
+    marsh: { cover: Cover.Wetland },
+    water: { cover: Cover.Water, road: 30 },
+  };
+  const purple: [number, number, number] = [1, 0, 1];
+  for (const key of Object.keys(where) as (keyof GroundPalette)[]) {
+    const palette = { ...NATURAL.ground, [key]: purple };
+    // Fields lie in strips of two crops: one of several places shows each.
+    const seen = [10, 100, 190, 280, 370, 460].some((x) => {
+      const mine = groundColor(x, 20, spot(where[key]), 0, palette);
+      const natural = groundColor(x, 20, spot(where[key]), 0, NATURAL.ground);
+      return mine[0] + mine[2] - mine[1] > natural[0] + natural[2] - natural[1] + 0.2;
+    });
+    expect([key, seen]).toEqual([key, true]);
+  }
+  expect(Object.keys(where).sort()).toEqual(Object.keys(NATURAL.ground).sort());
 });

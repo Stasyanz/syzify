@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ACESFilmicToneMapping,
+  LinearToneMapping,
   NeutralToneMapping,
+  NoToneMapping,
   PCFSoftShadowMap,
   Color,
   DirectionalLight,
@@ -11,6 +14,7 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   Scene,
+  Vector3,
   WebGLRenderer,
 } from "three";
 import { errorText } from "../../../lib/errors";
@@ -20,9 +24,11 @@ import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { skyDome } from "./meshes";
+import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { placeAt } from "./road";
+import { NATURAL, modelsUrl, type Style } from "./style";
 
 /** The chase camera: this far behind the rider and above the road, metres,
  * looking at the road this far ahead. */
@@ -40,14 +46,21 @@ const LANE = 1.5;
 /** Shadows fall within this far of the rider, metres, on a map this wide, pixels. */
 const SHADOW_REACH = 160;
 const SHADOW_MAP = 2048;
-/** Where the sun stands: from the south-west, 40° up (unit). */
-const SUN = { x: -0.55, y: 0.64, z: 0.54 };
+/** The sun's lamp stands this far from the rider, metres, where the style says the sun is. */
+const SUN_AWAY = 600;
 /** The rider's lean and climb reach the road's at this rate, 1/s. */
 const TILT_RATE = 4;
 /** The water's sheet lies this far over the sea's level, metres. */
 const SEA_SHEET = 0.3;
-const HORIZON = new Color(0xc3d6e6);
-const ZENITH = new Color(0x4f86c6);
+/** What a style's `post.tone` names. */
+const TONES = { neutral: NeutralToneMapping, aces: ACESFilmicToneMapping, linear: LinearToneMapping, none: NoToneMapping };
+
+/** A style's file of models, from the app's own bundle. */
+const appModels = async (url: string): Promise<ArrayBuffer> => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${response.status}`);
+  return response.arrayBuffer();
+};
 
 /** A terrain tile from the app's own cache, as the 3D view takes them. */
 const appTile: TileFetch = (zoom, x, y) => fetchTerrarium(`${protocolBase("tile")}dem/${zoom}/${x}/${y}.png`);
@@ -94,6 +107,11 @@ export interface World3DProps {
   fetchTile?: TileFetch;
   /** The tiles of places likewise (left out: the app's); null for the terrain alone. */
   fetchPlaces?: PlacesFetch | null;
+  /** How the world looks (#437): the natural style unless told another. */
+  style?: Style;
+  /** The bytes of a style's file of models (left out: the app's own bundle);
+   * null for trees and buildings by rule. */
+  fetchModels?: ((url: string) => Promise<ArrayBuffer>) | null;
   /** Fly the course at this speed, m/s, in place of the ride, and measure. */
   fly?: number;
   onFlown?: (report: FlightReport) => void;
@@ -101,7 +119,7 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, fly, onFlown }: World3DProps) {
   // Whose data the world shows: the map's is credited once it is drawn from.
   const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -126,16 +144,19 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       return;
     }
     renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio, 2));
-    renderer.toneMapping = NeutralToneMapping;
+    renderer.toneMapping = TONES[style.post.tone];
+    renderer.toneMappingExposure = style.post.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFSoftShadowMap;
     el.appendChild(renderer.domElement);
 
     const scene = new Scene();
-    scene.background = HORIZON;
-    scene.fog = new Fog(HORIZON, 1500, 30_000);
-    scene.add(new HemisphereLight(0xdfeaff, 0x5a6440, 1.25));
-    const sun = new DirectionalLight(0xfff0d8, 2.6);
+    const horizon = new Color(style.sky.horizon);
+    scene.background = horizon;
+    scene.fog = new Fog(horizon, style.fog.near, style.fog.far);
+    scene.add(new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient));
+    const sun = new DirectionalLight(style.light.sun, style.light.sunStrength);
+    const sunFrom = new Vector3(...style.light.sunFrom).normalize();
     sun.castShadow = true;
     sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
     Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 1, far: 1200 });
@@ -145,10 +166,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The nearer the near plane, the worse depths are told apart far away:
     // at 0.5 m sheets 12 m apart flicker 10 km off, at 1 m ones 6 m apart.
     const camera = new PerspectiveCamera(58, 1, 1, 90_000);
-    const sky = skyDome(HORIZON, ZENITH);
+    const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
-    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: 0x3f7fa8 }));
+    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea }));
     sea.rotation.x = -Math.PI / 2;
     sea.position.y = SEA_SHEET;
     scene.add(sea);
@@ -170,6 +191,16 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let closed = false;
     let world: World | null = null;
     let built = false;
+    // The style's models, read while the terrain comes. A file that does not
+    // come, or is none, leaves the trees and the buildings drawn by rule.
+    const url = modelsUrl(style);
+    const names = style.models;
+    const unread = (e: unknown) => {
+      // Said where the one who made the style looks; the rider's world is drawn without.
+      if (import.meta.env.DEV) console.warn(`The models of the style "${style.id}" are not read: ${errorText(e)}`);
+      return null;
+    };
+    const models = fetchModels && url && names ? fetchModels(url).then((bytes) => readModels(bytes, names)).catch(unread) : null;
     buildWorld(
       points,
       fetchTile,
@@ -183,6 +214,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         setFromMap(w.places.source === "osm");
       },
       fetchPlaces === undefined ? appPlaces() : fetchPlaces,
+      { style, models },
     )
       .then((w) => {
         built = w !== null;
@@ -278,7 +310,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       sea.position.z = camera.position.z;
       // The sun's shadow box goes with the rider.
       sun.target.position.set(here.x, here.y, here.z);
-      sun.position.set(here.x + SUN.x * 600, here.y + SUN.y * 600, here.z + SUN.z * 600);
+      sun.position.set(here.x + sunFrom.x * SUN_AWAY, here.y + sunFrom.y * SUN_AWAY, here.z + sunFrom.z * SUN_AWAY);
       world.look(cx, cz);
       renderer.render(scene, camera);
       // The spike's page takes a picture of a frame: the canvas keeps one
@@ -346,8 +378,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-    // A new course or flight rebuilds the world; the rider moves within it.
-  }, [points, window.start, window.finish, fetchTile, fetchPlaces, fly]);
+    // A new course, style or flight rebuilds the world; the rider moves within it.
+  }, [points, window.start, window.finish, fetchTile, fetchPlaces, style, fetchModels, fly]);
 
   return (
     <div className={`relative overflow-hidden isolate ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 360 }} data-testid="world-3d">

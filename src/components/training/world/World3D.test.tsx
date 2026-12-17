@@ -1,11 +1,32 @@
 // @vitest-environment happy-dom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Group, LightShadow, type Camera, type Object3D, type Scene } from "three";
+import {
+  ACESFilmicToneMapping,
+  DirectionalLight,
+  Group,
+  HemisphereLight,
+  LightShadow,
+  LinearToneMapping,
+  Mesh,
+  NeutralToneMapping,
+  NoToneMapping,
+  PlaneGeometry,
+  ShaderMaterial,
+  type Camera,
+  type Color,
+  type Fog,
+  type MeshLambertMaterial,
+  type Object3D,
+  type Scene,
+} from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import type { World } from "./buildWorld";
 import { frameAt, toLat, toLon } from "./geo";
+import { builtModels } from "../../../test/glb";
+import type { Models } from "./models";
 import { layRoad } from "./road";
+import { NATURAL, type Style } from "./style";
 
 const h = vi.hoisted(() => ({
   noWebGL: false,
@@ -15,6 +36,8 @@ const h = vi.hoisted(() => ({
   /** Every pose the rider's model was given: the cranks' angle, the metres rolled. */
   poses: [] as [number, number][],
   ridersFreed: 0,
+  /** Where the style's models are served from; none unless a test says. */
+  modelsUrl: null as string | null,
 }));
 
 // No WebGL in a test: a renderer that counts its frames.
@@ -73,6 +96,7 @@ vi.mock("./rider", async (original) => {
   };
 });
 vi.mock("./buildWorld", () => ({ buildWorld: (...args: unknown[]) => h.build(...args) }));
+vi.mock("./style", async (original) => ({ ...(await original<typeof import("./style")>()), modelsUrl: () => h.modelsUrl }));
 vi.mock("./dem", async (original) => ({ ...(await original<typeof import("./dem")>()), fetchTerrarium: (url: string) => h.fetchTerrarium(url) }));
 
 import World3D from "./World3D";
@@ -133,6 +157,7 @@ beforeEach(() => {
   h.renderers.length = 0;
   h.poses.length = 0;
   h.ridersFreed = 0;
+  h.modelsUrl = null;
   h.build = () => new Promise(() => {});
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => {
@@ -566,4 +591,149 @@ it("credits the map once the world is placed from it, and the terrain always", a
     ["Mapzen", "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"],
   ]);
   expect(credit().textContent).toContain("© OpenStreetMap");
+});
+
+/** What the view's scene is made of, once a frame is drawn. */
+function look() {
+  const scene = renderer().scene as Scene;
+  const fog = scene.fog as Fog;
+  const sky = scene.children.find((c) => c instanceof HemisphereLight) as HemisphereLight;
+  const sun = scene.children.find((c) => c instanceof DirectionalLight) as DirectionalLight;
+  const meshes = scene.children.filter((c): c is Mesh => c instanceof Mesh);
+  const dome = meshes.find((m) => m.material instanceof ShaderMaterial)!.material as ShaderMaterial;
+  const sea = meshes.find((m) => m.geometry instanceof PlaneGeometry)!.material as MeshLambertMaterial;
+  const hex = (c: Color) => `#${c.getHexString()}`;
+  return {
+    background: hex(scene.background as Color),
+    fog: [hex(fog.color), fog.near, fog.far],
+    sky: [hex(sky.color), hex(sky.groundColor), sky.intensity],
+    sun: [hex(sun.color), sun.intensity],
+    sunFrom: sun.position.clone().sub(sun.target.position).toArray().map((n) => Math.round(n)),
+    dome: [hex(dome.uniforms.horizon.value as Color), hex(dome.uniforms.zenith.value as Color)],
+    sea: hex(sea.color),
+    tone: (renderer() as unknown as { toneMapping: number }).toneMapping,
+    exposure: (renderer() as unknown as { toneMappingExposure: number }).toneMappingExposure,
+  };
+}
+
+it("draws the world in the natural style unless told another: sky, light, fog, sea, the picture's tone (#437)", async () => {
+  const asked = vi.fn((...args: unknown[]) => {
+    (args[4] as (w: World) => void)(fakeWorld());
+    return new Promise(() => {});
+  });
+  h.build = asked;
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await step(16);
+  expect(look()).toEqual({
+    background: "#c3d6e6",
+    fog: ["#c3d6e6", 1500, 30_000],
+    sky: ["#dfeaff", "#5a6440", 1.25],
+    sun: ["#fff0d8", 2.6],
+    // 600 m from the rider, toward (−0.55, 0.64, 0.54), whatever its length.
+    sunFrom: [-329, 383, 323],
+    dome: ["#c3d6e6", "#4f86c6"],
+    sea: "#3f7fa8",
+    tone: NeutralToneMapping,
+    exposure: 1,
+  });
+  expect((asked.mock.calls[0][6] as { style: Style }).style).toBe(NATURAL);
+
+  const dusk: Style = {
+    ...NATURAL,
+    id: "dusk",
+    sky: { horizon: "#102030", zenith: "#000010" },
+    light: { sky: "#112233", ground: "#332211", ambient: 0.5, sun: "#ff8800", sunStrength: 1.5, sunFrom: [0, 30, -40] },
+    fog: { near: 200, far: 9000 },
+    sea: "#001122",
+    post: { tone: "aces", exposure: 0.8 },
+  };
+  // Another style: another world, built anew.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} style={dusk} />);
+  expect(asked.mock.calls.length).toBe(2);
+  expect((asked.mock.calls[1][6] as { style: Style }).style).toBe(dusk);
+  await step(16);
+  expect(look()).toEqual({
+    background: "#102030",
+    fog: ["#102030", 200, 9000],
+    sky: ["#112233", "#332211", 0.5],
+    sun: ["#ff8800", 1.5],
+    sunFrom: [0, 360, -480],
+    dome: ["#102030", "#000010"],
+    sea: "#001122",
+    tone: ACESFilmicToneMapping,
+    exposure: 0.8,
+  });
+  for (const [tone, mapping] of [["linear", LinearToneMapping], ["none", NoToneMapping], ["neutral", NeutralToneMapping]] as const) {
+    view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} style={{ ...dusk, post: { tone, exposure: 1 } }} />);
+    await step(16);
+    expect(look().tone).toBe(mapping);
+  }
+});
+
+/** The models the last world asked for was given, once they are read (or not). */
+const modelsGiven = (asked: { mock: { calls: unknown[][] } }) => (asked.mock.calls[asked.mock.calls.length - 1][6] as { models: Promise<Models | null> | null }).models;
+
+it("reads a style's models from where they are served, and builds without them when they do not come", async () => {
+  const asked = vi.fn((..._args: unknown[]) => new Promise(() => {}));
+  h.build = asked;
+  const bytes = await builtModels("natural.glb");
+  const at = (props: Partial<Parameters<typeof World3D>[0]>) => {
+    cleanup();
+    render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} {...props} />);
+    return modelsGiven(asked);
+  };
+  // A style whose file is not there: nothing to read.
+  h.modelsUrl = null;
+  const mine = vi.fn(async (_url: string) => bytes);
+  expect(at({ fetchModels: mine })).toBeNull();
+  expect(mine).not.toHaveBeenCalled();
+
+  h.modelsUrl = "/assets/natural-1a2b.glb";
+  const models = (await at({ fetchModels: mine }))!;
+  expect(mine).toHaveBeenCalledWith("/assets/natural-1a2b.glb");
+  expect(models.houses.length).toBe(5);
+  expect(models.conifer.length).toBe(3);
+  // A style that names no models, and a view told to draw by rule.
+  expect(at({ fetchModels: mine, style: { ...NATURAL, models: null } })).toBeNull();
+  expect(at({ fetchModels: null })).toBeNull();
+  expect(mine).toHaveBeenCalledTimes(1);
+  // A file that does not come, and one that is no file of models: without them, and no failure.
+  expect(await at({ fetchModels: async () => Promise.reject(new Error("offline")) })).toBeNull();
+  expect(await at({ fetchModels: async () => new Uint8Array([1, 2, 3]).buffer })).toBeNull();
+
+  // Left to itself the view takes the file from the app's own bundle.
+  const fetched = vi.fn(async (_url: string) => ({ ok: true, status: 200, arrayBuffer: async () => bytes }));
+  vi.stubGlobal("fetch", fetched);
+  expect((await at({ fetchPlaces: null }))!.broadleaf.length).toBe(3);
+  expect(fetched).toHaveBeenCalledTimes(1);
+  expect(fetched).toHaveBeenCalledWith("/assets/natural-1a2b.glb");
+  fetched.mockResolvedValueOnce({ ok: false, status: 404, arrayBuffer: async () => bytes });
+  expect(await at({ fetchPlaces: null })).toBeNull();
+  expect(fetched).toHaveBeenCalledTimes(2);
+});
+
+it("builds anew with another reader of models, and says in development why a style's models were not read", async () => {
+  const asked = vi.fn((..._args: unknown[]) => new Promise(() => {}));
+  h.build = asked;
+  h.modelsUrl = "/assets/natural.glb";
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const offline = async () => Promise.reject(new Error("offline"));
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchModels={offline} />);
+  expect(await modelsGiven(asked)).toBeNull();
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith('The models of the style "natural" are not read: offline');
+  // The same reader: the same world. Another: another.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 5, speed_kmh: 0 }} onFail={() => {}} fetchModels={offline} />);
+  expect(asked.mock.calls.length).toBe(1);
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 5, speed_kmh: 0 }} onFail={() => {}} fetchModels={null} />);
+  expect(asked.mock.calls.length).toBe(2);
+  expect(modelsGiven(asked)).toBeNull();
+  expect(warn).toHaveBeenCalledTimes(1);
+  // In a release there is no one to tell.
+  vi.stubEnv("DEV", false);
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 5, speed_kmh: 0 }} onFail={() => {}} fetchModels={async () => Promise.reject(new Error("again"))} />);
+  expect(await modelsGiven(asked)).toBeNull();
+  vi.unstubAllEnvs();
+  expect(asked.mock.calls.length).toBe(3);
+  expect(warn).toHaveBeenCalledTimes(1);
 });
