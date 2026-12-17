@@ -8,6 +8,10 @@ import { TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Cover } from "./places";
 
+// A world is a second of work here and four on the CI's machine, and some
+// tests build two or three to compare them.
+vi.setConfig({ testTimeout: 30_000 });
+
 // A canvas that draws nowhere: the asphalt's pattern is painted on one.
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillStyle: "", fillRect: () => {} } as unknown as CanvasRenderingContext2D);
