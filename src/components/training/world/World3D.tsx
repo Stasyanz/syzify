@@ -20,7 +20,7 @@ import {
 import { errorText } from "../../../lib/errors";
 import { protocolBase } from "../../../lib/protocolUrl";
 import type { CourseSample } from "../../../lib/types";
-import { riderDistance } from "../courseCamera";
+import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { skyDome } from "./meshes";
@@ -199,6 +199,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let fz = -1;
     let aimed = false;
     let camY: number | null = null;
+    let shown: number | null = null;
     let last = performance.now();
     let flight = 0;
     const times: number[] = [];
@@ -220,7 +221,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const began = performance.now();
       const flying = fly !== undefined && built;
       if (flying) flight += fly * dt;
-      const d = flying ? Math.min(window.start + flight, window.finish) : riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish);
+      if (!flying) shown = followDistance(shown, riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish), report.current.speed, dt);
+      const d = flying ? Math.min(window.start + flight, window.finish) : shown!;
       const { road, ground } = world;
       const here = placeAt(road, d);
       const ahead = placeAt(road, d + AIM_AHEAD);

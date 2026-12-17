@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CourseSample } from "../../lib/types";
-import { bearing, headingAt, pointAt, riderDistance, turnShare, turnToward } from "./courseCamera";
+import { bearing, followDistance, headingAt, pointAt, riderDistance, turnShare, turnToward } from "./courseCamera";
 
 function sample(distance_m: number, lat: number, lon: number, elevation_m = 0): CourseSample {
   return { distance_m, lat, lon, elevation_m, grade_pct: 0 };
@@ -54,5 +54,40 @@ describe("courseCamera", () => {
     expect(riderDistance(100, 36, 1000, 9000, 1000)).toBeCloseTo(115, 9);
     expect(riderDistance(995, 36, 1000, 2000, 1000)).toBe(1000);
     expect(riderDistance(100, 36, 2000, 1000, 1000)).toBe(100);
+  });
+});
+
+describe("followDistance", () => {
+  it("starts at the target and goes to a far one at once", () => {
+    expect(followDistance(null, 500, 36, 0.016)).toBe(500);
+    expect(followDistance(100, 500, 36, 0.016)).toBe(500);
+    expect(followDistance(500, 100, 36, 0.016)).toBe(100);
+  });
+
+  it("moves on at the ride's speed when the target agrees", () => {
+    // 36 km/h is 10 m/s: a tenth of a second is a metre.
+    expect(followDistance(100, 101, 36, 0.1)).toBeCloseTo(101, 9);
+  });
+
+  it("takes a report's jump over about a second, not in a frame", () => {
+    // The rider sped up on a descent: the report is 3 m ahead of where they are shown.
+    let shown = 100;
+    let target = 103;
+    const steps: number[] = [];
+    for (let frame = 0; frame < 60; frame++) {
+      const next = followDistance(shown, (target += 10 / 60), 36, 1 / 60);
+      steps.push(next - shown);
+      shown = next;
+    }
+    // No frame moves more than twice the speed's own step, and after a second the gap is nearly closed.
+    expect(Math.max(...steps)).toBeLessThan((10 / 60) * 2);
+    expect(target - shown).toBeLessThan(0.2);
+    expect(target - shown).toBeGreaterThan(0);
+  });
+
+  it("never rolls the rider back", () => {
+    // The report is behind: the rider waits, a slow one stands.
+    expect(followDistance(100, 97, 36, 1 / 60)).toBeGreaterThan(100);
+    expect(followDistance(100, 97, 0, 1 / 60)).toBe(100);
   });
 });

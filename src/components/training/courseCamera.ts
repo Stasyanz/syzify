@@ -79,3 +79,21 @@ export function riderDistance(distance: number, speedKmh: number, reportedAt: nu
   const dt = Math.min(Math.max(now - reportedAt, 0) / 1000, holdS);
   return Math.min(distance + (speedKmh / 3.6) * dt, finish);
 }
+
+/** A jump this long is a new place (the ride began, a course was changed),
+ * not a correction, metres. */
+const FOLLOW_SNAP = 40;
+/** The share of a correction made in a second is 1 − e^−this. */
+const FOLLOW_RATE = 3;
+
+/** Where to show the rider this frame: `shown` moved on at the ride's speed
+ * for `dt` seconds, then drawn toward `target`, where the last report puts
+ * them. A report comes once a second and the speed changes in between, so
+ * `target` jumps at every report; followed as it is, on a descent the rider
+ * and the camera jerk down the road by that jump, once a second. Never
+ * backward: a rider held back slows, and does not roll up the road. */
+export function followDistance(shown: number | null, target: number, speedKmh: number, dt: number): number {
+  if (shown === null || Math.abs(target - shown) > FOLLOW_SNAP) return target;
+  const moved = shown + (speedKmh / 3.6) * dt;
+  return Math.max(shown, moved + (target - moved) * (1 - Math.exp(-FOLLOW_RATE * dt)));
+}
