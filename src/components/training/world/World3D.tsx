@@ -44,6 +44,8 @@ const SHADOW_REACH = 160;
 const SHADOW_MAP = 2048;
 /** Where the sun stands: from the south-west, 40° up (unit). */
 const SUN = { x: -0.55, y: 0.64, z: 0.54 };
+/** The water's sheet lies this far over the sea's level, metres. */
+const SEA_SHEET = 0.3;
 const HORIZON = new Color(0xc3d6e6);
 const ZENITH = new Color(0x4f86c6);
 
@@ -155,7 +157,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     scene.add(sky);
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: 0x3f7fa8 }));
     sea.rotation.x = -Math.PI / 2;
-    sea.position.y = 0.3;
+    sea.position.y = SEA_SHEET;
     scene.add(sea);
     const bike = riderModel();
     bike.traverse((part) => {
@@ -221,7 +223,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const began = performance.now();
       const flying = fly !== undefined && built;
       if (flying) flight += fly * dt;
-      if (!flying) shown = followDistance(shown, riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish), report.current.speed, dt);
+      // Eased, the rider runs a little past the report: not past the finish.
+      if (!flying) shown = Math.min(window.finish, followDistance(shown, riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish), report.current.speed, dt));
       const d = flying ? Math.min(window.start + flight, window.finish) : shown!;
       const { road, ground } = world;
       const here = placeAt(road, d);
@@ -236,11 +239,18 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         ax /= len;
         az /= len;
       }
+      // A course that stands in one place gives no direction: keep the camera's.
+      if (ax === 0 && az === 0) {
+        ax = fx;
+        az = fz;
+      }
       const share = aimed ? 1 - Math.exp(-TURN_RATE * dt) : 1;
       aimed = true;
       fx += (ax - fx) * share;
       fz += (az - fz) * share;
-      const flen = Math.hypot(fx, fz) || 1;
+      // Never zero: the first frame takes the road's direction whole, and a
+      // later one turns less than halfway to it (a frame counts 0.25 s at most).
+      const flen = Math.hypot(fx, fz);
       fx /= flen;
       fz /= flen;
 
@@ -258,6 +268,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       camera.lookAt(here.x + fx * LOOK_AHEAD, here.y + 1.1, here.z + fz * LOOK_AHEAD);
       sky.position.copy(camera.position);
       sea.position.x = camera.position.x;
+      sea.position.y = ground.sea + SEA_SHEET;
       sea.position.z = camera.position.z;
       // The sun's shadow box goes with the rider.
       sun.target.position.set(here.x, here.y, here.z);
@@ -318,11 +329,17 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       cancelAnimationFrame(frameId);
       watch.disconnect();
       world?.dispose();
+      // The console's hook does not keep a closed world's terrain and meshes.
+      const hooks = globalThis as { __world?: World | null };
+      if (hooks.__world === world) delete hooks.__world;
+      sun.shadow.dispose();
       renderer.dispose();
+      // Disposing leaves the WebGL context alive, and a browser keeps only
+      // some sixteen: every opening of this view would take one more.
+      renderer.forceContextLoss();
       renderer.domElement.remove();
     };
     // A new course or flight rebuilds the world; the rider moves within it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [points, window.start, window.finish, fetchTile, fly]);
 
   return (

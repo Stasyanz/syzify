@@ -129,7 +129,7 @@ it("plants trees by rule: none by the road, in the sea, or above the tree line",
   expect(share(cells(world(1600, 1600).ground, 10))).toBeGreaterThan(0.85);
   // Above the tree line and in the sea: nothing.
   expect(cells(world(2300, 2300).ground, 10)).toEqual([]);
-  expect(cells(world(0.5, 0.5).ground, 10)).toEqual([]);
+  expect(cells(world(1, 1).ground, 10)).toEqual([]);
   // The cell's side is what the planting grid uses.
   expect(Math.floor(trees[0].x / TREE_CELL)).toBeGreaterThanOrEqual(-30);
 });
@@ -146,4 +146,34 @@ it("plants nothing on a steep slope", () => {
   let planted = 0;
   for (let cx = -20; cx < 20; cx++) for (let cz = 8; cz < 40; cz++) if (treeIn(cx, cz, ground)) planted++;
   expect(planted).toBe(0);
+});
+
+it("keeps the sea under a road that goes below its level", () => {
+  // A road by the shore: the sea is at 0.
+  expect(world(4, 4).ground.sea).toBe(0);
+  expect(world(600, 600).ground.sea).toBe(0);
+  // A polder, 3 m under the sea's level: land all the same, with its grass and its trees.
+  const polder = world(-3, -3).ground;
+  expect(polder.sea).toBeCloseTo(-15, 5);
+  let planted = 0;
+  for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, polder)) planted++;
+  expect(planted).toBeGreaterThan(50);
+  expect(greener(groundColor(10, 20, spot({ y: -3 }), polder.sea))).toBe(true);
+  // Counted from the sea at 0 it would be sand.
+  expect(greener(groundColor(10, 20, spot({ y: -3 })))).toBe(false);
+});
+
+it("keeps the sea by a road along the shore: its bed is no land", () => {
+  // A quay at 0.3 m; the terrain around is the sea's bed, 6 m down.
+  const { ground } = world(0.3, -6);
+  expect(ground.sea).toBeCloseTo(-0.7, 5);
+  let planted = 0;
+  for (let cx = -30; cx < 30; cx++) for (let cz = 20; cz < 50; cz++) if (treeIn(cx, cz, ground)) planted++;
+  expect(planted).toBe(0);
+  expect(greener(groundColor(10, 300, spot({ y: -6 }), ground.sea))).toBe(false);
+  // Up to 1 m over the sea's level and just under it alike; lower is a polder.
+  expect(world(1.1, 1.1).ground.sea).toBe(0);
+  expect(world(1, 1).ground.sea).toBeCloseTo(0, 5);
+  expect(world(-0.5, -0.5).ground.sea).toBeCloseTo(-1.5, 5);
+  expect(world(-0.6, -0.6).ground.sea).toBeCloseTo(-12.6, 5);
 });

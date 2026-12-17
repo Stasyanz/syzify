@@ -91,7 +91,10 @@ const FOLLOW_RATE = 3;
  * them. A report comes once a second and the speed changes in between, so
  * `target` jumps at every report; followed as it is, on a descent the rider
  * and the camera jerk down the road by that jump, once a second. Never
- * backward: a rider held back slows, and does not roll up the road. */
+ * backward: a rider held back slows, and does not roll up the road. It may
+ * run a few metres past a report that is the last (speed over the rate):
+ * held to the report, it would stand still at every report of a rider who
+ * slows. The caller holds it to the finish. */
 export function followDistance(shown: number | null, target: number, speedKmh: number, dt: number): number {
   if (shown === null || Math.abs(target - shown) > FOLLOW_SNAP) return target;
   const moved = shown + (speedKmh / 3.6) * dt;

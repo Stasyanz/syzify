@@ -162,3 +162,35 @@ it("tells whether the road is within reach, near and far", () => {
   // Stations 16, 20 and 24 are at 80, 100 and 120 m.
   expect(seen.sort((a, b) => a - b)).toEqual([16, 20, 24]);
 });
+
+it("lays a road that goes nowhere without breaking: a course that stands in one place", () => {
+  // 20 m of distance, all of it at one point (a track's noise, a ride begun at a stop).
+  const pts: CourseSample[] = [0, 20].map((d) => ({ distance_m: d, lat: toLat(f, 0), lon: toLon(f, 0), elevation_m: 100, grade_pct: 0 }));
+  const road = layRoad(pts, f);
+  expect(road.n).toBe(5);
+  for (let i = 0; i < road.n; i++) {
+    expect(road.nx[i]).toBe(0);
+    expect(Math.abs(road.nz[i])).toBe(0);
+  }
+  const near = new RoadIndex(road).nearest(3, 4, 28)!;
+  expect(near.dist).toBeCloseTo(5, 5);
+  expect(near.y).toBeCloseTo(100, 5);
+  expect(near.among).toBeCloseTo(100, 5);
+});
+
+it("tells the road within a short reach between the stations of its coarse index", () => {
+  const road = layRoad(course([[0, 0, 100], [1000, 0, 200]]), f);
+  const index = new RoadIndex(road);
+  // x = 510 is two stations on from one the coarse index holds: the fine one answers.
+  expect(index.within(510, 8, 9)).toBe(true);
+  expect(index.within(510, 10, 9)).toBe(false);
+  expect(index.within(507, 31, 32)).toBe(true);
+});
+
+it("gives a start with no terrain the offset of the first height that comes", () => {
+  const road = layRoad(course([[0, 0, 500], [600, 0, 500]]), f);
+  // The terrain is known from 300 m on, 20 m over the course's heights.
+  settle(road, (x) => (x >= 300 ? 520 : NaN));
+  expect(road.y[0]).toBeCloseTo(520, 3);
+  expect(road.y[road.n - 1]).toBeCloseTo(520, 3);
+});

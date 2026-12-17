@@ -76,13 +76,15 @@ it("plants nothing above the tree line, and stands as a plain where no tile come
 
 it("stops when the view is gone: after the tiles, among the squares, among the pieces", async () => {
   const ready = vi.fn();
-  expect(await buildWorld(course(500), tilesAt(500), 1, () => true, ready)).toBeNull();
+  const never = tilesAt(500);
+  expect(await buildWorld(course(500), never, 1, () => true, ready)).toBeNull();
   expect(ready).not.toHaveBeenCalled();
+  // Gone from the start: not one tile is asked for.
+  expect(never).not.toHaveBeenCalled();
 
-  // Gone at the second asking: the first square's tile is in, no more.
-  let asked = 0;
+  // Gone once the road and the terrain stand: the first tile of squares is in, no more.
   let seen: World | null = null;
-  expect(await buildWorld(course(500), tilesAt(500), 1, () => ++asked > 1, (w) => (seen = w))).toBeNull();
+  expect(await buildWorld(course(500), tilesAt(500), 1, () => seen !== null, (w) => (seen = w))).toBeNull();
   expect(seen!.stats.squares).toBeGreaterThan(0);
   expect(seen!.stats.chunks).toBe(0);
 
@@ -118,4 +120,40 @@ it("draws no squares in the corners of the map the road does not come near", asy
   expect(tiles).toBeGreaterThan(10);
   expect(tiles).toBeLessThan(36);
   world.dispose();
+});
+
+it("joins the road's pieces end to end, and sets a road with no fine tiles on the coarse ones", async () => {
+  // Fine tiles do not come; the coarse ones stand 20 m over the course's own heights.
+  const coarse = vi.fn(async (zoom: number) => (zoom === 10 ? new Float32Array(TILE * TILE).fill(520) : null));
+  const world = (await buildWorld(course(500), coarse, 1, () => false, () => {}))!;
+  expect(world.road.y[60]).toBeCloseTo(520, 1);
+  const roads = world.group.children.filter((c) => c instanceof Mesh && (c.material as { map?: unknown }).map) as Mesh[];
+  expect(roads.length).toBe(2);
+  const span = (m: Mesh) => {
+    m.geometry.computeBoundingBox();
+    return m.geometry.boundingBox!;
+  };
+  // 320 m a piece: the second begins at the station the first ends with.
+  expect(span(roads[0]).max.x - span(roads[0]).min.x).toBeCloseTo(320, 0);
+  expect(span(roads[1]).min.x).toBeCloseTo(span(roads[0]).max.x, 3);
+  world.dispose();
+});
+
+it("shows a wood by its own size, and lets the woods and the asphalt's picture go", async () => {
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}))!;
+  const wood = world.group.children.find((c): c is InstancedMesh => c instanceof InstancedMesh)!;
+  const { center, radius } = wood.boundingSphere!;
+  expect(radius).toBeGreaterThan(50);
+  // 2600 m is counted from the wood's edge, not from its middle.
+  world.look(center.x + 2600 + radius - 5, center.z);
+  expect(wood.visible).toBe(true);
+  world.look(center.x + 2600 + radius + 5, center.z);
+  expect(wood.visible).toBe(false);
+
+  const gone = vi.fn();
+  wood.addEventListener("dispose", gone);
+  const asphalt = world.group.children.map((c) => (c as Mesh).material as { map?: { addEventListener: (type: string, f: () => void) => void } | null }).find((m) => m.map)!;
+  asphalt.map!.addEventListener("dispose", gone);
+  world.dispose();
+  expect(gone).toHaveBeenCalledTimes(2);
 });

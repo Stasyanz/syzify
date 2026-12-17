@@ -81,12 +81,14 @@ export function tilesAround(frame: Frame, zoom: number, xs: ArrayLike<number>, z
   return out;
 }
 
-/** Fill `field` with `tiles`, a few at a time. Returns how many came. */
-export async function loadTiles(field: HeightField, tiles: Set<string>, fetchTile: TileFetch, atOnce = 8): Promise<number> {
+/** Fill `field` with `tiles`, a few at a time. Returns how many came. Once
+ * `gone` says so no more are asked for: a view that closed does not go on
+ * fetching a whole course's terrain. */
+export async function loadTiles(field: HeightField, tiles: Set<string>, fetchTile: TileFetch, atOnce = 8, gone: () => boolean = () => false): Promise<number> {
   const todo = [...tiles];
   let came = 0;
   const worker = async () => {
-    for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    for (let next = todo.pop(); next !== undefined && !gone(); next = todo.pop()) {
       const [x, y] = next.split("/").map(Number);
       const heights = await fetchTile(field.zoom, x, y).catch(() => null);
       if (heights) {

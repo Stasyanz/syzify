@@ -259,3 +259,51 @@ it("turns the verge's triangles up where its rows cross inside a tight bend", ()
   }
   expect(flat).toBeLessThan(5);
 });
+
+it("draws a polder's land where it is, not under a sea", () => {
+  const { road, ground, index } = straight(-3);
+  const g = gridTile([{ x: 0, z: 1024, size: 512 }], ground, index);
+  expect(at(g, 0).y).toBeCloseTo(-3, 3);
+  expect(g.getAttribute("color").getY(0)).toBeGreaterThan(g.getAttribute("color").getX(0));
+  // By the road the ground is the road's own height, not a pit.
+  const near = gridTile([{ x: 0, z: 0, size: 64 }], ground, index);
+  expect(at(near, 5 * 17 + 5).y).toBeCloseTo(-3, 1);
+  const hills = farHills(road, ground);
+  let onLand = Infinity;
+  for (let i = 0; i < hills.getAttribute("position").count; i++) {
+    const p = at(hills, i);
+    if (Math.hypot(p.x, p.z + 2000) < 200) onLand = p.y;
+  }
+  expect(onLand).toBeCloseTo(-3 - 6, 3);
+});
+
+it("gives the ground between two legs a height between theirs, and each leg its own beside it", () => {
+  // Legs at 100 m and 110 m, 16 m apart, on terrain at 105 m.
+  const { ground } = twoLegs();
+  expect(ground.height(100, 8)).toBeGreaterThan(103);
+  expect(ground.height(100, 8)).toBeLessThan(106);
+  // The land beside a leg is moved to that leg, not to the mean of the two.
+  expect(ground.land(100, -3)).toBeLessThan(102.5);
+  expect(ground.land(100, 19)).toBeGreaterThan(107.5);
+});
+
+it("colors a polder's verge as land", () => {
+  const { road, ground } = straight(-3);
+  const g = vergeChunk(road, ground, 10, 11);
+  // The lip, 20 m out to the right.
+  const color = g.getAttribute("color");
+  expect(color.getY(0)).toBeGreaterThan(color.getX(0));
+});
+
+it("keeps a quay's land dry: no pit beside the road, the verge over the water", () => {
+  for (const y of [1, 0.6, 0.3, 0, -0.4]) {
+    const { road, ground, index } = straight(y);
+    const water = ground.sea + 0.3;
+    // 20 m from the road the land is at the road's height, not on the sea's bed.
+    const near = gridTile([{ x: 0, z: 0, size: 64 }], ground, index);
+    expect(at(near, 5 * 17 + 5).y).toBeCloseTo(y, 1);
+    expect(at(near, 15 * 17 + 5).y).toBeCloseTo(y, 1);
+    const verge = vergeChunk(road, ground, 10, 11);
+    for (let i = 1; i <= 6; i++) expect(at(verge, i).y).toBeGreaterThan(water);
+  }
+});

@@ -90,4 +90,20 @@ describe("followDistance", () => {
     expect(followDistance(100, 97, 36, 1 / 60)).toBeGreaterThan(100);
     expect(followDistance(100, 97, 0, 1 / 60)).toBe(100);
   });
+
+  it("slows a rider whose report fell behind, and does not stop them", () => {
+    // 36 km/h, then a report 1.7 m short of where the rider is drawn.
+    let shown = 100;
+    for (let frame = 0; frame < 12; frame++) {
+      const next = followDistance(shown, 98.3, 30, 1 / 60);
+      expect(next - shown).toBeGreaterThan(0.02);
+      expect(next - shown).toBeLessThan(30 / 3.6 / 60);
+      shown = next;
+    }
+  });
+
+  it("eases a jump of 20 m, which is a late report and not a new place", () => {
+    expect(followDistance(100, 120, 36, 1 / 60)).toBeLessThan(102);
+    expect(followDistance(100, 141, 36, 1 / 60)).toBe(141);
+  });
 });

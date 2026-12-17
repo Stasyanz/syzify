@@ -82,7 +82,7 @@ export async function buildWorld(
     for (let y = Math.floor(tileY(toLat(f, z0 - FAR_MARGIN), FAR_ZOOM)); y <= ty1; y++) farTiles.add(`${x}/${y}`);
   }
   const nearTiles = tilesAround(f, NEAR_ZOOM, road.x, road.z, CORRIDOR + 200, 10);
-  const [nearCame, farCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile), loadTiles(far, farTiles, fetchTile)]);
+  const [nearCame, farCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile, 8, gone), loadTiles(far, farTiles, fetchTile, 8, gone)]);
   if (gone()) return null;
   const tilesMs = performance.now() - t0;
 

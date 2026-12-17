@@ -16,8 +16,12 @@ import type { World3DProps } from "./world/World3D";
 // MapLibre is big, and most rides never open it.
 const Course3D = lazy((): Promise<{ default: ComponentType<Course3DProps> }> => import("./Course3D").catch(notLoaded));
 
-// The generated world (#434, a spike): three.js, loaded only when asked for.
-const World3D = lazy((): Promise<{ default: ComponentType<World3DProps> }> => import("./world/World3D").catch(notLoaded));
+// The generated world (#434, a spike): three.js, loaded only when asked for,
+// and left out of a release build altogether: there the import is not
+// reached, so its half a megabyte is not bundled.
+const World3D = lazy((): Promise<{ default: ComponentType<World3DProps> }> =>
+  (import.meta.env.DEV ? import("./world/World3D") : Promise.reject(new Error("a development build only"))).catch(notLoaded),
+);
 
 /** In place of a 3D view that did not load: it fails as one that cannot draw
  * does. Thrown on, the error would take the whole app down mid-ride. */

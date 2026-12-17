@@ -118,11 +118,16 @@ const SETTLE_RADIUS = 60;
  * road nor hangs it. `terrain` gives NaN where it has no tile. */
 export function settle(road: Road, terrain: (x: number, z: number) => number): void {
   const off = new Float32Array(road.n);
-  let known = 0;
+  let known = NaN;
   for (let i = 0; i < road.n; i++) {
     const h = terrain(road.x[i], road.z[i]);
-    if (!Number.isNaN(h)) known = h - road.elevation[i];
-    off[i] = known;
+    if (!Number.isNaN(h)) {
+      // The stretch before the first known height takes that one's offset:
+      // left at none, the road would climb to it as a grade no one rode.
+      if (Number.isNaN(known)) off.fill(h - road.elevation[i], 0, i);
+      known = h - road.elevation[i];
+    }
+    off[i] = Number.isNaN(known) ? 0 : known;
   }
   blur(off, SETTLE_RADIUS);
   for (let i = 0; i < road.n; i++) road.y[i] = road.elevation[i] + off[i];

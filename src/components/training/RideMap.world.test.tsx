@@ -72,3 +72,35 @@ it("leaves W alone on the flat map, and falls back to it when the world cannot b
   expect(await screen.findByTestId("map")).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain("no WebGL");
 });
+
+it("has no way into the world in a release build, whatever was chosen before", async () => {
+  vi.stubEnv("DEV", false);
+  localStorage.setItem("syzify.spike.world", "1");
+  useRideViewStore.setState({ view3d: true });
+  show();
+  expect(await screen.findByTestId("course-3d")).toBeTruthy();
+  press("w");
+  expect(await screen.findByTestId("course-3d")).toBeTruthy();
+  expect(screen.queryByTestId("world")).toBeNull();
+  expect(localStorage.getItem("syzify.spike.world")).toBe("1");
+  vi.unstubAllEnvs();
+});
+
+it("leaves the satellite's key alone while the world is shown: the world has no imagery", async () => {
+  const { api } = await import("../../lib/tauri");
+  vi.mocked(api.satelliteKeyKnown).mockResolvedValue(true);
+  useRideViewStore.setState({ view3d: true, satellite: false });
+  show();
+  await screen.findByTestId("course-3d");
+  // On the 3D map S is the satellite's switch, once the key is known of.
+  await vi.waitFor(() => {
+    press("s");
+    expect(useRideViewStore.getState().satellite).toBe(true);
+  });
+  press("w");
+  await screen.findByTestId("world");
+  press("s");
+  expect(useRideViewStore.getState().satellite).toBe(true);
+  vi.mocked(api.satelliteKeyKnown).mockResolvedValue(false);
+  useRideViewStore.setState({ satellite: false });
+});

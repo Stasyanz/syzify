@@ -74,3 +74,16 @@ it("fills a field with the tiles that come and counts them", async () => {
   expect(field.count).toBe(2);
   expect(fetchTile).toHaveBeenCalledWith(13, 4, 6);
 });
+
+it("asks for no more tiles once the view is gone", async () => {
+  const field = new HeightField(13, frameAt(45, 7));
+  let asked = 0;
+  const fetchTile = vi.fn(async () => {
+    asked++;
+    return ramp();
+  });
+  const tiles = new Set(Array.from({ length: 20 }, (_, i) => `${i}/5`));
+  // Two at a time; gone once four were asked for.
+  expect(await loadTiles(field, tiles, fetchTile, 2, () => asked >= 4)).toBe(4);
+  expect(fetchTile).toHaveBeenCalledTimes(4);
+});

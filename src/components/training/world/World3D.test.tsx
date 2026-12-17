@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Group, type Camera, type Object3D, type Scene } from "three";
+import { Group, LightShadow, type Camera, type Object3D, type Scene } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import type { World } from "./buildWorld";
@@ -9,7 +9,7 @@ import { layRoad } from "./road";
 
 const h = vi.hoisted(() => ({
   noWebGL: false,
-  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
+  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
   build: (..._args: unknown[]): Promise<unknown> => Promise.resolve(null),
   fetchTerrarium: (_url: string): Promise<Float32Array | null> => Promise.resolve(null),
 }));
@@ -27,6 +27,7 @@ vi.mock("three", async (original) => {
     scene: unknown = null;
     camera: unknown = null;
     disposed = false;
+    lost = false;
     setSize = vi.fn();
     constructor() {
       if (h.noWebGL) throw new Error("no WebGL here");
@@ -40,6 +41,9 @@ vi.mock("three", async (original) => {
     }
     dispose() {
       this.disposed = true;
+    }
+    forceContextLoss() {
+      this.lost = true;
     }
   }
   return { ...three, WebGLRenderer };
@@ -55,11 +59,12 @@ const points: CourseSample[] = [0, 300].map((x) => ({ distance_m: x, lat: toLat(
 const span = { start: 0, finish: 300 };
 
 let groundY = 0;
+let seaLevel = 0;
 function fakeWorld() {
   const world = {
     group: new Group(),
     road: layRoad(points, f),
-    ground: { height: () => groundY },
+    ground: { height: () => groundY, sea: seaLevel },
     stats: { tiles: 3, tilesMs: 12, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     look: vi.fn(),
     dispose: vi.fn(),
@@ -94,6 +99,7 @@ const note = () => document.querySelector("pre")!.textContent!;
 beforeEach(() => {
   clock = 1000;
   groundY = 0;
+  seaLevel = 0;
   frame = null;
   h.noWebGL = false;
   h.renderers.length = 0;
@@ -282,5 +288,112 @@ it("lets everything go when it closes", async () => {
   expect(cancelled).toHaveBeenCalledWith(7);
   expect(world.dispose).toHaveBeenCalled();
   expect(renderer().disposed).toBe(true);
+  // The context too: a browser keeps only so many.
+  expect(renderer().lost).toBe(true);
   expect(canvas.isConnected).toBe(false);
+});
+
+it("keeps the camera's direction on a course that stands in one place", async () => {
+  const still: CourseSample[] = [0, 300].map((d) => ({ distance_m: d, lat: toLat(f, 0), lon: toLon(f, 0), elevation_m: 100, grade_pct: 0 }));
+  const world = fakeWorld();
+  (world as { road: unknown }).road = layRoad(still, f);
+  builds(world);
+  render(<World3D points={still} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  // The road gives no direction: the camera keeps the one it began with, north.
+  expect(camera().position.x).toBeCloseTo(0, 5);
+  expect(camera().position.z).toBeCloseTo(10, 5);
+  expect(camera().position.y).toBeCloseTo(103.6, 3);
+});
+
+it("leaves the console's hooks out of a release build", async () => {
+  vi.stubEnv("DEV", false);
+  const world = fakeWorld();
+  builds(world);
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  const snap = vi.fn();
+  (globalThis as { __worldSnap?: unknown }).__worldSnap = snap;
+  await step(16);
+  vi.unstubAllEnvs();
+  expect((globalThis as { __world?: unknown }).__world).toBeUndefined();
+  expect(snap).not.toHaveBeenCalled();
+  expect(renderer().frames).toBe(1);
+});
+
+it("lays the water at the sea's level, which a road below it moves down", async () => {
+  seaLevel = -15;
+  builds(fakeWorld());
+  render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const water = (renderer().scene as Scene).children.find((c: Object3D) => (c as { geometry?: { type: string } }).geometry?.type === "PlaneGeometry")!;
+  expect(water.position.y).toBeCloseTo(-14.7, 5);
+  expect(water.position.x).toBe(camera().position.x);
+});
+
+it("keeps the rider to the right going north too, with the sky and the sun over them", async () => {
+  const north: CourseSample[] = [0, 300].map((d) => ({ distance_m: d, lat: toLat(f, -d), lon: toLon(f, 0), elevation_m: 100, grade_pct: 0 }));
+  const world = fakeWorld();
+  (world as { road: unknown }).road = layRoad(north, f);
+  builds(world);
+  render(<World3D points={north} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  // North is −z; the right of it is east.
+  expect(bike().position.x).toBeCloseTo(1.5, 3);
+  expect(bike().position.z).toBeCloseTo(-100, 1);
+  const scene = (renderer().scene as Scene).children as (Object3D & { isDirectionalLight?: boolean; target?: Object3D; geometry?: { type: string } })[];
+  const sun = scene.find((c) => c.isDirectionalLight)!;
+  expect(sun.target!.position.z).toBeCloseTo(-100, 1);
+  expect(sun.position.z - sun.target!.position.z).not.toBe(0);
+  expect(sun.position.distanceTo(sun.target!.position)).toBeGreaterThan(500);
+  expect(sun.position.y).toBeGreaterThan(sun.target!.position.y + 100);
+  const sky = scene.find((c) => c.geometry?.type === "SphereGeometry")!;
+  expect(sky.position.equals(camera().position)).toBe(true);
+  expect(camera().position.z).toBeCloseTo(-90, 0);
+});
+
+it("builds anew for another course or another stretch, and stops watching its size when closed", async () => {
+  const unwatch = vi.spyOn(ResizeObserver.prototype, "disconnect");
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  expect(h.renderers.length).toBe(1);
+  // The rider moves: the same world.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 50, speed_kmh: 20 }} onFail={() => {}} />);
+  expect(h.renderers.length).toBe(1);
+  const same = [...points];
+  view.rerender(<World3D points={same} window={span} rider={{ distance_m: 50, speed_kmh: 20 }} onFail={() => {}} />);
+  expect(h.renderers.length).toBe(2);
+  view.rerender(<World3D points={same} window={{ start: 0, finish: 200 }} rider={{ distance_m: 50, speed_kmh: 20 }} onFail={() => {}} />);
+  expect(h.renderers.length).toBe(3);
+  expect(h.renderers.slice(0, 2).every((r) => r.disposed)).toBe(true);
+  expect(unwatch).toHaveBeenCalledTimes(2);
+  view.unmount();
+  expect(unwatch).toHaveBeenCalledTimes(3);
+});
+
+it("holds the rider at the finish, and frees the sun's shadow and the console's hook when closed", async () => {
+  const freed = vi.spyOn(LightShadow.prototype, "dispose");
+  const world = fakeWorld();
+  builds(world);
+  // The stretch ends at 200 m of a road of 300.
+  const view = render(<World3D points={points} window={{ start: 0, finish: 200 }} rider={{ distance_m: 199.5, speed_kmh: 54 }} onFail={() => {}} />);
+  await settle();
+  for (let i = 0; i < 30; i++) await step(50);
+  expect(bike().position.x).toBeCloseTo(200, 3);
+  expect((globalThis as { __world?: unknown }).__world).toBe(world);
+  view.unmount();
+  expect(freed).toHaveBeenCalledTimes(1);
+  expect((globalThis as { __world?: unknown }).__world).toBeUndefined();
+});
+
+it("leaves the console's hook to a world that is not its own", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  const other = {};
+  (globalThis as { __world?: unknown }).__world = other;
+  view.unmount();
+  expect((globalThis as { __world?: unknown }).__world).toBe(other);
 });
