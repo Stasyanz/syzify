@@ -94,7 +94,7 @@ function useSatellite(view3d: boolean): Course3DProps["satellite"] {
  * picker's sample of the whole route. Where 3D cannot be drawn, the flat map
  * stands in and says why. A virtual world's course (#417) is flat always:
  * there is no terrain and no imagery of it. */
-export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: RiddenCourse; /** The whole screen, edge to edge. */ fill?: boolean }) {
+export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; course: RiddenCourse; /** The whole screen, edge to edge. */ fill?: boolean; /** The rider's cadence, rpm, if a sensor tells it: the world's rider pedals at it. */ cadence?: number | null }) {
   const t = useT();
   const { track } = useSimTrack(sim);
   const simulated = (track ?? course.preview).simulated;
@@ -109,7 +109,7 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
   if (world) {
     return (
       <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
-        <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh }} fill={fill} onFail={setFailed} />
+        <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} />
       </Suspense>
     );
   }

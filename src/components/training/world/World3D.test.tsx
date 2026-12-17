@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
   build: (..._args: unknown[]): Promise<unknown> => Promise.resolve(null),
   fetchTerrarium: (_url: string): Promise<Float32Array | null> => Promise.resolve(null),
+  /** Every pose the rider's model was given: the cranks' angle, the metres rolled. */
+  poses: [] as [number, number][],
+  ridersFreed: 0,
 }));
 
 // No WebGL in a test: a renderer that counts its frames.
@@ -47,6 +50,27 @@ vi.mock("three", async (original) => {
     }
   }
   return { ...three, WebGLRenderer };
+});
+// The real rider, with its poses written down.
+vi.mock("./rider", async (original) => {
+  const rider = await original<typeof import("./rider")>();
+  return {
+    ...rider,
+    riderModel: () => {
+      const model = rider.riderModel();
+      return {
+        group: model.group,
+        pose(crank: number, rolled: number) {
+          h.poses.push([crank, rolled]);
+          model.pose(crank, rolled);
+        },
+        dispose() {
+          h.ridersFreed++;
+          model.dispose();
+        },
+      };
+    },
+  };
 });
 vi.mock("./buildWorld", () => ({ buildWorld: (...args: unknown[]) => h.build(...args) }));
 vi.mock("./dem", async (original) => ({ ...(await original<typeof import("./dem")>()), fetchTerrarium: (url: string) => h.fetchTerrarium(url) }));
@@ -93,8 +117,9 @@ const step = (ms: number) =>
 const settle = () => act(async () => {});
 const renderer = () => h.renderers[h.renderers.length - 1];
 const camera = () => renderer().camera as Camera;
-const bike = () => (renderer().scene as Scene).children.find((c: Object3D) => c instanceof Group && c.children.length === 5)!;
+const bike = () => (renderer().scene as Scene).children.find((c: Object3D) => c.name === "rider")!;
 const note = () => document.querySelector("pre")!.textContent!;
+const lastPose = () => h.poses[h.poses.length - 1];
 
 beforeEach(() => {
   clock = 1000;
@@ -103,6 +128,8 @@ beforeEach(() => {
   frame = null;
   h.noWebGL = false;
   h.renderers.length = 0;
+  h.poses.length = 0;
+  h.ridersFreed = 0;
   h.build = () => new Promise(() => {});
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => {
@@ -396,4 +423,83 @@ it("leaves the console's hook to a world that is not its own", async () => {
   (globalThis as { __world?: unknown }).__world = other;
   view.unmount();
   expect((globalThis as { __world?: unknown }).__world).toBe(other);
+});
+
+it("turns the rider's legs at the ride's cadence, and stops them when the rider stands (#435)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={{ start: 50, finish: 300 }} rider={{ distance_m: 100, speed_kmh: 30, cadence_rpm: 90 }} onFail={() => {}} />);
+  await settle();
+  await step(100);
+  await step(100);
+  const [first, second] = h.poses.slice(-2);
+  // 90 rpm is 1.5 turns a second: 0.15 of a turn in 100 ms.
+  expect(second[0] - first[0]).toBeCloseTo(0.15 * 2 * Math.PI, 5);
+  // The wheels have rolled what the rider rode of the stretch.
+  expect(second[1]).toBeGreaterThan(50);
+  expect(second[1]).toBeLessThan(53);
+
+  // No sensor for the cadence: a usual 80 rpm.
+  view.rerender(<World3D points={points} window={{ start: 50, finish: 300 }} rider={{ distance_m: 102, speed_kmh: 30 }} onFail={() => {}} />);
+  await step(100);
+  expect(lastPose()[0] - second[0]).toBeCloseTo((80 / 600) * 2 * Math.PI, 5);
+
+  // Stopped: the legs stand where they were.
+  view.rerender(<World3D points={points} window={{ start: 50, finish: 300 }} rider={{ distance_m: 102, speed_kmh: 0, cadence_rpm: 90 }} onFail={() => {}} />);
+  const before = lastPose()[0];
+  await step(100);
+  expect(lastPose()[0]).toBe(before);
+  view.unmount();
+  expect(h.ridersFreed).toBe(1);
+});
+
+it("tilts the rider with the road's climb and leans them into a turn, eased", async () => {
+  // 150 m east climbing 10 %, then a bend of 30 m in radius to the left (north), level.
+  const line: CourseSample[] = [];
+  const put = (x: number, z: number, y: number) => {
+    const last = line[line.length - 1];
+    const d = last ? last.distance_m + Math.hypot(x - lastAt[0], z - lastAt[1]) : 0;
+    lastAt = [x, z];
+    line.push({ distance_m: d, lat: toLat(f, z), lon: toLon(f, x), elevation_m: y, grade_pct: 0 });
+  };
+  let lastAt: [number, number] = [0, 0];
+  for (let x = 0; x <= 150; x += 5) put(x, 0, 100 + x * 0.1);
+  for (let a = 1; a <= 24; a++) put(150 + 30 * Math.sin((a * Math.PI) / 24), -30 + 30 * Math.cos((a * Math.PI) / 24), 115);
+  const world = fakeWorld();
+  (world as { road: unknown }).road = layRoad(line, f);
+  builds(world);
+  const stretch = { start: 0, finish: 240 };
+  const view = render(<World3D points={line} window={stretch} rider={{ distance_m: 60, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  // On the climb: the front is up by the grade's angle, and no lean on a straight.
+  expect(bike().rotation.order).toBe("YXZ");
+  expect(bike().rotation.x).toBeCloseTo(Math.atan(0.1), 2);
+  expect(bike().rotation.z).toBeCloseTo(0, 3);
+
+  // Into the bend at 36 km/h: a jump there, so the lean is taken up over frames.
+  view.rerender(<World3D points={line} window={stretch} rider={{ distance_m: 200, speed_kmh: 36 }} onFail={() => {}} />);
+  await step(16);
+  const early = bike().rotation.z;
+  expect(early).toBeGreaterThan(0);
+  expect(early).toBeLessThan(0.1);
+  for (let i = 0; i < 40; i++) await step(16);
+  // 10 m/s round 30 m: atan(100 / 30 / 9.81) is 0.33; the road is smoothed a little wider.
+  expect(bike().rotation.z).toBeGreaterThan(0.2);
+  expect(bike().rotation.z).toBeLessThan(0.36);
+  expect(Math.abs(bike().rotation.x)).toBeLessThan(0.03);
+});
+
+it("takes a new cadence when nothing else of the report has changed", async () => {
+  builds(fakeWorld());
+  const at = { distance_m: 100, speed_kmh: 30 };
+  const view = render(<World3D points={points} window={span} rider={{ ...at, cadence_rpm: 60 }} onFail={() => {}} />);
+  await settle();
+  await step(100);
+  const one = lastPose()[0];
+  await step(100);
+  expect(lastPose()[0] - one).toBeCloseTo(0.1 * 2 * Math.PI, 5);
+  view.rerender(<World3D points={points} window={span} rider={{ ...at, cadence_rpm: 120 }} onFail={() => {}} />);
+  const two = lastPose()[0];
+  await step(100);
+  expect(lastPose()[0] - two).toBeCloseTo(0.2 * 2 * Math.PI, 5);
 });

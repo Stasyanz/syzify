@@ -2,19 +2,15 @@ import { useEffect, useRef } from "react";
 import {
   NeutralToneMapping,
   PCFSoftShadowMap,
-  BoxGeometry,
-  CapsuleGeometry,
   Color,
   DirectionalLight,
   Fog,
-  Group,
   HemisphereLight,
   Mesh,
   MeshLambertMaterial,
   PerspectiveCamera,
   PlaneGeometry,
   Scene,
-  TorusGeometry,
   WebGLRenderer,
 } from "three";
 import { errorText } from "../../../lib/errors";
@@ -24,6 +20,7 @@ import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { skyDome } from "./meshes";
+import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { placeAt } from "./road";
 
 /** The chase camera: this far behind the rider and above the road, metres,
@@ -44,6 +41,8 @@ const SHADOW_REACH = 160;
 const SHADOW_MAP = 2048;
 /** Where the sun stands: from the south-west, 40° up (unit). */
 const SUN = { x: -0.55, y: 0.64, z: 0.54 };
+/** The rider's lean and climb reach the road's at this rate, 1/s. */
+const TILT_RATE = 4;
 /** The water's sheet lies this far over the sea's level, metres. */
 const SEA_SHEET = 0.3;
 const HORIZON = new Color(0xc3d6e6);
@@ -71,7 +70,7 @@ export interface FlightReport {
 export interface World3DProps {
   points: CourseSample[];
   window: { start: number; finish: number };
-  rider: { distance_m: number; speed_kmh: number };
+  rider: { distance_m: number; speed_kmh: number; /** Null or left out where no sensor tells it. */ cadence_rpm?: number | null };
   /** The whole screen, edge to edge; else a card on a page. */
   fill?: boolean;
   /** It cannot be drawn here (no WebGL), and why. */
@@ -83,31 +82,6 @@ export interface World3DProps {
   onFlown?: (report: FlightReport) => void;
 }
 
-/** A stand-in for the rider (#435 brings the real one): two wheels, a frame
- * and a body, low-poly. */
-function riderModel(): Group {
-  const g = new Group();
-  const dark = new MeshLambertMaterial({ color: 0x1c1c1f });
-  const kit = new MeshLambertMaterial({ color: 0xe07040 });
-  for (const z of [-0.52, 0.52]) {
-    const wheel = new Mesh(new TorusGeometry(0.34, 0.03, 6, 20), dark);
-    wheel.rotation.y = Math.PI / 2;
-    wheel.position.set(0, 0.34, z);
-    g.add(wheel);
-  }
-  const frame = new Mesh(new BoxGeometry(0.05, 0.42, 0.9), dark);
-  frame.position.set(0, 0.68, 0);
-  g.add(frame);
-  const body = new Mesh(new CapsuleGeometry(0.2, 0.55, 3, 8), kit);
-  body.position.set(0, 1.25, -0.08);
-  body.rotation.x = -0.75;
-  g.add(body);
-  const head = new Mesh(new CapsuleGeometry(0.12, 0.05, 3, 8), dark);
-  head.position.set(0, 1.62, -0.48);
-  g.add(head);
-  return g;
-}
-
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
 export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fly, onFlown }: World3DProps) {
@@ -117,10 +91,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   fail.current = onFail;
   const flown = useRef(onFlown);
   flown.current = onFlown;
-  const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() });
+  const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() });
   useEffect(() => {
-    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() };
-  }, [rider.distance_m, rider.speed_kmh]);
+    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() };
+  }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm]);
 
   useEffect(() => {
     const el = box.current;
@@ -159,10 +133,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     sea.rotation.x = -Math.PI / 2;
     sea.position.y = SEA_SHEET;
     scene.add(sea);
-    const bike = riderModel();
-    bike.traverse((part) => {
-      part.castShadow = true;
-    });
+    const model = riderModel();
+    const bike = model.group;
+    // The heading, then the road's climb, then the lean into a turn.
+    bike.rotation.order = "YXZ";
     scene.add(bike);
 
     const resize = () => {
@@ -202,6 +176,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let aimed = false;
     let camY: number | null = null;
     let shown: number | null = null;
+    let crank = 0;
+    let tilt: { pitch: number; bank: number } | null = null;
     let last = performance.now();
     let flight = 0;
     const times: number[] = [];
@@ -259,6 +235,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       here.z += here.fx * LANE;
       bike.position.set(here.x, here.y, here.z);
       bike.rotation.y = Math.atan2(-here.fx, -here.fz);
+      // The road's stations are 5 m apart: its climb and its bend are read
+      // over a stretch and eased, or the rider would nod at every station.
+      const speedKmh = flying ? fly * 3.6 : report.current.speed;
+      const want = { pitch: roadPitch(road, d), bank: bankFor(speedKmh / 3.6, roadBend(road, d)) };
+      tilt = tilt ? { pitch: eased(tilt.pitch, want.pitch, TILT_RATE, dt), bank: eased(tilt.bank, want.bank, TILT_RATE, dt) } : want;
+      bike.rotation.x = tilt.pitch;
+      bike.rotation.z = tilt.bank;
+      crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
+      model.pose(crank, d - window.start);
 
       const cx = here.x - fx * BACK;
       const cz = here.z - fz * BACK;
@@ -329,6 +314,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       cancelAnimationFrame(frameId);
       watch.disconnect();
       world?.dispose();
+      model.dispose();
       // The console's hook does not keep a closed world's terrain and meshes.
       const hooks = globalThis as { __world?: World | null };
       if (hooks.__world === world) delete hooks.__world;

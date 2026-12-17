@@ -99,7 +99,7 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
       tabIndex={-1}
       data-ride-fullscreen=""
     >
-      {course && sim && <RideMap sim={sim} course={course} fill />}
+      {course && sim && <RideMap sim={sim} course={course} fill cadence={live.cadence_rpm} />}
       {/* The road's numbers, top, the road ahead, and what the rider must know. */}
       <div className="absolute top-4 left-20 right-20 flex flex-col items-center gap-3 pointer-events-none">
         {/* Columns of one width, whatever the numbers say: the road ahead is

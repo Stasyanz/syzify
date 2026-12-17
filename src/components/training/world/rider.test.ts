@@ -1,0 +1,276 @@
+import { Mesh, Vector3, type Object3D } from "three";
+import { expect, it } from "vitest";
+import type { CourseSample } from "../../../lib/types";
+import { frameAt, toLat, toLon } from "./geo";
+import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, pedalAt, riderModel, roadBend, roadPitch, type Side } from "./rider";
+import { layRoad } from "./road";
+
+const f = frameAt(45, 7);
+function course(points: [number, number, number][]): CourseSample[] {
+  let d = 0;
+  return points.map(([x, z, y], i) => {
+    if (i > 0) d += Math.hypot(x - points[i - 1][0], z - points[i - 1][1]);
+    return { distance_m: d, lat: toLat(f, z), lon: toLon(f, x), elevation_m: y, grade_pct: 0 };
+  });
+}
+const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+it("turns the cranks at the cadence; a rider who stands or coasts does not pedal (#435)", () => {
+  expect(crankRate(60, 25)).toBeCloseTo(2 * Math.PI, 9);
+  expect(crankRate(90, 25)).toBeCloseTo(3 * Math.PI, 9);
+  // Standing still, whatever the sensor's last word.
+  expect(crankRate(90, 0)).toBe(0);
+  expect(crankRate(90, 0.4)).toBe(0);
+  // Coasting downhill.
+  expect(crankRate(0, 50)).toBe(0);
+  // No sensor: a usual cadence while moving.
+  expect(crankRate(null, 25)).toBeCloseTo((USUAL_RPM * 2 * Math.PI) / 60, 9);
+  expect(crankRate(undefined, 25)).toBeCloseTo(crankRate(null, 25), 9);
+  expect(crankRate(null, 0)).toBe(0);
+});
+
+it("carries a pedal round the bracket, forward over the top", () => {
+  const top = pedalAt(0);
+  const front = pedalAt(Math.PI / 2);
+  const bottom = pedalAt(Math.PI);
+  expect(top[1] - bottom[1]).toBeCloseTo(2 * CRANK, 9);
+  expect(top[0]).toBeCloseTo(bottom[0], 9);
+  // A quarter of a turn on from the top the pedal is in front.
+  expect(front[0] - top[0]).toBeCloseTo(CRANK, 9);
+  expect(front[1]).toBeCloseTo((top[1] + bottom[1]) / 2, 9);
+});
+
+it("bends the knee forward between the hip and the foot, each bone its own length", () => {
+  const hip: Side = [-0.22, 1];
+  for (let a = 0; a < 2 * Math.PI; a += 0.3) {
+    const pedal = pedalAt(a);
+    const foot: Side = [pedal[0], pedal[1] + 0.06];
+    const knee = kneeAt(hip, foot);
+    expect(far(hip, knee)).toBeCloseTo(THIGH, 6);
+    expect(far(knee, foot)).toBeCloseTo(SHIN, 6);
+    // In front of the line from the hip to the foot.
+    const cross = (foot[0] - hip[0]) * (knee[1] - hip[1]) - (foot[1] - hip[1]) * (knee[0] - hip[0]);
+    expect(cross).toBeGreaterThan(0);
+  }
+  // The knee is highest about when the pedal is, and lowest with the leg stretched.
+  const height = (a: number) => kneeAt(hip, [pedalAt(a)[0], pedalAt(a)[1] + 0.06])[1];
+  expect(height(0)).toBeGreaterThan(height(Math.PI) + 0.15);
+});
+
+it("stretches the leg toward a foot out of reach, and folds it no tighter than its bones allow", () => {
+  const knee = kneeAt([0, 1], [0, -1]);
+  expect(knee[0]).toBeCloseTo(0, 6);
+  expect(knee[1]).toBeCloseTo(1 - THIGH, 6);
+  // A foot on the hip itself: no direction to bend along, and still no NaN.
+  const folded = kneeAt([0, 1], [0, 1]);
+  expect(Number.isFinite(folded[0]) && Number.isFinite(folded[1])).toBe(true);
+  expect(far([0, 1], folded)).toBeCloseTo(THIGH, 6);
+  // Bones of the caller's own.
+  expect(far([0, 1], kneeAt([0, 1], [0.3, 0.4], 0.5, 0.5))).toBeCloseTo(0.5, 6);
+});
+
+it("leans by the turn's balance: more for speed and for a tighter bend, to the bend's side, to a limit", () => {
+  expect(bankFor(10, 0)).toBe(0);
+  expect(bankFor(0, 0.1)).toBe(0);
+  // 10 m/s round 30 m.
+  expect(bankFor(10, 1 / 30)).toBeCloseTo(Math.atan(100 / 30 / 9.81), 9);
+  expect(bankFor(10, -1 / 30)).toBeCloseTo(-bankFor(10, 1 / 30), 9);
+  expect(bankFor(15, 1 / 30)).toBeGreaterThan(bankFor(10, 1 / 30));
+  expect(bankFor(10, 1 / 20)).toBeGreaterThan(bankFor(10, 1 / 30));
+  // A hairpin taken far too fast: no further than a rider leans.
+  expect(bankFor(20, 1 / 8)).toBe(MAX_BANK);
+  expect(bankFor(20, -1 / 8)).toBe(-MAX_BANK);
+});
+
+it("reads the road's bend: none on a straight, left above zero, right below", () => {
+  const straight = layRoad(course([[0, 0, 100], [400, 0, 100]]), f);
+  expect(roadBend(straight, 200)).toBeCloseTo(0, 6);
+  // East, then round 40 m to the north (the left of east), then on west.
+  const arc = (side: number): [number, number, number][] => {
+    const line: [number, number, number][] = [];
+    for (let x = 0; x <= 200; x += 5) line.push([x, 0, 100]);
+    for (let a = 1; a <= 30; a++) line.push([200 + 40 * Math.sin((a * Math.PI) / 30), side * (-40 + 40 * Math.cos((a * Math.PI) / 30)), 100]);
+    return line;
+  };
+  const left = layRoad(course(arc(1)), f);
+  const right = layRoad(course(arc(-1)), f);
+  // Halfway round, at 200 + 63 m.
+  expect(roadBend(left, 263)).toBeGreaterThan(1 / 50);
+  expect(roadBend(left, 263)).toBeLessThan(1 / 36);
+  expect(roadBend(right, 263)).toBeCloseTo(-roadBend(left, 263), 4);
+  expect(roadBend(left, 100)).toBeCloseTo(0, 4);
+  // At the road's very ends the stretch it reads is cut short, not turned.
+  expect(Math.abs(roadBend(straight, 0))).toBeLessThan(1e-6);
+});
+
+it("reads the road's climb over a stretch, up above zero", () => {
+  const up = layRoad(course([[0, 0, 100], [400, 0, 140]]), f);
+  expect(roadPitch(up, 200)).toBeCloseTo(Math.atan(0.1), 3);
+  const down = layRoad(course([[0, 0, 140], [400, 0, 100]]), f);
+  expect(roadPitch(down, 200)).toBeCloseTo(-Math.atan(0.1), 3);
+  // A road that goes nowhere has no climb and no bend.
+  const still: CourseSample[] = [0, 20].map((d) => ({ distance_m: d, lat: 45, lon: 7, elevation_m: 100, grade_pct: 0 }));
+  expect(roadPitch(layRoad(still, f), 10)).toBe(0);
+  expect(roadBend(layRoad(still, f), 10)).toBe(0);
+});
+
+it("eases a value toward another by time, not by frames", () => {
+  expect(eased(0, 1, 4, 0)).toBe(0);
+  const one = eased(0, 1, 4, 0.1);
+  expect(one).toBeCloseTo(1 - Math.exp(-0.4), 9);
+  // Two frames of 50 ms come to the same as one of 100.
+  expect(eased(eased(0, 1, 4, 0.05), 1, 4, 0.05)).toBeCloseTo(one, 9);
+  expect(eased(0, 1, 4, 10)).toBeCloseTo(1, 6);
+});
+
+const parts = (root: Object3D) => {
+  const meshes: Mesh[] = [];
+  root.traverse((o) => {
+    if (o instanceof Mesh) meshes.push(o);
+  });
+  return meshes;
+};
+
+it("builds a rider on a bike: wheels on the ground, facing −z, casting a shadow", () => {
+  const model = riderModel();
+  expect(model.group.name).toBe("rider");
+  const meshes = parts(model.group);
+  expect(meshes.length).toBeGreaterThan(25);
+  expect(meshes.every((m) => m.castShadow)).toBe(true);
+  model.group.updateMatrixWorld(true);
+  let lowest = Infinity;
+  let highest = -Infinity;
+  let front = Infinity;
+  const p = new Vector3();
+  for (const m of meshes) {
+    m.geometry.computeBoundingBox();
+    for (const corner of [m.geometry.boundingBox!.min, m.geometry.boundingBox!.max]) {
+      p.copy(corner).applyMatrix4(m.matrixWorld);
+      lowest = Math.min(lowest, p.y);
+      highest = Math.max(highest, p.y);
+      front = Math.min(front, p.z);
+    }
+  }
+  // The tyres touch the road; the helmet is at a rider's height; the front wheel leads.
+  expect(lowest).toBeGreaterThan(-0.03);
+  expect(lowest).toBeLessThan(0.03);
+  expect(highest).toBeGreaterThan(1.55);
+  expect(highest).toBeLessThan(1.85);
+  expect(front).toBeLessThan(-0.8);
+  // The jersey's colour is the caller's.
+  const blue = riderModel({ kit: 0x2244cc });
+  expect(parts(blue.group).some((m) => (m.material as unknown as { color: { getHex(): number } }).color.getHex() === 0x2244cc)).toBe(true);
+});
+
+it("poses the legs and the wheels: half a turn swaps the feet, the wheels roll with the road", () => {
+  const model = riderModel();
+  const wheels = model.group.children.filter((c) => c.children.length === 4);
+  expect(wheels.length).toBe(2);
+  // A wheel of 0.34 m rolls a radian every 0.34 m, its top going forward (−z).
+  model.pose(0, 0.34);
+  expect(wheels[0].rotation.x).toBeCloseTo(-1, 6);
+  expect(wheels[1].rotation.x).toBeCloseTo(-1, 6);
+
+  // The four last tubes of each leg were made last: the right leg's shin is the model's last mesh.
+  const meshes = parts(model.group);
+  const shins = [meshes[meshes.length - 5], meshes[meshes.length - 1]];
+  const where = () => shins.map((s) => s.position.clone());
+  model.pose(0, 0);
+  const top = where();
+  // The left foot (x < 0) is down while the right is up.
+  expect(top[0].x).toBeLessThan(0);
+  expect(top[1].x).toBeGreaterThan(0);
+  expect(top[1].y).toBeGreaterThan(top[0].y + 0.2);
+  model.pose(Math.PI, 0);
+  const half = where();
+  expect(half[0].y).toBeCloseTo(top[1].y, 6);
+  expect(half[1].y).toBeCloseTo(top[0].y, 6);
+  expect(half[0].z).toBeCloseTo(top[1].z, 6);
+  // A whole turn brings them back.
+  model.pose(2 * Math.PI, 0);
+  expect(where()[1].distanceTo(top[1])).toBeLessThan(1e-6);
+  // A shin is as long as a shin.
+  expect(shins[1].scale.y).toBeCloseTo(SHIN, 5);
+});
+
+it("makes a ghost that is seen through and casts no shadow, and lets go of what it made", () => {
+  const ghost = riderModel({ ghost: true });
+  const meshes = parts(ghost.group);
+  expect(meshes.some((m) => m.castShadow)).toBe(false);
+  const material = meshes[0].material as { transparent: boolean; opacity: number; depthWrite: boolean };
+  expect(material.transparent).toBe(true);
+  expect(material.opacity).toBeLessThan(1);
+  expect(material.depthWrite).toBe(false);
+  const solid = parts(riderModel().group)[0].material as { transparent: boolean; opacity: number; depthWrite: boolean };
+  expect(solid.transparent).toBe(false);
+  expect(solid.opacity).toBe(1);
+  expect(solid.depthWrite).toBe(true);
+
+  let freed = 0;
+  const seen = new Set<unknown>();
+  for (const m of meshes) {
+    for (const thing of [m.geometry, m.material as { addEventListener: (type: string, f: () => void) => void }]) {
+      if (seen.has(thing)) continue;
+      seen.add(thing);
+      thing.addEventListener("dispose", () => freed++);
+    }
+  }
+  ghost.dispose();
+  // Four shapes and four materials, every one of them in use.
+  expect(seen.size).toBe(8);
+  expect(freed).toBe(8);
+});
+
+/** East 100 m, a hairpin to the left of `radius` through `degrees`, then 100 m on; the whole climbing `grade`. */
+function hairpin(radius: number, degrees: number, grade: number) {
+  const flat: [number, number][] = [];
+  for (let x = 0; x <= 100; x += 2.5) flat.push([x, 0]);
+  const sweep = (degrees * Math.PI) / 180;
+  const steps = Math.ceil((radius * sweep) / 1.5);
+  for (let i = 1; i <= steps; i++) {
+    const a = (i / steps) * sweep;
+    flat.push([100 + radius * Math.sin(a), -radius + radius * Math.cos(a)]);
+  }
+  const [ex, ez] = flat[flat.length - 1];
+  for (let s = 2.5; s <= 100; s += 2.5) flat.push([ex + s * Math.cos(sweep), ez - s * Math.sin(sweep)]);
+  let d = 0;
+  const line = flat.map(([x, z], i): [number, number, number] => {
+    if (i > 0) d += Math.hypot(x - flat[i - 1][0], z - flat[i - 1][1]);
+    return [x, z, 100 + d * grade];
+  });
+  return { road: layRoad(course(line), f), apex: 100 + (radius * sweep) / 2 };
+}
+
+it("reads a hairpin as one turn to its own side, and its climb as the road's, not the chord's", () => {
+  for (const [radius, degrees] of [[4, 220], [6, 180], [8, 180]] as const) {
+    const { road, apex } = hairpin(radius, degrees, 0.08);
+    for (let off = -14; off <= 14; off += 1) {
+      // To the left all the way round: never a lean out of the turn.
+      expect(roadBend(road, apex + off)).toBeGreaterThan(0);
+      expect(bankFor(6, roadBend(road, apex + off))).toBeGreaterThan(0);
+      // 8 %, give or take one.
+      const grade = Math.tan(roadPitch(road, apex + off));
+      expect(grade).toBeGreaterThan(0.07);
+      expect(grade).toBeLessThan(0.09);
+    }
+    // The whole turn is there: the bend over the stretch, summed, is the hairpin's sweep.
+    let turned = 0;
+    for (let d = apex - 40; d <= apex + 40; d += 1) turned += roadBend(road, d);
+    expect(turned).toBeGreaterThan(((degrees - 25) * Math.PI) / 180);
+    expect(turned).toBeLessThan(((degrees + 25) * Math.PI) / 180);
+  }
+});
+
+it("reads nothing of a road past its ends, and half a stretch at them", () => {
+  const up = layRoad(course([[0, 0, 100], [400, 0, 140]]), f);
+  expect(roadBend(up, 5000)).toBe(0);
+  expect(roadPitch(up, 5000)).toBe(0);
+  expect(roadPitch(up, -5000)).toBe(0);
+  expect(roadPitch(up, 0)).toBeCloseTo(Math.atan(0.1), 3);
+  expect(roadPitch(up, 400)).toBeCloseTo(Math.atan(0.1), 3);
+});
+
+it("lets no rider lean further than some 35 degrees", () => {
+  expect((MAX_BANK * 180) / Math.PI).toBeGreaterThan(30);
+  expect((MAX_BANK * 180) / Math.PI).toBeLessThan(40);
+});
