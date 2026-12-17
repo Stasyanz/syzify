@@ -4,6 +4,7 @@ import "../src/App.css";
 import World3D, { type FlightReport } from "../src/components/training/world/World3D";
 import { HeightField, fetchTerrarium, loadTiles, tilesAround, type TileFetch } from "../src/components/training/world/dem";
 import { frameAt, toLat, toLon, toX, toZ } from "../src/components/training/world/geo";
+import type { PlacesFetch } from "../src/components/training/world/places";
 import { blur } from "../src/components/training/world/road";
 import { errorText } from "../src/lib/errors";
 import { protocolBase } from "../src/lib/protocolUrl";
@@ -24,6 +25,20 @@ const fetchTile: TileFetch = (zoom, x, y) => {
     tiles.set(key, tile);
   }
   return tile;
+};
+
+let placesAddress: Promise<string> | null = null;
+/** What stands where (#436), with `?places=1` only: in the app's window
+ * through the app, which asks the user's leave; in a browser from
+ * OpenFreeMap itself, for the stand's own made-up and public courses. */
+const fetchPlaces: PlacesFetch = async (zoom, x, y) => {
+  let url = `${protocolBase("tile")}places/${zoom}/${x}/${y}`;
+  if (!("__TAURI_INTERNALS__" in globalThis)) {
+    placesAddress ??= fetch("https://tiles.openfreemap.org/planet").then(async (r) => ((await r.json()) as { tiles: string[] }).tiles[0]);
+    url = (await placesAddress).replace("{z}", String(zoom)).replace("{x}", String(x)).replace("{y}", String(y));
+  }
+  const response = await fetch(url);
+  return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
 };
 
 /** A made-up road: it wanders by two slow waves, with a stack of hairpins
@@ -221,7 +236,7 @@ function Spike() {
         {failed && <span style={{ color: "#f88" }}>{failed}</span>}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
-        {points && <World3D points={points} window={window} rider={rider} fill onFail={setFailed} fetchTile={fetchTile} fly={fly > 0 ? fly : undefined} onFlown={setReport} />}
+        {points && <World3D points={points} window={window} rider={rider} fill onFail={setFailed} fetchTile={fetchTile} fetchPlaces={params.get("places") ? fetchPlaces : null} fly={fly > 0 ? fly : undefined} onFlown={setReport} />}
       </div>
     </div>
   );

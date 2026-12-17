@@ -13,13 +13,18 @@ pub fn get_cached_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32) ->
     }
 }
 
-/// Save tile bytes to cache.
+/// Save tile bytes to cache: whole or not at all. Written beside its place
+/// and moved there, so a tile cut short (the app closed, the disk full) is
+/// never taken for a tile and kept.
 pub fn save_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32, data: &[u8]) -> Result<PathBuf, String> {
     let path = tile_path(tiles_dir, layer, z, x, y);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create tile dir: {}", e))?;
     }
-    fs::write(&path, data).map_err(|e| format!("Failed to write tile: {}", e))?;
+    static PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let part = path.with_extension(format!("part{}-{}", std::process::id(), PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::write(&part, data).map_err(|e| format!("Failed to write tile: {}", e))?;
+    fs::rename(&part, &path).map_err(|e| format!("Failed to keep tile: {}", e))?;
     Ok(path)
 }
 
@@ -102,6 +107,26 @@ fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tile is whole or not there (#436): written beside its place, then moved.
+    #[test]
+    fn a_tile_is_kept_whole_or_not_at_all() {
+        let scratch = crate::test_support::ScratchDir::new("tile_whole");
+        let tmp = scratch.join("tiles");
+        let path = save_tile(&tmp, "osm", 3, 1, 2, b"first").unwrap();
+        // Again over the old one; nothing is left beside it.
+        save_tile(&tmp, "osm", 3, 1, 2, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        let beside: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(beside, ["2.png"]);
+        // Its place is taken by a folder that is not empty: not kept, and said so.
+        fs::create_dir_all(tmp.join("osm/3/1/5.png/inside")).unwrap();
+        let err = save_tile(&tmp, "osm", 3, 1, 5, b"tile").unwrap_err();
+        assert!(err.starts_with("Failed to keep tile"), "{err}");
+        // Its folder cannot be made: a file stands where it should be.
+        fs::write(tmp.join("osm/4"), b"").unwrap();
+        assert!(save_tile(&tmp, "osm", 4, 1, 5, b"tile").unwrap_err().starts_with("Failed to create tile dir"));
+    }
 
     #[test]
     fn save_and_get_tile() {

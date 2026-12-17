@@ -3,6 +3,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { BLEND_OUT, Ground, SHOULDER, TREE_CELL, WARP_IN, WARP_OUT, groundColor, treeIn, type Spot } from "./ground";
+import { Cover, type Places } from "./places";
 import { RoadIndex, layRoad, settle } from "./road";
 
 const f = frameAt(45, 7);
@@ -176,4 +177,110 @@ it("keeps the sea by a road along the shore: its bed is no land", () => {
   expect(world(1, 1).ground.sea).toBeCloseTo(0, 5);
   expect(world(-0.5, -0.5).ground.sea).toBeCloseTo(-1.5, 5);
   expect(world(-0.6, -0.6).ground.sea).toBeCloseTo(-12.6, 5);
+});
+
+/** Places that are one cover everywhere, with a house where `built` says. */
+const placesOf = (cover: Cover, source: "osm" | "terrain" = "osm", built: (x: number, z: number) => boolean = () => false): Places => ({ source, coverAt: () => cover, builtAt: built, mapped: () => source === "osm", buildings: [] });
+
+it("tells a spot's cover once the places are known (#436)", () => {
+  const { ground } = world(600, 600);
+  expect(ground.cover(0, 100)).toBeUndefined();
+  expect(ground.spot(0, 100, 4).cover).toBeUndefined();
+  ground.places = placesOf(Cover.Wood);
+  expect(ground.cover(0, 100)).toBe(Cover.Wood);
+  expect(ground.spot(0, 100, 4).cover).toBe(Cover.Wood);
+});
+
+it("tints the ground by what covers it", () => {
+  const of = (cover: Cover, over: Partial<Spot> = {}, x = 10) => groundColor(x, 20, spot({ cover, ...over }));
+  const plain = groundColor(10, 20, spot({}));
+  const sum = (c: number[]) => c[0] + c[1] + c[2];
+  // A wood's floor is darker than a meadow, scrub between them.
+  expect(sum(of(Cover.Wood))).toBeLessThan(sum(of(Cover.Scrub)));
+  expect(sum(of(Cover.Scrub))).toBeLessThan(sum(plain));
+  expect(greener(of(Cover.Wood))).toBe(true);
+  expect(greener(of(Cover.Park))).toBe(true);
+  expect(of(Cover.Park)[1]).toBeGreaterThan(plain[1]);
+  expect(greener(of(Cover.Wetland))).toBe(true);
+  // Meadow and what is not told of look as the terrain's own grass.
+  expect(of(Cover.Meadow)).toEqual(plain);
+  expect(of(Cover.None)).toEqual(plain);
+  // Rock is grey, ice white, sand yellow, a town's yards greyer than grass.
+  expect(Math.abs(of(Cover.Rock)[1] - of(Cover.Rock)[0])).toBeLessThan(0.06);
+  expect(Math.min(...of(Cover.Ice))).toBeGreaterThan(0.8);
+  expect(of(Cover.Sand)[0]).toBeGreaterThan(of(Cover.Sand)[2] + 0.15);
+  expect(of(Cover.Town)[1] - of(Cover.Town)[0]).toBeLessThan(plain[1] - plain[0]);
+  // Fields lie in strips of two crops.
+  const crops = Array.from({ length: 30 }, (_, i) => of(Cover.Farmland, {}, i * 90 + 5)).map((c) => c[0] > c[1]);
+  // One crop is yellow, the other green; some of each in 30 strips.
+  expect(crops.filter(Boolean).length).toBeGreaterThan(5);
+  expect(crops.filter((yellow) => !yellow).length).toBeGreaterThan(5);
+  // Within a strip the crop is one.
+  expect(of(Cover.Farmland, {}, 5)[0] > of(Cover.Farmland, {}, 5)[1]).toBe(of(Cover.Farmland, {}, 85)[0] > of(Cover.Farmland, {}, 85)[1]);
+});
+
+it("draws water blue away from the road and leaves the road's bank dry", () => {
+  const blue = (c: number[]) => c[2] > c[0] && c[2] > c[1];
+  expect(blue(groundColor(10, 20, spot({ cover: Cover.Water })))).toBe(true);
+  expect(blue(groundColor(10, 20, spot({ cover: Cover.Water, road: 20 })))).toBe(true);
+  expect(blue(groundColor(10, 20, spot({ cover: Cover.Water, road: 8 })))).toBe(false);
+  expect(groundColor(10, 20, spot({ cover: Cover.Water, road: 2 }))).toEqual(groundColor(10, 20, spot({ road: 2 })));
+});
+
+it("plants trees as thick as the cover says: a wood, a park, a field, none in water", () => {
+  const share = (cover: Cover) => {
+    const { ground } = world(600, 600);
+    ground.places = placesOf(cover);
+    let planted = 0;
+    for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, ground)) planted++;
+    return planted / 2400;
+  };
+  expect(share(Cover.Wood)).toBeGreaterThan(0.8);
+  expect(share(Cover.Scrub)).toBeGreaterThan(0.22);
+  expect(share(Cover.Scrub)).toBeLessThan(0.38);
+  expect(share(Cover.Park)).toBeGreaterThan(0.15);
+  expect(share(Cover.Park)).toBeLessThan(0.29);
+  expect(share(Cover.Town)).toBeGreaterThan(0.06);
+  expect(share(Cover.Wetland)).toBeGreaterThan(0.06);
+  expect(share(Cover.None)).toBeLessThan(0.09);
+  expect(share(Cover.Meadow)).toBeLessThan(0.06);
+  expect(share(Cover.Farmland)).toBeLessThan(0.03);
+  for (const bare of [Cover.Water, Cover.Rock, Cover.Sand, Cover.Ice]) expect(share(bare)).toBe(0);
+});
+
+it("plants no tree in a building nor against its wall", () => {
+  const { ground } = world(600, 600);
+  // A hall from x = 0 east, 200 m to 400 m south of the road.
+  const hall = (x: number, z: number) => x >= 0 && x < 300 && z >= 200 && z < 400;
+  ground.places = placesOf(Cover.Wood, "osm", hall);
+  const trees = [];
+  for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) trees.push(treeIn(cx, cz, ground));
+  const planted = trees.filter((t) => t !== null);
+  expect(planted.length).toBeGreaterThan(1000);
+  expect(planted.some((t) => hall(t.x, t.z))).toBe(false);
+  // Nor within 5 m of its walls.
+  expect(planted.some((t) => t.x >= 0 && t.x < 300 && t.z >= 195 && t.z < 405)).toBe(false);
+  expect(planted.some((t) => t.x >= -5 && t.x < 305 && t.z >= 200 && t.z < 400)).toBe(false);
+  expect(planted.some((t) => t.x < -6 && t.x > -30)).toBe(true);
+});
+
+it("trusts the map's woods above the tree line, and keeps the line where the terrain alone tells", () => {
+  const count = (source: "osm" | "terrain") => {
+    const { ground } = world(2300, 2300);
+    ground.places = placesOf(Cover.Wood, source);
+    let planted = 0;
+    for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, ground)) planted++;
+    return planted;
+  };
+  expect(count("osm")).toBeGreaterThan(1500);
+  expect(count("terrain")).toBe(0);
+});
+
+it("keeps the tree line in a square the map did not tell of, though the places are the map's", () => {
+  const { ground } = world(2300, 2300);
+  // The map's places, with the terrain telling of this square: a wood, by its rule.
+  ground.places = { source: "osm", coverAt: () => Cover.Wood, builtAt: () => false, mapped: () => false, buildings: [] };
+  let planted = 0;
+  for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, ground)) planted++;
+  expect(planted).toBe(0);
 });

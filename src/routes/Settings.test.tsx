@@ -51,6 +51,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../components/settings/VaultLocation", () => ({ VaultLocation: () => <div>VAULT LOCATION</div> }));
 vi.mock("../components/settings/MonitoringData", () => ({ MonitoringData: () => <div>MONITORING DATA</div> }));
 vi.mock("../components/settings/WatchFolders", () => ({ WatchFolders: () => <div>WATCH FOLDERS</div> }));
+vi.mock("../components/settings/WorldPlaces", () => ({ WorldPlaces: () => <div className="sl">WORLD PLACES</div> }));
 vi.mock("../components/settings/SatelliteKey", () => ({ SatelliteKey: () => <div className="sl">SATELLITE KEY</div> }));
 vi.mock("../components/settings/Garage", () => ({ Garage: () => <div>GARAGE</div> }));
 vi.mock("../components/settings/PluginRegistry", () => ({ PluginRegistry: () => <div>PLUGIN REGISTRY</div> }));
@@ -149,6 +150,7 @@ describe("SettingsPage tabs", () => {
       "Activities per page",
       "Automatic location names",
       "Import Activities",
+      "WORLD PLACES",
       "SATELLITE KEY",
       "Map tile cache",
     ]);
@@ -185,6 +187,7 @@ describe("SettingsPage tabs", () => {
       "Automatic location names",
       "Import Activities",
       "Runkeeper import",
+      "WORLD PLACES",
       "SATELLITE KEY",
       "Map tile cache",
     ]);
@@ -462,6 +465,7 @@ describe("SettingsPage tabs", () => {
         "Тренировок на странице",
         "Автоматические названия мест",
         "Импорт тренировок",
+        "WORLD PLACES",
         "SATELLITE KEY",
         "Кэш карты",
       ]);

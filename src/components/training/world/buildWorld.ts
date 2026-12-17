@@ -4,6 +4,8 @@ import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
+import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
+import { buildingBlocks } from "./buildings";
 import { CORRIDOR, FAR_MARGIN, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
 
@@ -12,6 +14,10 @@ const NEAR_ZOOM = 13;
 const FAR_ZOOM = 10;
 /** Stations in one piece of the world: 320 m of road. */
 const CHUNK = 64;
+/** Places are asked for this far around the road, metres. */
+const PLACES_MARGIN = Math.max(BUILDING_REACH, CORRIDOR);
+/** Buildings are drawn in pieces this wide, metres. */
+const BLOCK = 512;
 /** Trees farther than this from the camera are not drawn, metres. */
 const TREE_VIEW = 2600;
 
@@ -26,6 +32,9 @@ export interface BuildStats {
   chunks: number;
   /** The ground's squares. */
   squares: number;
+  /** The buildings drawn, and the tiles of places that told of them. */
+  buildings: number;
+  placeTiles: number;
   roadKm: number;
 }
 
@@ -33,6 +42,8 @@ export interface World {
   group: Group;
   road: Road;
   ground: Ground;
+  /** What stands where: from the map, or from the terrain alone. */
+  places: Places;
   stats: BuildStats;
   /** Show the trees near the camera only. */
   look(x: number, z: number): void;
@@ -45,13 +56,16 @@ const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => r
  * ground cut and filled under it, trees by rule. It grows chunk by chunk
  * from the course's start, a frame's worth at a time, into `world.group`;
  * `ready` is called once the road and the terrain stand, before the meshes.
- * `gone` stops it (the view closed). */
+ * `gone` stops it (the view closed). `fetchPlaces` brings what stands
+ * where from the map (#436); without it, or where it brings nothing, the
+ * terrain alone tells. */
 export async function buildWorld(
   points: CourseSample[],
   fetchTile: TileFetch,
   anisotropy: number,
   gone: () => boolean,
   ready: (world: World) => void,
+  fetchPlacesTile: PlacesFetch | null = null,
 ): Promise<World | null> {
   let lat = 0;
   let lon = 0;
@@ -82,7 +96,9 @@ export async function buildWorld(
     for (let y = Math.floor(tileY(toLat(f, z0 - FAR_MARGIN), FAR_ZOOM)); y <= ty1; y++) farTiles.add(`${x}/${y}`);
   }
   const nearTiles = tilesAround(f, NEAR_ZOOM, road.x, road.z, CORRIDOR + 200, 10);
-  const [nearCame, farCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile, 8, gone), loadTiles(far, farTiles, fetchTile, 8, gone)]);
+  // The places a little past the buildings' reach: a wood's edge is seen from afar.
+  const placeTiles = fetchPlacesTile ? fetchPlaces(tilesAround(f, PLACES_ZOOM, road.x, road.z, PLACES_MARGIN, 10), fetchPlacesTile, 6, gone) : Promise.resolve<PlacesTile[]>([]);
+  const [nearCame, farCame, placesCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile, 8, gone), loadTiles(far, farTiles, fetchTile, 8, gone), placeTiles]);
   if (gone()) return null;
   const tilesMs = performance.now() - t0;
 
@@ -92,6 +108,19 @@ export async function buildWorld(
   });
   const index = new RoadIndex(road);
   const ground = new Ground(near, far, road, index);
+  // Where the map did not tell (a tile that did not come, the far hills),
+  // the terrain does.
+  const terrain = new TerrainPlaces(ground);
+  let read = performance.now();
+  const breathe = async () => {
+    if (performance.now() - read < 10) return;
+    await frame();
+    read = performance.now();
+  };
+  const places: Places = (await readPlaces(f, index, placesCame, terrain, breathe)) ?? terrain;
+  // The view may have closed in a frame given while they were read.
+  if (gone()) return null;
+  ground.places = places;
 
   const group = new Group();
   const groundMat = new MeshLambertMaterial({ vertexColors: true });
@@ -100,7 +129,7 @@ export async function buildWorld(
   const models = treeModels();
   const geometries: BufferGeometry[] = [models.conifer, models.broadleaf];
   const woods: InstancedMesh[] = [];
-  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, roadKm: (road.n * 5) / 1000 };
+  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
   const add = (g: BufferGeometry, material: MeshLambertMaterial) => {
     geometries.push(g);
     stats.triangles += g.index!.count / 3;
@@ -108,11 +137,13 @@ export async function buildWorld(
     mesh.matrixAutoUpdate = false;
     mesh.receiveShadow = true;
     group.add(mesh);
+    return mesh;
   };
   const world: World = {
     group,
     road,
     ground,
+    places,
     stats,
     look(x, z) {
       for (const w of woods) {
@@ -145,6 +176,21 @@ export async function buildWorld(
     if (leaves.length === 0) continue;
     add(gridTile(leaves, ground, index), groundMat);
     stats.squares += leaves.length;
+    await pause();
+    if (gone()) {
+      world.dispose();
+      return null;
+    }
+  }
+  // The buildings, in pieces: one out of the camera's sight is not drawn.
+  const blocks = new Map<string, Building[]>();
+  for (const building of places.buildings) {
+    const key = `${Math.floor(building.ring[0] / BLOCK)}/${Math.floor(building.ring[1] / BLOCK)}`;
+    blocks.set(key, [...(blocks.get(key) ?? []), building]);
+  }
+  for (const block of blocks.values()) {
+    add(buildingBlocks(block, (x, z) => ground.height(x, z)), groundMat).castShadow = true;
+    stats.buildings += block.length;
     await pause();
     if (gone()) {
       world.dispose();

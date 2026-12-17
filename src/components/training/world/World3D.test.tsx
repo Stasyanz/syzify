@@ -84,11 +84,13 @@ const span = { start: 0, finish: 300 };
 
 let groundY = 0;
 let seaLevel = 0;
+let placesFrom: "osm" | "terrain" = "terrain";
 function fakeWorld() {
   const world = {
     group: new Group(),
     road: layRoad(points, f),
     ground: { height: () => groundY, sea: seaLevel },
+    places: { source: placesFrom },
     stats: { tiles: 3, tilesMs: 12, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     look: vi.fn(),
     dispose: vi.fn(),
@@ -125,6 +127,7 @@ beforeEach(() => {
   clock = 1000;
   groundY = 0;
   seaLevel = 0;
+  placesFrom = "terrain";
   frame = null;
   h.noWebGL = false;
   h.renderers.length = 0;
@@ -502,4 +505,65 @@ it("takes a new cadence when nothing else of the report has changed", async () =
   const two = lastPose()[0];
   await step(100);
   expect(lastPose()[0] - two).toBeCloseTo(0.2 * 2 * Math.PI, 5);
+});
+
+it("asks the app for the tiles of places, and takes a tile that did not come as none (#436)", async () => {
+  const asked = vi.fn((..._args: unknown[]) => new Promise(() => {}));
+  h.build = asked;
+  const fetched = vi.fn(async (_url: string) => ({ ok: true, status: 200, arrayBuffer: async () => new Uint8Array([0x1a, 0, 7]).buffer }));
+  vi.stubGlobal("fetch", fetched);
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  const places = asked.mock.calls[0][5] as (zoom: number, x: number, y: number) => Promise<Uint8Array | null>;
+  expect([...(await places(14, 8, 9))!]).toEqual([0x1a, 0, 7]);
+  expect(fetched.mock.calls[0][0]).toMatch(/places\/14\/8\/9$/);
+  // Offline, or no such tile: the app answers that there is none, and is asked for the next.
+  fetched.mockResolvedValueOnce({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) });
+  expect(await places(14, 8, 10)).toBeNull();
+  expect(await places(14, 8, 11)).not.toBeNull();
+  expect(fetched).toHaveBeenCalledTimes(3);
+  // Refused: the places are off. This world asks no more.
+  fetched.mockResolvedValueOnce({ ok: false, status: 403, arrayBuffer: async () => new ArrayBuffer(0) });
+  expect(await places(14, 8, 12)).toBeNull();
+  expect(await places(14, 8, 13)).toBeNull();
+  expect(fetched).toHaveBeenCalledTimes(4);
+  // The next world asks anew: the switch may have been turned since.
+  cleanup();
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  const next = asked.mock.calls[1][5] as typeof places;
+  expect(await next(14, 8, 13)).not.toBeNull();
+});
+
+it("builds with the places it is given, anew when they change, and from the terrain alone when given none", () => {
+  const asked = vi.fn((..._args: unknown[]) => new Promise(() => {}));
+  h.build = asked;
+  const mine = vi.fn(async () => null);
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchPlaces={mine} />);
+  expect(asked.mock.calls[0][5]).toBe(mine);
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchPlaces={null} />);
+  expect(asked.mock.calls.length).toBe(2);
+  expect(asked.mock.calls[1][5]).toBeNull();
+});
+
+it("credits the map once the world is placed from it, and the terrain always", async () => {
+  const credit = () => screen.getByTestId("world-credit");
+  const links = () => [...credit().querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  // From the terrain alone: its tiles' makers, and no one else.
+  expect(links()).toEqual([["Mapzen", "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"]]);
+  expect(credit().getAttribute("translate")).toBe("no");
+  view.unmount();
+
+  placesFrom = "osm";
+  builds(fakeWorld());
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  expect(links()).toEqual([
+    ["OpenStreetMap", "https://www.openstreetmap.org/copyright"],
+    ["OpenFreeMap", "https://openfreemap.org"],
+    ["OpenMapTiles", "https://www.openmaptiles.org"],
+    ["Mapzen", "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"],
+  ]);
+  expect(credit().textContent).toContain("© OpenStreetMap");
 });

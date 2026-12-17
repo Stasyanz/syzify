@@ -45,6 +45,13 @@ by hand.
     data courtesy of the U.S. Geological Survey.
   Changes: the sources were merged and resampled into tiles by Mapzen;
   Syzify draws the relief with vertical exaggeration. Not for navigation.
+- What stands where in the generated 3D world (woods, fields, water,
+  buildings), when the user has turned it on: vector tiles by OpenFreeMap
+  (https://openfreemap.org), in the OpenMapTiles schema © OpenMapTiles
+  (https://www.openmaptiles.org), fetched on demand, not bundled. Map data
+  © OpenStreetMap contributors, under the Open Database License
+  (https://www.openstreetmap.org/copyright). Changes: Syzify reads the
+  shapes into a grid of ground cover and draws buildings as plain blocks.
 
 ## (Apache-2.0 OR MIT) AND BSD-3-Clause (1)
 
@@ -175,7 +182,7 @@ by hand.
 - **tinyqueue 3.0.0** (npm) — Copyright (c) 2017, Vladimir Agafonkin
 - **untrusted 0.9.0** (crates.io) — Copyright 2015-2016 Brian Smith.
 
-## MIT (673)
+## MIT (674)
 
 - **@kurkle/color 0.3.4** (npm) — Copyright (c) 2018-2024 Jukka Kurkela
 - **@mapbox/jsonlint-lines-primitives 2.0.3** (npm) — Copyright (c) 2012 Zachary Carter
@@ -679,6 +686,7 @@ by hand.
 - **thiserror-impl 1.0.69** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright the thiserror-impl authors (David Tolnay <dtolnay@gmail.com>)
 - **thiserror-impl 2.0.18** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright the thiserror-impl authors (David Tolnay <dtolnay@gmail.com>)
 - **thread_local 1.1.9** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) 2016 The Rust Project Developers
+- **three 0.187.0** (npm) — Copyright © 2010-2026 three.js authors
 - **time 0.3.47** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) Jacob Pratt et al.
 - **time-core 0.1.8** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) Jacob Pratt et al.
 - **time-macros 0.2.27** (crates.io) — licensed `MIT OR Apache-2.0` — Copyright (c) Jacob Pratt et al.

@@ -25,6 +25,9 @@ export const en = {
   "settings.general.geocoding": "Automatic location names",
   "settings.general.geocodingHint":
     "Look up a city name for each imported activity via nominatim.openstreetmap.org — the activity's start coordinates are sent to that OpenStreetMap service. When off, nothing is sent; searching a location by name when editing an activity uses the same service.",
+  "settings.world.places": "Real places in the 3D world",
+  "settings.world.placesHint":
+    "Draws woods, water and buildings where they really are along a course. Fetches map tiles for the course's area from tiles.openfreemap.org (OpenStreetMap data), which tells that server where the course is. Off, the world is drawn from the terrain alone.",
   "settings.general.import": "Import Activities",
   "settings.general.importHint": "Drop GPX/FIT/TCX files anywhere in the app to import",
   "settings.general.sourceImport": "{name} import",

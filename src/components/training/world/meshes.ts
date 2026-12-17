@@ -162,7 +162,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
         normal[v * 3] = gx / len;
         normal[v * 3 + 1] = 1 / len;
         normal[v * 3 + 2] = gz / len;
-        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT }, ground.sea), v * 3);
+        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT, cover: ground.cover(x, z) }, ground.sea), v * 3);
         v++;
       }
     }
@@ -326,7 +326,7 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
       normal[k + 1] = 1 / len;
       normal[k + 2] = gz / len;
       // Slopes look gentler on a coarse grid: count them steeper for rock.
-      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity }, ground.sea), k);
+      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity, cover: ground.cover(x, z) }, ground.sea), k);
       k += 3;
     }
   }

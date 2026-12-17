@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   NeutralToneMapping,
   PCFSoftShadowMap,
@@ -20,6 +20,7 @@ import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { skyDome } from "./meshes";
+import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { placeAt } from "./road";
 
@@ -51,6 +52,20 @@ const ZENITH = new Color(0x4f86c6);
 /** A terrain tile from the app's own cache, as the 3D view takes them. */
 const appTile: TileFetch = (zoom, x, y) => fetchTerrarium(`${protocolBase("tile")}dem/${zoom}/${x}/${y}.png`);
 
+/** The tiles of places from the app, for one world: they come only if the
+ * user allowed OpenStreetMap to be asked (the backend holds the switch).
+ * Refused once, it is not asked again: the switch is off, and a course's
+ * hundred tiles need not each be told so. */
+function appPlaces(): PlacesFetch {
+  let off = false;
+  return async (zoom, x, y) => {
+    if (off) return null;
+    const response = await fetch(`${protocolBase("tile")}places/${zoom}/${x}/${y}`);
+    if (response.status === 403) off = true;
+    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+  };
+}
+
 /** What a flight along the whole course measured. */
 export interface FlightReport {
   build: BuildStats;
@@ -77,6 +92,8 @@ export interface World3DProps {
   onFail: (why: string) => void;
   /** The terrain's tiles from elsewhere than the app's cache (the spike's page). */
   fetchTile?: TileFetch;
+  /** The tiles of places likewise (left out: the app's); null for the terrain alone. */
+  fetchPlaces?: PlacesFetch | null;
   /** Fly the course at this speed, m/s, in place of the ride, and measure. */
   fly?: number;
   onFlown?: (report: FlightReport) => void;
@@ -84,7 +101,9 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, fly, onFlown }: World3DProps) {
+  // Whose data the world shows: the map's is credited once it is drawn from.
+  const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const note = useRef<HTMLPreElement>(null);
   const fail = useRef(onFail);
@@ -161,7 +180,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         scene.add(w.group);
         // For the spike's page: the world, to look into from the console.
         if (import.meta.env.DEV) (globalThis as { __world?: World }).__world = w;
+        setFromMap(w.places.source === "osm");
       },
+      fetchPlaces === undefined ? appPlaces() : fetchPlaces,
     )
       .then((w) => {
         built = w !== null;
@@ -326,11 +347,19 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       renderer.domElement.remove();
     };
     // A new course or flight rebuilds the world; the rider moves within it.
-  }, [points, window.start, window.finish, fetchTile, fly]);
+  }, [points, window.start, window.finish, fetchTile, fetchPlaces, fly]);
 
   return (
     <div className={`relative overflow-hidden isolate ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 360 }} data-testid="world-3d">
       <div ref={box} style={{ position: "absolute", inset: 0 }} />
+      <p className="absolute bottom-1 right-1 m-0 rounded bg-black/45 px-1.5 py-0.5 text-[10px] leading-snug text-white [&_a]:text-white [&_a]:underline" translate="no" data-testid="world-credit">
+        {fromMap && (
+          <>
+            © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · <a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openmaptiles.org">OpenMapTiles</a> ·{" "}
+          </>
+        )}
+        <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen</a>
+      </p>
       <pre ref={note} className="absolute top-2 left-2 m-0 rounded bg-black/55 px-2 py-1 text-[11px] leading-snug text-white" style={{ fontFamily: "ui-monospace, Menlo, monospace" }} />
     </div>
   );

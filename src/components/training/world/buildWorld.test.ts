@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
-import { InstancedMesh, Mesh } from "three";
+import { InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { buildWorld, type World } from "./buildWorld";
+import { square, vectorTile } from "../../../test/vectorTile";
 import { TILE } from "./dem";
+import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
+import { Cover } from "./places";
 
 // A canvas that draws nowhere: the asphalt's pattern is painted on one.
 beforeEach(() => {
@@ -156,4 +159,240 @@ it("shows a wood by its own size, and lets the woods and the asphalt's picture g
   asphalt.map!.addEventListener("dispose", gone);
   world.dispose();
   expect(gone).toHaveBeenCalledTimes(2);
+});
+
+/** The frame `buildWorld` makes for `course(...)`: its middle. */
+const mid = frameAt(45, 7 + 300 / 78_710);
+/** A tile of places that tells, whatever tile is asked, of the same country:
+ * a wood north of the road, a lake south of it, a village of six houses
+ * along it in a town's ground. Metres of the world, x from, z from, x to, z to. */
+const WOOD = [-300, -400, 0, -100];
+const LAKE = [-200, 150, 0, 350];
+const TOWN = [20, 10, 290, 90];
+const HOUSES = Array.from({ length: 6 }, (_, i) => [40 + i * 40, 30, 52 + i * 40, 44]);
+function country(zoom: number, tx: number, ty: number): Uint8Array {
+  const u = (x: number) => tileX(toLon(mid, x), zoom) - tx;
+  const v = (z: number) => tileY(toLat(mid, z), zoom) - ty;
+  const ring = ([x0, z0, x1, z1]: number[]) => square(u(x0), v(z0), u(x1), v(z1));
+  return vectorTile([
+    { name: "landcover", extent: 65536, features: [{ type: 3, tags: { class: "wood" }, rings: [ring(WOOD)] }] },
+    { name: "water", extent: 65536, features: [{ type: 3, tags: { class: "lake" }, rings: [ring(LAKE)] }] },
+    { name: "landuse", extent: 65536, features: [{ type: 3, tags: { class: "residential" }, rings: [ring(TOWN)] }] },
+    { name: "building", extent: 65536, features: [{ type: 3, tags: { render_height: 8 }, rings: HOUSES.map(ring) }] },
+  ]);
+}
+const within = ([x0, z0, x1, z1]: number[], x: number, z: number) => x >= x0 && x < x1 && z >= z0 && z < z1;
+/** Where the world's trees stand. */
+function treesOf(world: World): Vector3[] {
+  const out: Vector3[] = [];
+  const m = new Matrix4();
+  for (const wood of world.group.children.filter((c): c is InstancedMesh => c instanceof InstancedMesh)) {
+    for (let i = 0; i < wood.count; i++) {
+      wood.getMatrixAt(i, m);
+      out.push(new Vector3().setFromMatrixPosition(m));
+    }
+  }
+  return out;
+}
+
+it("places a course's world from the map: a wood, a village and water where they are (#436)", async () => {
+  const places = vi.fn(async (zoom: number, x: number, y: number) => country(zoom, x, y));
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places))!;
+  expect(world.places.source).toBe("osm");
+  // The tiles of places are asked at their own zoom, once each.
+  expect(places).toHaveBeenCalledWith(14, expect.any(Number), expect.any(Number));
+  expect(world.stats.placeTiles).toBe(places.mock.calls.length);
+  expect(world.stats.placeTiles).toBeGreaterThan(0);
+  expect(world.places.coverAt(-150, -250)).toBe(Cover.Wood);
+  expect(world.places.coverAt(-100, 250)).toBe(Cover.Water);
+  expect(world.places.coverAt(150, 80)).toBe(Cover.Town);
+  expect(world.places.coverAt(150, -250)).toBe(Cover.None);
+
+  // The village: its six houses, each once whatever tiles told of it, drawn and casting shadows.
+  expect(world.places.buildings.length).toBe(6);
+  expect(world.stats.buildings).toBe(6);
+  const cast = world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.castShadow) as Mesh[];
+  expect(cast.length).toBe(1);
+  const blocks = cast[0].geometry;
+  blocks.computeBoundingBox();
+  expect(blocks.boundingBox!.min.x).toBeCloseTo(40, 0);
+  expect(blocks.boundingBox!.max.x).toBeCloseTo(252, 0);
+  // On the ground at 500 m, 8 m high.
+  expect(blocks.boundingBox!.max.y).toBeCloseTo(508, 0);
+  expect(blocks.boundingBox!.min.y).toBeLessThan(500);
+
+  // The trees: thick in the wood, none in the lake nor in a house, few on the open ground.
+  const trees = treesOf(world);
+  expect(trees.length).toBe(world.stats.trees);
+  const inWood = trees.filter((t) => within(WOOD, t.x, t.z)).length;
+  const open = trees.filter((t) => within([0, -400, 300, -100], t.x, t.z)).length;
+  // 90 000 m² of wood in cells of 121 m²: some 740 cells, well over half of them planted.
+  expect(inWood).toBeGreaterThan(350);
+  expect(open).toBeLessThan(80);
+  expect(trees.filter((t) => within(LAKE, t.x, t.z)).length).toBe(0);
+  expect(trees.filter((t) => HOUSES.some((h) => within(h, t.x, t.z))).length).toBe(0);
+  world.dispose();
+});
+
+it("places the world from the terrain alone where the map is not asked or tells nothing", async () => {
+  const unasked = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}))!;
+  expect(unasked.places.source).toBe("terrain");
+  expect(unasked.stats.placeTiles).toBe(0);
+  expect(unasked.stats.buildings).toBe(0);
+  expect(unasked.ground.places).toBe(unasked.places);
+  unasked.dispose();
+  // Not allowed, or offline: no tile comes. And what comes is no tile.
+  for (const nothing of [async () => null, async () => new TextEncoder().encode("Bad gateway")]) {
+    const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, nothing))!;
+    expect(world.places.source).toBe("terrain");
+    expect(world.stats.buildings).toBe(0);
+    expect(world.stats.trees).toBeGreaterThan(100);
+    world.dispose();
+  }
+});
+
+it("stops among the buildings when the view is gone", async () => {
+  let seen: World | null = null;
+  const gone = () => (seen?.stats.buildings ?? 0) > 0;
+  expect(await buildWorld(course(500), tilesAt(500), 1, gone, (w) => (seen = w), async (zoom, x, y) => country(zoom, x, y))).toBeNull();
+  // The houses were in; no piece of the road yet.
+  expect(seen!.stats.buildings).toBe(6);
+  expect(seen!.stats.chunks).toBe(0);
+});
+
+/** The ground's meshes that carry colours: the far hills first, then the squares and the verges. */
+function grounds(world: World): Mesh[] {
+  const all = world.group.children.filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh) && !c.castShadow && c.geometry.hasAttribute("color"));
+  return all.filter((m) => m.material === all[0].material);
+}
+
+it("asks for the places as far out as the ground is drawn, and lets the terrain tell where no tile came", async () => {
+  const tileOf = (x: number, z: number) => `${Math.floor(tileX(toLon(mid, x), 14))}/${Math.floor(tileY(toLat(mid, z), 14))}`;
+  const home = tileOf(150, 0);
+  const asked = new Set<string>();
+  const places = async (zoom: number, x: number, y: number) => {
+    asked.add(`${x}/${y}`);
+    // Only the tile the road is in comes.
+    return `${x}/${y}` === home ? country(zoom, x, y) : null;
+  };
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places))!;
+  // 1500 m to each side of the road: the ground's own corridor.
+  for (const z of [-1450, -1000, 0, 1000, 1450]) for (const x of [-1450, 0, 300, 1750]) expect(asked.has(tileOf(x, z))).toBe(true);
+  expect(world.stats.placeTiles).toBe(1);
+  expect(world.places.source).toBe("osm");
+  // In the tile that came the map is believed: open ground where it tells of nothing.
+  expect(world.places.mapped(150, -250)).toBe(true);
+  expect(world.places.coverAt(150, -250)).toBe(Cover.None);
+  // Elsewhere the terrain tells: a wood or a meadow at 500 m, never nothing.
+  let far = 0;
+  for (let x = -20000; x <= 20000; x += 2500) {
+    for (let z = -20000; z <= 20000; z += 2500) {
+      if (world.places.mapped(x, z)) continue;
+      far++;
+      expect([Cover.Wood, Cover.Meadow]).toContain(world.places.coverAt(x, z));
+    }
+  }
+  expect(far).toBeGreaterThan(200);
+  world.dispose();
+});
+
+it("colours the ground by its cover, the squares by the road and the far hills alike", async () => {
+  // A wood over all the country north of the road, whatever tile tells of it.
+  const wooded = async (zoom: number, tx: number, ty: number) => {
+    const u = (x: number) => tileX(toLon(mid, x), zoom) - tx;
+    const v = (z: number) => tileY(toLat(mid, z), zoom) - ty;
+    return vectorTile([{ name: "landcover", extent: 65536, features: [{ type: 3, tags: { class: "wood" }, rings: [square(u(-9000), v(-9000), u(9000), v(-200))] }] }]);
+  };
+  const plain = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}))!;
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, wooded))!;
+  const before = grounds(plain);
+  const after = grounds(world);
+  expect(after.length).toBe(before.length);
+  expect(after.length).toBeGreaterThan(2);
+  /** Of a mesh's corners in the wood: how many, and how many are darker than without the map. */
+  const darker = (i: number) => {
+    const p = after[i].geometry.getAttribute("position");
+    const was = before[i].geometry.getAttribute("color");
+    const now = after[i].geometry.getAttribute("color");
+    let inWood = 0;
+    let dark = 0;
+    for (let k = 0; k < p.count; k++) {
+      if (Math.abs(p.getX(k)) > 1400 || p.getZ(k) > -300 || p.getZ(k) < -1400) continue;
+      inWood++;
+      const sum = (c: typeof now) => c.getX(k) + c.getY(k) + c.getZ(k);
+      // Never lighter: where the terrain had a wood of its own, the same.
+      expect(sum(now)).toBeLessThanOrEqual(sum(was) + 1e-6);
+      if (sum(now) < sum(was) - 0.02) dark++;
+    }
+    return { inWood, dark };
+  };
+  // The far hills.
+  const hills = darker(0);
+  expect(hills.inWood).toBeGreaterThan(3);
+  expect(hills.dark).toBeGreaterThan(hills.inWood * 0.25);
+  // The squares by the road.
+  const squares = after.slice(1).map((_, i) => darker(i + 1)).filter((s) => s.inWood > 0);
+  expect(squares.length).toBeGreaterThan(0);
+  const all = squares.reduce((sum, s) => ({ inWood: sum.inWood + s.inWood, dark: sum.dark + s.dark }), { inWood: 0, dark: 0 });
+  expect(all.dark).toBeGreaterThan(all.inWood * 0.25);
+  plain.dispose();
+  world.dispose();
+});
+
+it("draws the buildings in pieces of the country, each its own shape", async () => {
+  // Two houses 500 m apart along the road's line: on either side of a piece's edge.
+  const two = async (zoom: number, tx: number, ty: number) => {
+    const u = (x: number) => tileX(toLon(mid, x), zoom) - tx;
+    const v = (z: number) => tileY(toLat(mid, z), zoom) - ty;
+    const house = (x: number) => square(u(x), v(30), u(x + 12), v(44));
+    return vectorTile([{ name: "building", extent: 65536, features: [{ type: 3, tags: {}, rings: [house(100), house(600)] }] }]);
+  };
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, two))!;
+  expect(world.stats.buildings).toBe(2);
+  const cast = world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.castShadow);
+  expect(cast.length).toBe(2);
+  world.dispose();
+});
+
+it("gives the browser its frames while the tiles of places are read", async () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (clock += 20));
+  const frames = vi.fn((f: FrameRequestCallback) => {
+    setTimeout(() => f(clock));
+    return 1;
+  });
+  vi.stubGlobal("requestAnimationFrame", frames);
+  const before = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}))!;
+  const without = frames.mock.calls.length;
+  frames.mockClear();
+  // No houses in these tiles: the build itself is as long as without them.
+  const empty = async () => vectorTile([{ name: "water", features: [] }]);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, empty))!;
+  vi.unstubAllGlobals();
+  // A frame after each tile read, over those the rest of the build takes.
+  expect(world.stats.placeTiles).toBeGreaterThan(0);
+  expect(frames.mock.calls.length).toBe(without + world.stats.placeTiles);
+  before.dispose();
+  world.dispose();
+});
+
+it("stops when the view closes in a frame given while the places are read", async () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (clock += 20));
+  let closed = false;
+  let frames = 0;
+  // The terrain's tiles need no frame: the first one is given among the tiles of places.
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => {
+    frames++;
+    closed = true;
+    setTimeout(() => f(clock));
+    return 1;
+  });
+  const ready = vi.fn();
+  const built = await buildWorld(course(500), tilesAt(500), 1, () => closed, ready, async (zoom, x, y) => country(zoom, x, y));
+  vi.unstubAllGlobals();
+  expect(built).toBeNull();
+  // Nothing was handed to a view that is gone.
+  expect(ready).not.toHaveBeenCalled();
+  expect(frames).toBeGreaterThan(0);
 });

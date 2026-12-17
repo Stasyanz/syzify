@@ -1,5 +1,6 @@
 import type { HeightField } from "./dem";
 import { fbm, hash2, lerp, smoothstep } from "./geo";
+import { Cover, type Places } from "./places";
 import { SHOULDER, type Road, type RoadIndex } from "./road";
 
 export { SHOULDER };
@@ -36,6 +37,9 @@ export interface Spot {
   gz: number;
   /** Metres to the road, or `BLEND_OUT` and beyond as one. */
   road: number;
+  /** What covers the ground there (#436); left out where no places are
+   * known, and the terrain's own rule of thumb holds. */
+  cover?: Cover;
 }
 
 /** The ground of the world: the terrain, cut and filled along the road. One
@@ -50,6 +54,8 @@ export class Ground {
   readonly sea: number;
   /** At every fourth station: the road's height over the terrain's. */
   private above: Float32Array;
+  /** What stands where (#436): given once it is known, after the ground. */
+  places: Places | null = null;
 
   constructor(
     private near: HeightField,
@@ -119,7 +125,12 @@ export class Ground {
     const gx = -(this.height(x + eps, z) - y) / eps;
     const gz = -(this.height(x, z + eps) - y) / eps;
     const near = this.index.nearest(x, z, BLEND_OUT);
-    return { y, gx, gz, slope: Math.hypot(gx, gz), road: near ? near.dist : BLEND_OUT };
+    return { y, gx, gz, slope: Math.hypot(gx, gz), road: near ? near.dist : BLEND_OUT, cover: this.cover(x, z) };
+  }
+
+  /** What covers the ground at a place, if the places are known. */
+  cover(x: number, z: number): Cover | undefined {
+    return this.places?.coverAt(x, z);
   }
 }
 
@@ -131,6 +142,44 @@ const ROCK: Rgb = [0.4, 0.38, 0.35];
 const SNOW: Rgb = [0.93, 0.95, 0.97];
 const VERGE: Rgb = [0.47, 0.42, 0.33];
 const SAND: Rgb = [0.72, 0.68, 0.5];
+const FOREST: Rgb = [0.13, 0.24, 0.1];
+const FIELD_A: Rgb = [0.55, 0.5, 0.22];
+const FIELD_B: Rgb = [0.36, 0.45, 0.17];
+const LAWN: Rgb = [0.27, 0.44, 0.16];
+const YARD: Rgb = [0.45, 0.44, 0.36];
+const MARSH: Rgb = [0.24, 0.3, 0.18];
+const WATER: Rgb = [0.16, 0.36, 0.5];
+/** Fields lie in strips this wide, metres, each of its own crop. */
+const FIELD = 90;
+/** Water is drawn no nearer the road than this, metres, and whole from
+ * the second on: the road's bank is dry. */
+const WATER_FROM = 9;
+const WATER_WHOLE = 16;
+
+/** How a cover tints the ground under it. */
+function tint(out: Rgb, cover: Cover, x: number, z: number) {
+  switch (cover) {
+    case Cover.Wood:
+      return mix(out, FOREST, 0.65);
+    case Cover.Scrub:
+      return mix(out, FOREST, 0.3);
+    case Cover.Farmland:
+      return mix(out, hash2(Math.floor(x / FIELD), Math.floor(z / FIELD)) < 0.5 ? FIELD_A : FIELD_B, 0.8);
+    case Cover.Park:
+      return mix(out, LAWN, 0.7);
+    case Cover.Town:
+      return mix(out, YARD, 0.4);
+    case Cover.Wetland:
+      return mix(out, MARSH, 0.7);
+    case Cover.Sand:
+      return mix(out, SAND, 0.9);
+    case Cover.Rock:
+      return mix(out, ROCK, 0.85);
+    case Cover.Ice:
+      return mix(out, SNOW, 0.9);
+    default:
+  }
+}
 
 function mix(out: Rgb, c: Rgb, t: number) {
   out[0] = lerp(out[0], c[0], t);
@@ -144,12 +193,14 @@ export function groundColor(x: number, z: number, spot: Spot, sea = 0): Rgb {
   const out: Rgb = [...GRASS_A];
   mix(out, GRASS_B, fbm(x / 140, z / 140));
   mix(out, DRY, smoothstep(0.5, 0.75, fbm(x / 520 + 40, z / 520 - 12)) * 0.7);
+  if (spot.cover !== undefined) tint(out, spot.cover, x, z);
   // Thin grass and scree toward the heights.
   mix(out, DRY, smoothstep(1800, 2400, spot.y) * 0.5);
   mix(out, ROCK, smoothstep(2200, 2800, spot.y) * 0.6);
   mix(out, SAND, 1 - smoothstep(0.5, 2.5, spot.y - sea));
   mix(out, ROCK, smoothstep(0.55, 0.95, spot.slope));
   mix(out, SNOW, smoothstep(2800, 3150, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(0.9, 1.4, spot.slope)));
+  if (spot.cover === Cover.Water) mix(out, WATER, smoothstep(WATER_FROM, WATER_WHOLE, spot.road));
   mix(out, VERGE, 1 - smoothstep(SHOULDER - 0.5, SHOULDER + 2, spot.road));
   return out;
 }
@@ -173,19 +224,42 @@ export interface Tree {
 export const TREE_CELL = 11;
 /** No tree nearer the road than this. */
 const TREE_CLEAR = 9;
+/** No tree nearer a building than this, metres. */
+const HOUSE_CLEAR = 5;
+/** The share of cells that hold a tree, by what covers the ground. */
+const TREES: Record<Cover, number> = {
+  [Cover.None]: 0.05,
+  [Cover.Town]: 0.1,
+  [Cover.Farmland]: 0.01,
+  [Cover.Meadow]: 0.03,
+  [Cover.Park]: 0.22,
+  [Cover.Scrub]: 0.3,
+  [Cover.Wetland]: 0.1,
+  [Cover.Wood]: 0.85,
+  [Cover.Sand]: 0,
+  [Cover.Rock]: 0,
+  [Cover.Ice]: 0,
+  [Cover.Water]: 0,
+};
 
 /** The tree of the cell (`cx`, `cz`), if the rule plants one: woods in
  * patches, none on a steep slope, by the road, in the sea or above the tree
- * line; conifers take over with height. From the terrain alone (#434). */
+ * line; conifers take over with height. That is the terrain's own rule of
+ * thumb (#434); where the places are known (#436) the cover says how thick
+ * the trees stand: a wood, a park, a field. */
 export function treeIn(cx: number, cz: number, ground: Ground): Tree | null {
   const x = (cx + hash2(cx * 3 + 1, cz * 5 + 2)) * TREE_CELL;
   const z = (cz + hash2(cx * 7 + 3, cz * 11 + 4)) * TREE_CELL;
-  const woods = smoothstep(0.42, 0.62, fbm(x / 260, z / 260));
-  const density = 0.04 + woods * 0.8;
+  const cover = ground.cover(x, z);
+  const density = cover === undefined ? 0.04 + smoothstep(0.42, 0.62, fbm(x / 260, z / 260)) * 0.8 : TREES[cover];
   if (hash2(cx, cz) >= density) return null;
+  // Not in a house, nor against its wall.
+  const places = ground.places;
+  if (places && [[0, 0], [HOUSE_CLEAR, 0], [-HOUSE_CLEAR, 0], [0, HOUSE_CLEAR], [0, -HOUSE_CLEAR]].some(([dx, dz]) => places.builtAt(x + dx, z + dz))) return null;
   const spot = ground.spot(x, z, 4);
   if (spot.road < TREE_CLEAR || spot.slope > 0.75 || spot.y < ground.sea + 1.5) return null;
-  const high = smoothstep(TREE_THIN, TREE_LINE, spot.y);
+  // The map knows where the woods end; the terrain alone has the tree line.
+  const high = places?.mapped(x, z) ? 0 : smoothstep(TREE_THIN, TREE_LINE, spot.y);
   if (hash2(cx + 91, cz - 37) < high) return null;
   const pick = hash2(cx - 13, cz + 57);
   return {

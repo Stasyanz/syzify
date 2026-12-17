@@ -18,6 +18,9 @@ export const it: Messages = {
   "settings.general.geocoding": "Nomi automatici dei luoghi",
   "settings.general.geocodingHint":
     "Cerca il nome della città di ogni attività importata tramite nominatim.openstreetmap.org: le coordinate di partenza dell'attività vengono inviate a quel servizio di OpenStreetMap. Se disattivato, non viene inviato nulla; la ricerca di un luogo per nome durante la modifica di un'attività usa lo stesso servizio.",
+  "settings.world.places": "Luoghi reali nel mondo 3D",
+  "settings.world.placesHint":
+    "Disegna boschi, acqua ed edifici dove sono davvero lungo il percorso. Scarica le tessere della mappa per la zona del percorso da tiles.openfreemap.org (dati OpenStreetMap): quel server viene così a sapere dove passa il percorso. Se disattivato, il mondo è disegnato dal solo rilievo.",
   "settings.general.import": "Importa attività",
   "settings.general.importHint": "Trascina file GPX/FIT/TCX in un punto qualsiasi dell'app per importarli",
   "settings.general.sourceImport": "Importazione da {name}",

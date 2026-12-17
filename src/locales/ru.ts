@@ -18,6 +18,9 @@ export const ru: Messages = {
   "settings.general.geocoding": "Автоматические названия мест",
   "settings.general.geocodingHint":
     "Определять город каждой импортированной тренировки через nominatim.openstreetmap.org — этому сервису OpenStreetMap отправляются координаты старта. Если выключено, ничего не отправляется; поиск места по названию при редактировании тренировки идёт через тот же сервис.",
+  "settings.world.places": "Настоящие места в 3D-мире",
+  "settings.world.placesHint":
+    "Рисует леса, воду и здания там, где они есть на самом деле вдоль трассы. Загружает тайлы карты для района трассы с tiles.openfreemap.org (данные OpenStreetMap): этому серверу становится известно, где проходит трасса. Если выключено, мир строится по одному рельефу.",
   "settings.general.import": "Импорт тренировок",
   "settings.general.importHint": "Перетащите файлы GPX/FIT/TCX в любое место приложения",
   "settings.general.sourceImport": "Импорт из {name}",

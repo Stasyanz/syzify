@@ -33,6 +33,7 @@ use tauri::Manager;
 use error::CommandError;
 use state::AppState;
 use maps::tile_cache;
+use maps::places;
 use maps::satellite::{self, TileError};
 
 fn ensure_vault_dirs(vault_path: &Path) -> Result<(), CommandError> {
@@ -863,7 +864,7 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
 
     // One list: the layers `tile_upstream_url` knows (#408 — a second list
     // of names once refused a layer the URL table had).
-    if layer != satellite::LAYER && tile_upstream_url(layer, 0, 0, 0).is_err() {
+    if layer != satellite::LAYER && layer != places::LAYER && tile_upstream_url(layer, 0, 0, 0).is_err() {
         return Err(format!("Unknown tile layer: {}", layer));
     }
     Ok((layer.to_string(), z, x, y))
@@ -878,9 +879,9 @@ fn parse_tile_uri(uri: &str) -> Result<(String, u32, u32, u32), String> {
 fn tile_response(tile: Result<Tile, TileError>) -> tauri::http::Response<Vec<u8>> {
     let answer = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
     match tile {
-        Ok(Tile { data, keep }) => answer
+        Ok(Tile { data, keep, vector }) => answer
             .status(200)
-            .header("Content-Type", if data.starts_with(&[0xFF, 0xD8]) { "image/jpeg" } else { "image/png" })
+            .header("Content-Type", if vector { "application/vnd.mapbox-vector-tile" } else if data.starts_with(&[0xFF, 0xD8]) { "image/jpeg" } else { "image/png" })
             .header("Cache-Control", if keep { "max-age=86400" } else { "no-store" })
             .body(data),
         Err(TileError::Refused { code, message }) => answer
@@ -897,22 +898,34 @@ fn tile_response(tile: Result<Tile, TileError>) -> tauri::http::Response<Vec<u8>
 struct Tile {
     data: Vec<u8>,
     keep: bool,
+    /// Shapes, not a picture: the places of the 3D world (#436).
+    vector: bool,
 }
 
 /// Handle a tile://localhost/{layer}/{z}/{x}/{y} request.
 /// Checks cache first, downloads from upstream if not cached.
 /// The satellite (`esri`, #418) has a key, times and refusals of its own.
 fn handle_tile_request(state: &AppState, satellite_base: &str, uri: &str) -> Result<Tile, TileError> {
+    tile_from(state, satellite_base, places::ABOUT, uri)
+}
+
+/// The same, with the address that tells of the tiles of places given: a test's own.
+fn tile_from(state: &AppState, satellite_base: &str, places_about: &str, uri: &str) -> Result<Tile, TileError> {
     let (layer, z, x, y) = parse_tile_uri(uri).map_err(TileError::None)?;
     let tiles_dir = state.vault_path.join("tiles");
     if layer == satellite::LAYER {
         let key = commands::tiles::satellite_key_stamped(state).map_err(TileError::None)?;
         let (key, stamp) = key.ok_or_else(|| TileError::Refused { code: 499, message: "no key".into() })?;
         let data = satellite::tile(satellite_base, &tiles_dir, &state.db, (&key, &stamp), (z, x, y))?;
-        return Ok(Tile { data, keep: false });
+        return Ok(Tile { data, keep: false, vector: false });
+    }
+    if layer == places::LAYER {
+        // Kept by us alone: turned off, the web view must not go on showing them.
+        let data = places::tile(places_about, &tiles_dir, &state.db, (z, x, y))?;
+        return Ok(Tile { data, keep: false, vector: true });
     }
     let data = open_tile(&tiles_dir, &layer, (z, x, y)).map_err(TileError::None)?;
-    Ok(Tile { data, keep: true })
+    Ok(Tile { data, keep: true, vector: false })
 }
 
 /// A tile of a layer open to all: the cache's, else the server's, kept.
@@ -978,7 +991,7 @@ mod tile_tests {
     #[test]
     fn a_tile_and_a_missing_one_are_both_readable_across_origins() {
         let header = |r: &tauri::http::Response<Vec<u8>>, name: &str| r.headers().get(name).map(|v| v.to_str().unwrap().to_string());
-        let tile = tile_response(Ok(Tile { data: vec![1, 2, 3], keep: true }));
+        let tile = tile_response(Ok(Tile { data: vec![1, 2, 3], keep: true, vector: false }));
         assert_eq!((tile.status().as_u16(), tile.body().as_slice()), (200, &[1, 2, 3][..]));
         assert_eq!(header(&tile, "Content-Type").as_deref(), Some("image/png"));
         assert_eq!(header(&tile, "Cache-Control").as_deref(), Some("max-age=86400"));
@@ -988,7 +1001,13 @@ mod tile_tests {
         assert_eq!(header(&missing, "Access-Control-Allow-Origin").as_deref(), Some("*"));
         assert_eq!(header(&missing, "Cache-Control"), None, "asked for again next time");
         // The satellite's: not kept by the web view, a refusal with its code.
-        let satellite = tile_response(Ok(Tile { data: satellite::fake::JPEG.to_vec(), keep: false }));
+        let satellite = tile_response(Ok(Tile { data: satellite::fake::JPEG.to_vec(), keep: false, vector: false }));
+        assert_eq!(header(&satellite, "Content-Type").as_deref(), Some("image/jpeg"));
+        // The 3D world's places (#436): shapes, kept by us alone as well.
+        let places = tile_response(Ok(Tile { data: vec![0x1a, 0], keep: false, vector: true }));
+        assert_eq!(header(&places, "Content-Type").as_deref(), Some("application/vnd.mapbox-vector-tile"));
+        assert_eq!(header(&places, "Cache-Control").as_deref(), Some("no-store"));
+        assert_eq!(header(&places, "Access-Control-Allow-Origin").as_deref(), Some("*"));
         assert_eq!(header(&satellite, "Content-Type").as_deref(), Some("image/jpeg"));
         assert_eq!(header(&satellite, "Cache-Control").as_deref(), Some("no-store"));
         let refused = tile_response(Err(TileError::Refused { code: 498, message: "Token Invalid.".into() }));
@@ -1007,7 +1026,7 @@ mod tile_tests {
         let mut state = crate::test_support::app_state_on(crate::db::test_db());
         state.vault_path = vault.to_path_buf();
         let (base, asked) = esri(vec![("200 OK", "", JPEG)]);
-        let get = |uri: &str| handle_tile_request(&state, &base, uri);
+        let get = |uri: &str| tile_from(&state, &base, "http://127.0.0.1:1/planet", uri);
         assert!(matches!(get("tile://localhost/esri/3/4/2.png"), Err(TileError::Refused { code: 499, .. })));
         satellite::keep_key(&state.db.lock().unwrap(), None, "my-key").unwrap();
         let tile = get("tile://localhost/esri/3/4/2.png").ok().unwrap();
@@ -1018,6 +1037,29 @@ mod tile_tests {
         let tile = get("tile://localhost/osm/3/4/2.png").ok().unwrap();
         assert_eq!((tile.data.as_slice(), tile.keep), (&b"map"[..], true));
         assert!(matches!(get("tile://localhost/nope/3/4/2.png"), Err(TileError::None(_))));
+    }
+
+    /// The places of the 3D world (#436) come only once the user allowed
+    /// OpenStreetMap to be asked, and from what is kept without asking.
+    #[test]
+    fn a_tile_of_places_needs_the_users_word() {
+        let vault = crate::test_support::ScratchDir::new("tile_places");
+        let mut state = crate::test_support::app_state_on(crate::db::test_db());
+        state.vault_path = vault.to_path_buf();
+        // No server stands at these addresses.
+        let get = |uri: &str| tile_from(&state, "http://127.0.0.1:1/tile", "http://127.0.0.1:1/planet", uri);
+        let off = get("tile://localhost/places/14/4/2");
+        assert!(matches!(off, Err(TileError::Refused { code: places::OFF, .. })));
+        // Told to the web view as a refusal, which it reads as "ask no more".
+        assert_eq!(tile_response(off).status(), 403);
+        tile_cache::save_tile(&vault.join("tiles"), places::LAYER, 14, 4, 2, b"shapes").unwrap();
+        db::settings::set_setting(&state.db.lock().unwrap(), places::SETTING, "true").unwrap();
+        let tile = get("tile://localhost/places/14/4/2").ok().unwrap();
+        assert_eq!((tile.data.as_slice(), tile.keep, tile.vector), (&b"shapes"[..], false, true));
+        // The app's own way in, with the real address: a kept tile needs no one asked.
+        let kept = handle_tile_request(&state, "http://127.0.0.1:1/tile", "tile://localhost/places/14/4/2").ok().unwrap();
+        assert_eq!(kept.data, b"shapes");
+        assert_eq!(parse_tile_uri("tile://localhost/places/14/4/2").unwrap().0, places::LAYER);
     }
 
     #[test]

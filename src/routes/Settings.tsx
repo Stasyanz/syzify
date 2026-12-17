@@ -44,6 +44,7 @@ import { MonitoringData } from "../components/settings/MonitoringData";
 import { WatchFolders } from "../components/settings/WatchFolders";
 import { Garage } from "../components/settings/Garage";
 import { SatelliteKey } from "../components/settings/SatelliteKey";
+import { WorldPlaces } from "../components/settings/WorldPlaces";
 import { RiderProfile } from "../components/settings/RiderProfile";
 import { PluginRegistry } from "../components/settings/PluginRegistry";
 import {
@@ -577,6 +578,7 @@ export function SettingsPage() {
                 </button>
               </div>
             ))}
+            <WorldPlaces />
             <SatelliteKey />
             <div className="set-row">
               <div>

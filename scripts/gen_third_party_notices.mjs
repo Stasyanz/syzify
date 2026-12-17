@@ -237,6 +237,13 @@ by hand.
     data courtesy of the U.S. Geological Survey.
   Changes: the sources were merged and resampled into tiles by Mapzen;
   Syzify draws the relief with vertical exaggeration. Not for navigation.
+- What stands where in the generated 3D world (woods, fields, water,
+  buildings), when the user has turned it on: vector tiles by OpenFreeMap
+  (https://openfreemap.org), in the OpenMapTiles schema © OpenMapTiles
+  (https://www.openmaptiles.org), fetched on demand, not bundled. Map data
+  © OpenStreetMap contributors, under the Open Database License
+  (https://www.openstreetmap.org/copyright). Changes: Syzify reads the
+  shapes into a grid of ground cover and draws buildings as plain blocks.
 `;
 
 for (const license of sortedLicenses) {
