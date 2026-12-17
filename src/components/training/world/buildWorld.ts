@@ -1,0 +1,181 @@
+import { Group, InstancedMesh, Mesh, MeshLambertMaterial, type BufferGeometry } from "three";
+import type { CourseSample } from "../../../lib/types";
+import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
+import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
+import { Ground } from "./ground";
+import { leavesIn, rootsAround } from "./grid";
+import { CORRIDOR, FAR_MARGIN, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, vergeChunk } from "./meshes";
+import { RoadIndex, layRoad, settle, type Road } from "./road";
+
+/** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
+const NEAR_ZOOM = 13;
+const FAR_ZOOM = 10;
+/** Stations in one piece of the world: 320 m of road. */
+const CHUNK = 64;
+/** Trees farther than this from the camera are not drawn, metres. */
+const TREE_VIEW = 2600;
+
+/** What building the world cost. */
+export interface BuildStats {
+  tiles: number;
+  tilesMs: number;
+  /** The far hills, then every chunk's ground, road and trees. */
+  meshMs: number;
+  triangles: number;
+  trees: number;
+  chunks: number;
+  /** The ground's squares. */
+  squares: number;
+  roadKm: number;
+}
+
+export interface World {
+  group: Group;
+  road: Road;
+  ground: Ground;
+  stats: BuildStats;
+  /** Show the trees near the camera only. */
+  look(x: number, z: number): void;
+  dispose(): void;
+}
+
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/** The world along `points` (#434): the terrain's tiles, the road, the
+ * ground cut and filled under it, trees by rule. It grows chunk by chunk
+ * from the course's start, a frame's worth at a time, into `world.group`;
+ * `ready` is called once the road and the terrain stand, before the meshes.
+ * `gone` stops it (the view closed). */
+export async function buildWorld(
+  points: CourseSample[],
+  fetchTile: TileFetch,
+  anisotropy: number,
+  gone: () => boolean,
+  ready: (world: World) => void,
+): Promise<World | null> {
+  let lat = 0;
+  let lon = 0;
+  for (const p of points) {
+    lat += p.lat / points.length;
+    lon += p.lon / points.length;
+  }
+  const f = frameAt(lat, lon);
+  const road = layRoad(points, f);
+
+  const t0 = performance.now();
+  const near = new HeightField(NEAR_ZOOM, f);
+  const far = new HeightField(FAR_ZOOM, f);
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  for (let i = 0; i < road.n; i++) {
+    x0 = Math.min(x0, road.x[i]);
+    x1 = Math.max(x1, road.x[i]);
+    z0 = Math.min(z0, road.z[i]);
+    z1 = Math.max(z1, road.z[i]);
+  }
+  const farTiles = new Set<string>();
+  const tx1 = Math.floor(tileX(toLon(f, x1 + FAR_MARGIN), FAR_ZOOM));
+  const ty1 = Math.floor(tileY(toLat(f, z1 + FAR_MARGIN), FAR_ZOOM));
+  for (let x = Math.floor(tileX(toLon(f, x0 - FAR_MARGIN), FAR_ZOOM)); x <= tx1; x++) {
+    for (let y = Math.floor(tileY(toLat(f, z0 - FAR_MARGIN), FAR_ZOOM)); y <= ty1; y++) farTiles.add(`${x}/${y}`);
+  }
+  const nearTiles = tilesAround(f, NEAR_ZOOM, road.x, road.z, CORRIDOR + 200, 10);
+  const [nearCame, farCame] = await Promise.all([loadTiles(near, nearTiles, fetchTile), loadTiles(far, farTiles, fetchTile)]);
+  if (gone()) return null;
+  const tilesMs = performance.now() - t0;
+
+  settle(road, (x, z) => {
+    const fine = near.at(x, z);
+    return Number.isNaN(fine) ? far.at(x, z) : fine;
+  });
+  const index = new RoadIndex(road);
+  const ground = new Ground(near, far, road, index);
+
+  const group = new Group();
+  const groundMat = new MeshLambertMaterial({ vertexColors: true });
+  const roadMat = roadMaterial(anisotropy);
+  const treeMat = treeMaterial();
+  const models = treeModels();
+  const geometries: BufferGeometry[] = [models.conifer, models.broadleaf];
+  const woods: InstancedMesh[] = [];
+  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, roadKm: (road.n * 5) / 1000 };
+  const add = (g: BufferGeometry, material: MeshLambertMaterial) => {
+    geometries.push(g);
+    stats.triangles += g.index!.count / 3;
+    const mesh = new Mesh(g, material);
+    mesh.matrixAutoUpdate = false;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  const world: World = {
+    group,
+    road,
+    ground,
+    stats,
+    look(x, z) {
+      for (const w of woods) {
+        const c = w.boundingSphere!.center;
+        w.visible = Math.hypot(c.x - x, c.z - z) < TREE_VIEW + w.boundingSphere!.radius;
+      }
+    },
+    dispose() {
+      for (const g of geometries) g.dispose();
+      for (const w of woods) w.dispose();
+      roadMat.map?.dispose();
+      for (const m of [groundMat, roadMat, treeMat]) m.dispose();
+    },
+  };
+  ready(world);
+
+  let spent = 0;
+  let mark = performance.now();
+  const pause = async () => {
+    const now = performance.now();
+    if (now - mark < 10) return;
+    spent += now - mark;
+    await frame();
+    mark = performance.now();
+  };
+  add(farHills(road, ground), groundMat);
+  // The ground, from the road's start outward.
+  for (const root of rootsAround(road, CORRIDOR)) {
+    const leaves = leavesIn(root.x, root.z, index, CORRIDOR);
+    if (leaves.length === 0) continue;
+    add(gridTile(leaves, ground, index), groundMat);
+    stats.squares += leaves.length;
+    await pause();
+    if (gone()) {
+      world.dispose();
+      return null;
+    }
+  }
+  const seen = new Set<number>();
+  for (let s0 = 0; s0 < road.n - 1; s0 += CHUNK) {
+    const s1 = Math.min(road.n - 1, s0 + CHUNK);
+    add(vergeChunk(road, ground, s0, s1), groundMat);
+    add(roadChunk(road, s0, s1), roadMat);
+    const trees = treesBeside(road, ground, s0, s1, seen);
+    for (const conifer of [true, false]) {
+      const kind = trees.filter((t) => t.conifer === conifer);
+      if (kind.length === 0) continue;
+      const model = conifer ? models.conifer : models.broadleaf;
+      const mesh = plant(model, treeMat, kind);
+      mesh.matrixAutoUpdate = false;
+      mesh.castShadow = true;
+      woods.push(mesh);
+      group.add(mesh);
+      stats.triangles += (model.getAttribute("position").count / 3) * kind.length;
+    }
+    stats.trees += trees.length;
+    stats.chunks++;
+    await pause();
+    if (gone()) {
+      world.dispose();
+      return null;
+    }
+  }
+  stats.meshMs = spent + (performance.now() - mark);
+  return world;
+}

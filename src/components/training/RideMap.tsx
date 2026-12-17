@@ -11,9 +11,13 @@ import { CourseMap } from "./CourseMap";
 import { isLetterKey, isRideKey } from "./gearKeys";
 import { satelliteRefusalText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
+import type { World3DProps } from "./world/World3D";
 
 // MapLibre is big, and most rides never open it.
 const Course3D = lazy((): Promise<{ default: ComponentType<Course3DProps> }> => import("./Course3D").catch(notLoaded));
+
+// The generated world (#434, a spike): three.js, loaded only when asked for.
+const World3D = lazy((): Promise<{ default: ComponentType<World3DProps> }> => import("./world/World3D").catch(notLoaded));
 
 /** In place of a 3D view that did not load: it fails as one that cannot draw
  * does. Thrown on, the error would take the whole app down mid-ride. */
@@ -24,6 +28,29 @@ function notLoaded(e: unknown) {
       return null;
     },
   };
+}
+
+const WORLD_KEY = "syzify.spike.world";
+
+/** The spike's generated world in place of the 3D map (#434): W switches it,
+ * in a development build only, and the choice is kept across the panel's
+ * view and full screen. */
+function useWorldSpike(view3d: boolean): boolean {
+  const [on, setOn] = useState(() => import.meta.env.DEV && localStorage.getItem(WORLD_KEY) === "1");
+  useEffect(() => {
+    if (!import.meta.env.DEV || !view3d) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isLetterKey(e, "w") || e.repeat || !isRideKey(e)) return;
+      e.preventDefault();
+      setOn((was) => {
+        localStorage.setItem(WORLD_KEY, was ? "0" : "1");
+        return !was;
+      });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view3d]);
+  return on && view3d;
 }
 
 /** How long a satellite key refused is said, ms: long enough to read between
@@ -69,11 +96,19 @@ export function RideMap({ sim, course, fill = false }: { sim: SimLive; course: R
   const simulated = (track ?? course.preview).simulated;
   const view3d = useRideViewStore((s) => s.view3d) && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
-  const satellite = useSatellite(view3d && failed === null);
+  const world = useWorldSpike(view3d && failed === null);
+  const satellite = useSatellite(view3d && failed === null && !world);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
   const window = track ? { start: 0, finish: track.total_m } : course;
   const height = fill ? "100%" : undefined;
+  if (world) {
+    return (
+      <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
+        <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh }} fill={fill} onFail={setFailed} />
+      </Suspense>
+    );
+  }
   if (view3d && failed === null) {
     return (
       <Suspense fallback={<div style={{ height: height ?? 360 }} />}>

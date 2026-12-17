@@ -1,0 +1,433 @@
+import {
+  BackSide,
+  BufferAttribute,
+  BufferGeometry,
+  CanvasTexture,
+  Color,
+  ConeGeometry,
+  CylinderGeometry,
+  IcosahedronGeometry,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshLambertMaterial,
+  Quaternion,
+  RepeatWrapping,
+  SRGBColorSpace,
+  ShaderMaterial,
+  SphereGeometry,
+  Vector3,
+  type Material,
+} from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn } from "./ground";
+import { CELLS, FINEST, type Leaf } from "./grid";
+import { HALF_WIDTH, STEP, type Road, type RoadIndex } from "./road";
+
+/** The corridor's half width: ground is drawn this far from the road. */
+export const CORRIDOR = 1500;
+/** The verge's rings: metres from the road's middle. This strip follows the
+ * road, so the asphalt's edge, the cut and the fill are exact; the last
+ * ring is its lip, tucked under the squares of the ground. */
+const RINGS = [3.3, 3.9, 5, 7, 10, 14, 20];
+const LIP_DROP = 2;
+/** The squares' ground within this far of the road goes under the verge. */
+const UNDER_VERGE = 9;
+/** Squares up to this size may be near enough to the road for the land to
+ * be moved to it there (a square is not split when the road is half its
+ * side away). */
+const WARPED = 256;
+/** Ground that another sheet draws better sinks this much under it. */
+const SINK = 3;
+/** A point of the verge is left to another stretch of the road that is
+ * within this share of the point's distance to its own: a hairpin's two
+ * legs each keep their side, and neither's verge lies on the other's
+ * asphalt. */
+const OTHERS = 0.6;
+
+/** Triangles of a strip between two rows of `width` vertices, each turned
+ * to face up: on a bend's inside the rows cross, and a sheet facing down
+ * would be dark or culled. */
+function stripIndices(pos: Float32Array, rows: number, width: number): Uint32Array {
+  const idx = new Uint32Array((rows - 1) * (width - 1) * 6);
+  let k = 0;
+  const up = (a: number, b: number, c: number) => {
+    const abx = pos[b * 3] - pos[a * 3];
+    const abz = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const acx = pos[c * 3] - pos[a * 3];
+    const acz = pos[c * 3 + 2] - pos[a * 3 + 2];
+    const faces = abz * acx - abx * acz >= 0;
+    idx[k++] = a;
+    idx[k++] = faces ? b : c;
+    idx[k++] = faces ? c : b;
+  };
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < width - 1; c++) {
+      const a = r * width + c;
+      const b = a + width;
+      up(a, b, a + 1);
+      up(a + 1, b, b + 1);
+    }
+  }
+  return idx;
+}
+
+function geometry(pos: Float32Array, normal: Float32Array, index: Uint32Array, extra: Record<string, BufferAttribute>): BufferGeometry {
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(pos, 3));
+  g.setAttribute("normal", new BufferAttribute(normal, 3));
+  for (const [name, attr] of Object.entries(extra)) g.setAttribute(name, attr);
+  g.setIndex(new BufferAttribute(index, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** The verge beside stations `s0`…`s1`: a row a station, the rings to the
+ * left, then to the right. */
+export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): BufferGeometry {
+  const rows = s1 - s0 + 1;
+  const width = RINGS.length * 2;
+  const pos = new Float32Array(rows * width * 3);
+  const normal = new Float32Array(rows * width * 3);
+  const color = new Float32Array(rows * width * 3);
+  let k = 0;
+  for (let s = s0; s <= s1; s++) {
+    for (let c = 0; c < width; c++) {
+      const ring = c < RINGS.length ? RINGS.length - 1 - c : c - RINGS.length;
+      const reach = RINGS[ring];
+      const off = c < RINGS.length ? -reach : reach;
+      const x = road.x[s] + road.nx[s] * off;
+      const z = road.z[s] + road.nz[s] * off;
+      const spot = ground.spot(x, z, 1.5);
+      const others = ring > 2 && spot.road < reach * OTHERS;
+      pos[k] = x;
+      pos[k + 1] = spot.y - (others ? SINK : ring === RINGS.length - 1 ? LIP_DROP : 0);
+      pos[k + 2] = z;
+      const len = Math.hypot(spot.gx, 1, spot.gz);
+      normal[k] = spot.gx / len;
+      normal[k + 1] = 1 / len;
+      normal[k + 2] = spot.gz / len;
+      color.set(groundColor(x, z, spot), k);
+      k += 3;
+    }
+  }
+  return geometry(pos, normal, stripIndices(pos, rows, width), { color: new BufferAttribute(color, 3) });
+}
+
+/** The ground of `leaves` as one mesh: every square a lattice of `CELLS`
+ * cells a side with a skirt hanging from its edges, which closes the
+ * cracks between a square and a coarser neighbour. */
+export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): BufferGeometry {
+  const n = CELLS + 1;
+  const wide = n + 2;
+  const per = n * n + 4 * n;
+  const pos = new Float32Array(leaves.length * per * 3);
+  const normal = new Float32Array(leaves.length * per * 3);
+  const color = new Float32Array(leaves.length * per * 3);
+  const idx = new Uint32Array(leaves.length * (CELLS * CELLS + 4 * CELLS) * 6);
+  const h = new Float32Array(wide * wide);
+  let v = 0;
+  let k = 0;
+  for (const leaf of leaves) {
+    const cell = leaf.size / CELLS;
+    // Only the smallest squares come near the road, where it shapes the ground.
+    const fine = leaf.size === FINEST;
+    for (let j = 0; j < wide; j++) {
+      for (let i = 0; i < wide; i++) {
+        const x = leaf.x + (i - 1) * cell;
+        const z = leaf.z + (j - 1) * cell;
+        h[j * wide + i] = fine ? ground.height(x, z) : leaf.size <= WARPED ? ground.land(x, z) : ground.terrain(x, z);
+      }
+    }
+    const base = v;
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const at = (j + 1) * wide + i + 1;
+        const x = leaf.x + i * cell;
+        const z = leaf.z + j * cell;
+        const y = h[at];
+        const gx = -(h[at + 1] - h[at - 1]) / (2 * cell);
+        const gz = -(h[at + wide] - h[at - wide]) / (2 * cell);
+        const len = Math.hypot(gx, 1, gz);
+        pos[v * 3] = x;
+        pos[v * 3 + 1] = y - (fine && index.within(x, z, UNDER_VERGE) ? SINK : 0);
+        pos[v * 3 + 2] = z;
+        normal[v * 3] = gx / len;
+        normal[v * 3 + 1] = 1 / len;
+        normal[v * 3 + 2] = gz / len;
+        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT }), v * 3);
+        v++;
+      }
+    }
+    for (let j = 0; j < CELLS; j++) {
+      for (let i = 0; i < CELLS; i++) {
+        const a = base + j * n + i;
+        idx[k++] = a;
+        idx[k++] = a + n;
+        idx[k++] = a + 1;
+        idx[k++] = a + 1;
+        idx[k++] = a + n;
+        idx[k++] = a + n + 1;
+      }
+    }
+    // The skirt: each edge's points again, lower, and a wall between.
+    const mx = leaf.x + leaf.size / 2;
+    const mz = leaf.z + leaf.size / 2;
+    const edges = [
+      (t: number) => base + t,
+      (t: number) => base + CELLS * n + t,
+      (t: number) => base + t * n,
+      (t: number) => base + t * n + CELLS,
+    ];
+    for (const edge of edges) {
+      const low = v;
+      for (let t = 0; t < n; t++) {
+        const from = edge(t) * 3;
+        pos[v * 3] = pos[from];
+        pos[v * 3 + 1] = pos[from + 1] - cell * 0.5 - 1;
+        pos[v * 3 + 2] = pos[from + 2];
+        normal.copyWithin(v * 3, from, from + 3);
+        color.copyWithin(v * 3, from, from + 3);
+        v++;
+      }
+      for (let t = 0; t < CELLS; t++) {
+        const p = edge(t);
+        const q = edge(t + 1);
+        // The wall faces away from the square's middle.
+        const ex = pos[q * 3] - pos[p * 3];
+        const ez = pos[q * 3 + 2] - pos[p * 3 + 2];
+        const out = ez * (pos[p * 3] - mx) - ex * (pos[p * 3 + 2] - mz) >= 0;
+        idx[k++] = p;
+        idx[k++] = out ? q : low + t;
+        idx[k++] = out ? low + t : q;
+        idx[k++] = q;
+        idx[k++] = out ? low + t + 1 : low + t;
+        idx[k++] = out ? low + t : low + t + 1;
+      }
+    }
+  }
+  return geometry(pos, normal, idx, { color: new BufferAttribute(color, 3) });
+}
+
+/** The asphalt's pattern repeats every this many metres of road. */
+const ROAD_TILE = 13;
+
+/** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide. */
+export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
+  const rows = s1 - s0 + 1;
+  const pos = new Float32Array(rows * 2 * 3);
+  const normal = new Float32Array(rows * 2 * 3);
+  const uv = new Float32Array(rows * 2 * 2);
+  for (let s = s0, k = 0, u = 0; s <= s1; s++) {
+    for (const side of [-1, 1]) {
+      pos[k] = road.x[s] + road.nx[s] * HALF_WIDTH * side;
+      pos[k + 1] = road.y[s];
+      pos[k + 2] = road.z[s] + road.nz[s] * HALF_WIDTH * side;
+      normal[k + 1] = 1;
+      k += 3;
+      uv[u++] = side < 0 ? 0 : 1;
+      uv[u++] = (s * STEP) / ROAD_TILE;
+    }
+  }
+  return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2) });
+}
+
+/** Asphalt with its lines, drawn once: solid edges, a broken middle (3 m of
+ * line in 13 m of road). */
+export function roadMaterial(anisotropy: number): MeshLambertMaterial {
+  const w = 128;
+  const h = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#3b3b3f";
+  ctx.fillRect(0, 0, w, h);
+  // Grit: asphalt is never one color.
+  for (let i = 0; i < 5000; i++) {
+    const shade = 48 + Math.floor(Math.random() * 34);
+    ctx.fillStyle = `rgb(${shade},${shade},${shade + 2})`;
+    ctx.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5);
+  }
+  ctx.fillStyle = "#e8e8e2";
+  ctx.fillRect(5, 0, 3, h);
+  ctx.fillRect(w - 8, 0, 3, h);
+  ctx.fillRect(w / 2 - 1.5, 0, 3, (h * 3) / ROAD_TILE);
+  const map = new CanvasTexture(canvas);
+  map.colorSpace = SRGBColorSpace;
+  map.wrapT = RepeatWrapping;
+  map.anisotropy = anisotropy;
+  return new MeshLambertMaterial({ map });
+}
+
+/** Which of the far grid's cells the corridor's own ground covers. */
+function coveredCells(road: Road, cell: number, reach: number): Set<number> {
+  const out = new Set<number>();
+  const r = Math.floor(reach / cell);
+  for (let i = 0; i < road.n; i += 20) {
+    const cx = Math.floor(road.x[i] / cell);
+    const cz = Math.floor(road.z[i] / cell);
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) if (dx * dx + dz * dz <= r * r) out.add((cx + dx + 32768) * 65536 + (cz + dz + 32768));
+  }
+  return out;
+}
+
+/** The far grid's step, and how far past the course it goes, metres. */
+const FAR_STEP = 350;
+export const FAR_MARGIN = 30_000;
+/** The far sheet lies this much under the terrain, so the corridor's ground
+ * is the one seen where both are; and far under it near the road. */
+const FAR_BIAS = 6;
+const FAR_SUNK = 150;
+
+/** The hills to the horizon: one coarse sheet around the whole course. */
+export function farHills(road: Road, ground: Ground): BufferGeometry {
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  for (let i = 0; i < road.n; i++) {
+    x0 = Math.min(x0, road.x[i]);
+    x1 = Math.max(x1, road.x[i]);
+    z0 = Math.min(z0, road.z[i]);
+    z1 = Math.max(z1, road.z[i]);
+  }
+  x0 -= FAR_MARGIN;
+  z0 -= FAR_MARGIN;
+  const width = Math.ceil((x1 + FAR_MARGIN - x0) / FAR_STEP) + 1;
+  const rows = Math.ceil((z1 + FAR_MARGIN - z0) / FAR_STEP) + 1;
+  // A triangle with a sunk corner must lie wholly under the corridor.
+  const cell = 150;
+  const covered = coveredCells(road, cell, CORRIDOR - 1.5 * FAR_STEP - cell);
+  const pos = new Float32Array(rows * width * 3);
+  const normal = new Float32Array(rows * width * 3);
+  const color = new Float32Array(rows * width * 3);
+  let k = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < width; c++) {
+      const x = x0 + c * FAR_STEP;
+      const z = z0 + r * FAR_STEP;
+      const y = ground.terrain(x, z);
+      const gx = -(ground.terrain(x + FAR_STEP, z) - y) / FAR_STEP;
+      const gz = -(ground.terrain(x, z + FAR_STEP) - y) / FAR_STEP;
+      const sunk = covered.has((Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768));
+      pos[k] = x;
+      pos[k + 1] = y - (sunk ? FAR_SUNK : FAR_BIAS);
+      pos[k + 2] = z;
+      const len = Math.hypot(gx, 1, gz);
+      normal[k] = gx / len;
+      normal[k + 1] = 1 / len;
+      normal[k + 2] = gz / len;
+      // Slopes look gentler on a coarse grid: count them steeper for rock.
+      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity }), k);
+      k += 3;
+    }
+  }
+  return geometry(pos, normal, stripIndices(pos, rows, width), { color: new BufferAttribute(color, 3) });
+}
+
+/** How far from the road trees are planted, metres. */
+export const TREE_RANGE = 320;
+
+/** The trees beside stations `s0`…`s1`, one a cell at most; `seen` holds
+ * the cells other stretches of the road already planted. */
+export function treesBeside(road: Road, ground: Ground, s0: number, s1: number, seen: Set<number>): Tree[] {
+  const probes: number[] = [];
+  for (let s = s0; s <= s1; s += 8) probes.push(s);
+  if (probes[probes.length - 1] !== s1) probes.push(s1);
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  for (const s of probes) {
+    x0 = Math.min(x0, road.x[s]);
+    x1 = Math.max(x1, road.x[s]);
+    z0 = Math.min(z0, road.z[s]);
+    z1 = Math.max(z1, road.z[s]);
+  }
+  const out: Tree[] = [];
+  const range2 = TREE_RANGE * TREE_RANGE;
+  const cx1 = Math.floor((x1 + TREE_RANGE) / TREE_CELL);
+  const cz1 = Math.floor((z1 + TREE_RANGE) / TREE_CELL);
+  for (let cx = Math.floor((x0 - TREE_RANGE) / TREE_CELL); cx <= cx1; cx++) {
+    for (let cz = Math.floor((z0 - TREE_RANGE) / TREE_CELL); cz <= cz1; cz++) {
+      const x = (cx + 0.5) * TREE_CELL;
+      const z = (cz + 0.5) * TREE_CELL;
+      if (!probes.some((s) => (road.x[s] - x) ** 2 + (road.z[s] - z) ** 2 <= range2)) continue;
+      const key = (cx + 32768) * 65536 + (cz + 32768);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const tree = treeIn(cx, cz, ground);
+      if (tree) out.push(tree);
+    }
+  }
+  return out;
+}
+
+function painted(g: BufferGeometry, rgb: [number, number, number]): BufferGeometry {
+  const flat = g.index ? g.toNonIndexed() : g;
+  const n = flat.getAttribute("position").count;
+  const color = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) color.set(rgb, i * 3);
+  flat.setAttribute("color", new BufferAttribute(color, 3));
+  flat.deleteAttribute("uv");
+  return flat;
+}
+
+const TRUNK: [number, number, number] = [0.22, 0.15, 0.09];
+
+/** The two trees of the spike, low-poly, a few dozen triangles each: the
+ * real ones come from the asset build (#437). */
+export function treeModels(): { conifer: BufferGeometry; broadleaf: BufferGeometry } {
+  const conifer = mergeGeometries([
+    painted(new CylinderGeometry(0.16, 0.24, 2.2, 5, 1, true).translate(0, 1.1, 0), TRUNK),
+    painted(new ConeGeometry(2.3, 4.6, 7, 1, true).translate(0, 4, 0), [0.1, 0.26, 0.14]),
+    painted(new ConeGeometry(1.7, 4, 7, 1, true).translate(0, 6.4, 0), [0.12, 0.3, 0.16]),
+    painted(new ConeGeometry(1.05, 3, 7, 1, true).translate(0, 8.4, 0), [0.14, 0.33, 0.18]),
+  ]);
+  const broadleaf = mergeGeometries([
+    painted(new CylinderGeometry(0.2, 0.3, 3.4, 5, 1, true).translate(0, 1.7, 0), TRUNK),
+    painted(new IcosahedronGeometry(2.7, 0).scale(1, 0.85, 1).translate(0, 5.2, 0), [0.2, 0.38, 0.12]),
+    painted(new IcosahedronGeometry(1.8, 0).translate(1.5, 4.3, 0.6), [0.24, 0.42, 0.14]),
+  ]);
+  return { conifer, broadleaf };
+}
+
+export function treeMaterial(): MeshLambertMaterial {
+  return new MeshLambertMaterial({ vertexColors: true, flatShading: true });
+}
+
+/** One draw call for all of `trees` of one kind. */
+export function plant(model: BufferGeometry, material: Material, trees: Tree[]): InstancedMesh {
+  const mesh = new InstancedMesh(model, material, trees.length);
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  const tint = new Color();
+  trees.forEach((t, i) => {
+    q.setFromAxisAngle(up, t.turn);
+    m.compose(new Vector3(t.x, t.y, t.z), q, new Vector3(t.scale, t.scale * (0.9 + t.shade * 0.3), t.scale));
+    mesh.setMatrixAt(i, m);
+    mesh.setColorAt(i, tint.setRGB(0.8 + t.shade * 0.4, 0.85 + t.shade * 0.3, 0.8 + t.shade * 0.25));
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/** The sky: a dome, pale at the horizon (the fog's color) and blue above. */
+export function skyDome(horizon: Color, zenith: Color): Mesh {
+  const material = new ShaderMaterial({
+    side: BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { horizon: { value: horizon }, zenith: { value: zenith } },
+    vertexShader: "varying float h; void main() { h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader:
+      "uniform vec3 horizon; uniform vec3 zenith; varying float h; void main() { gl_FragColor = vec4(mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.55)), 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
+  });
+  const mesh = new Mesh(new SphereGeometry(1, 24, 12), material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1;
+  return mesh;
+}

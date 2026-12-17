@@ -1,0 +1,330 @@
+import { useEffect, useRef } from "react";
+import {
+  NeutralToneMapping,
+  PCFSoftShadowMap,
+  BoxGeometry,
+  CapsuleGeometry,
+  Color,
+  DirectionalLight,
+  Fog,
+  Group,
+  HemisphereLight,
+  Mesh,
+  MeshLambertMaterial,
+  PerspectiveCamera,
+  PlaneGeometry,
+  Scene,
+  TorusGeometry,
+  WebGLRenderer,
+} from "three";
+import { errorText } from "../../../lib/errors";
+import { protocolBase } from "../../../lib/protocolUrl";
+import type { CourseSample } from "../../../lib/types";
+import { riderDistance } from "../courseCamera";
+import { buildWorld, type BuildStats, type World } from "./buildWorld";
+import { fetchTerrarium, type TileFetch } from "./dem";
+import { skyDome } from "./meshes";
+import { placeAt } from "./road";
+
+/** The chase camera: this far behind the rider and above the road, metres,
+ * looking at the road this far ahead. */
+const BACK = 10;
+const ABOVE = 3.6;
+const LOOK_AHEAD = 16;
+/** How far ahead the road's direction is taken for the camera. */
+const AIM_AHEAD = 30;
+/** How fast the camera turns with the road, a second. */
+const TURN_RATE = 2.2;
+/** The camera never comes nearer the ground than this. */
+const CLEARANCE = 1.6;
+/** The rider keeps this far right of the road's middle. */
+const LANE = 1.5;
+/** Shadows fall within this far of the rider, metres, on a map this wide, pixels. */
+const SHADOW_REACH = 160;
+const SHADOW_MAP = 2048;
+/** Where the sun stands: from the south-west, 40° up (unit). */
+const SUN = { x: -0.55, y: 0.64, z: 0.54 };
+const HORIZON = new Color(0xc3d6e6);
+const ZENITH = new Color(0x4f86c6);
+
+/** A terrain tile from the app's own cache, as the 3D view takes them. */
+const appTile: TileFetch = (zoom, x, y) => fetchTerrarium(`${protocolBase("tile")}dem/${zoom}/${x}/${y}.png`);
+
+/** What a flight along the whole course measured. */
+export interface FlightReport {
+  build: BuildStats;
+  frames: number;
+  seconds: number;
+  fps: number;
+  /** The frame rate of the slowest hundredth of the frames. */
+  low1: number;
+  worstMs: number;
+  /** The script's own share of a frame, ms: the mean. */
+  scriptMs: number;
+  /** The most the renderer drew in one frame. */
+  calls: number;
+  triangles: number;
+}
+
+export interface World3DProps {
+  points: CourseSample[];
+  window: { start: number; finish: number };
+  rider: { distance_m: number; speed_kmh: number };
+  /** The whole screen, edge to edge; else a card on a page. */
+  fill?: boolean;
+  /** It cannot be drawn here (no WebGL), and why. */
+  onFail: (why: string) => void;
+  /** The terrain's tiles from elsewhere than the app's cache (the spike's page). */
+  fetchTile?: TileFetch;
+  /** Fly the course at this speed, m/s, in place of the ride, and measure. */
+  fly?: number;
+  onFlown?: (report: FlightReport) => void;
+}
+
+/** A stand-in for the rider (#435 brings the real one): two wheels, a frame
+ * and a body, low-poly. */
+function riderModel(): Group {
+  const g = new Group();
+  const dark = new MeshLambertMaterial({ color: 0x1c1c1f });
+  const kit = new MeshLambertMaterial({ color: 0xe07040 });
+  for (const z of [-0.52, 0.52]) {
+    const wheel = new Mesh(new TorusGeometry(0.34, 0.03, 6, 20), dark);
+    wheel.rotation.y = Math.PI / 2;
+    wheel.position.set(0, 0.34, z);
+    g.add(wheel);
+  }
+  const frame = new Mesh(new BoxGeometry(0.05, 0.42, 0.9), dark);
+  frame.position.set(0, 0.68, 0);
+  g.add(frame);
+  const body = new Mesh(new CapsuleGeometry(0.2, 0.55, 3, 8), kit);
+  body.position.set(0, 1.25, -0.08);
+  body.rotation.x = -0.75;
+  g.add(body);
+  const head = new Mesh(new CapsuleGeometry(0.12, 0.05, 3, 8), dark);
+  head.position.set(0, 1.62, -0.48);
+  g.add(head);
+  return g;
+}
+
+/** The course as a generated world (#434, a spike): the terrain, the road
+ * cut into it and trees by rule, the camera behind the rider. */
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fly, onFlown }: World3DProps) {
+  const box = useRef<HTMLDivElement>(null);
+  const note = useRef<HTMLPreElement>(null);
+  const fail = useRef(onFail);
+  fail.current = onFail;
+  const flown = useRef(onFlown);
+  flown.current = onFlown;
+  const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() });
+  useEffect(() => {
+    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() };
+  }, [rider.distance_m, rider.speed_kmh]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el || points.length < 2) return;
+    let renderer: WebGLRenderer;
+    try {
+      renderer = new WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    } catch (e) {
+      fail.current(errorText(e));
+      return;
+    }
+    renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio, 2));
+    renderer.toneMapping = NeutralToneMapping;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = PCFSoftShadowMap;
+    el.appendChild(renderer.domElement);
+
+    const scene = new Scene();
+    scene.background = HORIZON;
+    scene.fog = new Fog(HORIZON, 1500, 30_000);
+    scene.add(new HemisphereLight(0xdfeaff, 0x5a6440, 1.25));
+    const sun = new DirectionalLight(0xfff0d8, 2.6);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+    Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 1, far: 1200 });
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.6;
+    scene.add(sun, sun.target);
+    const camera = new PerspectiveCamera(58, 1, 0.5, 90_000);
+    const sky = skyDome(HORIZON, ZENITH);
+    sky.scale.setScalar(80_000);
+    scene.add(sky);
+    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: 0x3f7fa8 }));
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.y = 0.3;
+    scene.add(sea);
+    const bike = riderModel();
+    bike.traverse((part) => {
+      part.castShadow = true;
+    });
+    scene.add(bike);
+
+    const resize = () => {
+      renderer.setSize(el.clientWidth, el.clientHeight);
+      camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
+      camera.updateProjectionMatrix();
+    };
+    resize();
+    const watch = new ResizeObserver(resize);
+    watch.observe(el);
+
+    let closed = false;
+    let world: World | null = null;
+    let built = false;
+    buildWorld(
+      points,
+      fetchTile,
+      renderer.capabilities.getMaxAnisotropy(),
+      () => closed,
+      (w) => {
+        world = w;
+        scene.add(w.group);
+        // For the spike's page: the world, to look into from the console.
+        if (import.meta.env.DEV) (globalThis as { __world?: World }).__world = w;
+      },
+    )
+      .then((w) => {
+        built = w !== null;
+      })
+      .catch((e: unknown) => {
+        if (!closed) fail.current(errorText(e));
+      });
+
+    // The camera's own direction, turned toward the road's every frame.
+    let fx = 0;
+    let fz = -1;
+    let aimed = false;
+    let camY: number | null = null;
+    let last = performance.now();
+    let flight = 0;
+    const times: number[] = [];
+    let script = 0;
+    let most = { calls: 0, triangles: 0 };
+    let said = 0;
+    let recent = 0;
+    let recentFrames = 0;
+    let frameId = 0;
+    const tick = (now: number) => {
+      frameId = requestAnimationFrame(tick);
+      const dt = Math.min(Math.max(now - last, 0) / 1000, 0.25);
+      const dtMs = now - last;
+      last = now;
+      if (!world) {
+        renderer.render(scene, camera);
+        return;
+      }
+      const began = performance.now();
+      const flying = fly !== undefined && built;
+      if (flying) flight += fly * dt;
+      const d = flying ? Math.min(window.start + flight, window.finish) : riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish);
+      const { road, ground } = world;
+      const here = placeAt(road, d);
+      const ahead = placeAt(road, d + AIM_AHEAD);
+      let ax = ahead.x - here.x;
+      let az = ahead.z - here.z;
+      const len = Math.hypot(ax, az);
+      if (len < 1) {
+        ax = here.fx;
+        az = here.fz;
+      } else {
+        ax /= len;
+        az /= len;
+      }
+      const share = aimed ? 1 - Math.exp(-TURN_RATE * dt) : 1;
+      aimed = true;
+      fx += (ax - fx) * share;
+      fz += (az - fz) * share;
+      const flen = Math.hypot(fx, fz) || 1;
+      fx /= flen;
+      fz /= flen;
+
+      // Right of forward (fx, fz) is (−fz, fx).
+      here.x -= here.fz * LANE;
+      here.z += here.fx * LANE;
+      bike.position.set(here.x, here.y, here.z);
+      bike.rotation.y = Math.atan2(-here.fx, -here.fz);
+
+      const cx = here.x - fx * BACK;
+      const cz = here.z - fz * BACK;
+      const wantY = Math.max(here.y + ABOVE, ground.height(cx, cz) + CLEARANCE);
+      camY = camY === null ? wantY : camY + (wantY - camY) * Math.min(1, dt * 6);
+      camera.position.set(cx, camY, cz);
+      camera.lookAt(here.x + fx * LOOK_AHEAD, here.y + 1.1, here.z + fz * LOOK_AHEAD);
+      sky.position.copy(camera.position);
+      sea.position.x = camera.position.x;
+      sea.position.z = camera.position.z;
+      // The sun's shadow box goes with the rider.
+      sun.target.position.set(here.x, here.y, here.z);
+      sun.position.set(here.x + SUN.x * 600, here.y + SUN.y * 600, here.z + SUN.z * 600);
+      world.look(cx, cz);
+      renderer.render(scene, camera);
+      // The spike's page takes a picture of a frame: the canvas keeps one
+      // only until the browser shows it.
+      const hooks = globalThis as { __worldSnap?: (canvas: HTMLCanvasElement) => void };
+      if (import.meta.env.DEV && hooks.__worldSnap) {
+        const snap = hooks.__worldSnap;
+        hooks.__worldSnap = undefined;
+        snap(renderer.domElement);
+      }
+
+      const spent = performance.now() - began;
+      const info = renderer.info.render;
+      recent += dtMs;
+      recentFrames++;
+      if (flying && d < window.finish) {
+        times.push(dtMs);
+        script += spent;
+        most = { calls: Math.max(most.calls, info.calls), triangles: Math.max(most.triangles, info.triangles) };
+      }
+      if (now - said > 500 && note.current) {
+        const s = world.stats;
+        note.current.textContent =
+          `${((recentFrames * 1000) / recent).toFixed(0)} fps · ${info.calls} calls · ${(info.triangles / 1000).toFixed(0)}k tris · script ${spent.toFixed(1)} ms\n` +
+          `${s.roadKm.toFixed(1)} km · ${s.chunks} chunks · ${s.squares} squares · ${(s.triangles / 1e6).toFixed(2)}M tris · ${s.trees} trees · ${s.tiles} tiles\n` +
+          `tiles ${s.tilesMs.toFixed(0)} ms · meshes ${built ? `${s.meshMs.toFixed(0)} ms` : "building…"}` +
+          (flying ? `\nflight ${((d - window.start) / 1000).toFixed(1)} km` : "");
+        said = now;
+        recent = 0;
+        recentFrames = 0;
+      }
+      if (flying && d >= window.finish && times.length > 0) {
+        const sorted = [...times].sort((a, b) => a - b);
+        const seconds = times.reduce((a, b) => a + b, 0) / 1000;
+        const flightReport: FlightReport = {
+          build: world.stats,
+          frames: times.length,
+          seconds,
+          fps: times.length / seconds,
+          low1: 1000 / sorted[Math.floor(sorted.length * 0.99)],
+          worstMs: sorted[sorted.length - 1],
+          scriptMs: script / times.length,
+          ...most,
+        };
+        times.length = 0;
+        console.info("[world] flight", flightReport);
+        flown.current?.(flightReport);
+      }
+    };
+    frameId = requestAnimationFrame(tick);
+
+    return () => {
+      closed = true;
+      cancelAnimationFrame(frameId);
+      watch.disconnect();
+      world?.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    };
+    // A new course or flight rebuilds the world; the rider moves within it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [points, window.start, window.finish, fetchTile, fly]);
+
+  return (
+    <div className={`relative overflow-hidden isolate ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 360 }} data-testid="world-3d">
+      <div ref={box} style={{ position: "absolute", inset: 0 }} />
+      <pre ref={note} className="absolute top-2 left-2 m-0 rounded bg-black/55 px-2 py-1 text-[11px] leading-snug text-white" style={{ fontFamily: "ui-monospace, Menlo, monospace" }} />
+    </div>
+  );
+}
