@@ -1,0 +1,261 @@
+// @vitest-environment happy-dom
+import { BackSide, Color, RepeatWrapping, type BufferGeometry } from "three";
+import { expect, it, vi } from "vitest";
+import type { CourseSample } from "../../../lib/types";
+import { HeightField, TILE } from "./dem";
+import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
+import { Ground } from "./ground";
+import { CORRIDOR, farHills, gridTile, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, vergeChunk } from "./meshes";
+import { RoadIndex, layRoad, type Road } from "./road";
+
+const f = frameAt(45, 7);
+const flat = (zoom: number, height: number) => {
+  const field = new HeightField(zoom, f);
+  field.set(Math.floor(tileX(7, zoom)), Math.floor(tileY(45, zoom)), new Float32Array(TILE * TILE).fill(height));
+  return field;
+};
+/** A course through (x, z, height) points of the frame, metres. */
+function course(points: [number, number, number][]): CourseSample[] {
+  let d = 0;
+  return points.map(([x, z, y], i) => {
+    if (i > 0) d += Math.hypot(x - points[i - 1][0], z - points[i - 1][1]);
+    return { distance_m: d, lat: toLat(f, z), lon: toLon(f, x), elevation_m: y, grade_pct: 0 };
+  });
+}
+/** A road on terrain: fine tiles at `terrain`, coarse ones at `far`. */
+function worldOf(line: [number, number, number][], terrain: number, far = terrain) {
+  const road = layRoad(course(line), f);
+  const index = new RoadIndex(road);
+  return { road, index, ground: new Ground(flat(13, terrain), flat(10, far), road, index) };
+}
+/** Straight east along z = 0, from x = −400 to 400. */
+const straight = (y: number, terrain = y, far = terrain) => worldOf([[-400, 0, y], [400, 0, y]], terrain, far);
+
+const at = (g: BufferGeometry, i: number) => {
+  const p = g.getAttribute("position");
+  return { x: p.getX(i), y: p.getY(i), z: p.getZ(i) };
+};
+/** The y of the triangle's normal: above zero, it faces up. */
+function facing(g: BufferGeometry, t: number): { x: number; y: number; z: number } {
+  const idx = g.index!;
+  const [a, b, c] = [0, 1, 2].map((k) => at(g, idx.getX(t * 3 + k)));
+  const u = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
+  const v = { x: c.x - a.x, y: c.y - a.y, z: c.z - a.z };
+  return { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
+}
+
+it("lays the asphalt 6 m wide at the road's height, its pattern every 13 m (#434)", () => {
+  const { road } = straight(600);
+  const g = roadChunk(road, 10, 12);
+  expect(g.getAttribute("position").count).toBe(6);
+  expect(g.index!.count).toBe(12);
+  // Station 10 is at x = −350: the right edge, to the south, then the left.
+  expect(at(g, 0)).toEqual({ x: -350, y: 600, z: 3 });
+  expect(at(g, 1)).toEqual({ x: -350, y: 600, z: -3 });
+  const uv = g.getAttribute("uv");
+  expect([uv.getX(0), uv.getX(1)]).toEqual([0, 1]);
+  expect(uv.getY(2)).toBeCloseTo((11 * 5) / 13, 5);
+  for (let t = 0; t < 4; t++) expect(facing(g, t).y).toBeGreaterThan(0);
+});
+
+it("lays the verge on the roadbed and tucks its lip under the ground", () => {
+  const { road, ground } = straight(600);
+  const g = vergeChunk(road, ground, 0, 4);
+  // Seven rings each side of five stations.
+  expect(g.getAttribute("position").count).toBe(5 * 14);
+  expect(g.index!.count).toBe(4 * 13 * 6);
+  // The two rings at the asphalt's edge: 3.3 m right (south) and left, on the bed.
+  const right = at(g, 6);
+  const left = at(g, 7);
+  expect(right.z).toBeCloseTo(3.3, 5);
+  expect(left.z).toBeCloseTo(-3.3, 5);
+  expect(left.y).toBeCloseTo(599.88, 2);
+  // 14 m out: the ground's own height. The lip, 20 m out, 2 m under it.
+  expect(at(g, 1).z).toBeCloseTo(14, 5);
+  expect(at(g, 1).y).toBeCloseTo(ground.height(-400, 14), 3);
+  expect(at(g, 0).y).toBeCloseTo(ground.height(-400, 20) - 2, 3);
+  expect(at(g, 13).y).toBeCloseTo(ground.height(-400, -20) - 2, 3);
+  for (let t = 0; t < 4 * 13 * 2; t++) expect(facing(g, t).y).toBeGreaterThan(0);
+  // Gravel by the asphalt, grass farther out.
+  const color = g.getAttribute("color");
+  expect(color.getX(6)).toBeCloseTo(0.47, 2);
+  expect(color.getY(1)).toBeGreaterThan(color.getX(1));
+});
+
+/** Out east at 100 m, round a turn, back west 16 m to the south at 110 m. */
+function twoLegs() {
+  const line: [number, number, number][] = [];
+  for (let x = 0; x <= 300; x += 5) line.push([x, 0, 100]);
+  for (let a = 1; a < 8; a++) line.push([300 + 8 * Math.sin((a * Math.PI) / 8), 8 - 8 * Math.cos((a * Math.PI) / 8), 100 + a * 1.25]);
+  for (let x = 300; x >= 0; x -= 5) line.push([x, 16, 110]);
+  return worldOf(line, 105);
+}
+
+it("leaves the verge near another leg of the road to that leg", () => {
+  const { road, ground } = twoLegs();
+  // Station 20 is at x = 100 on the first leg; the second is 16 m to the south (its right).
+  const g = vergeChunk(road, ground, 20, 21);
+  const ring = (reach: number) => {
+    for (let i = 0; i < 14; i++) if (Math.abs(at(g, i).z - reach) < 0.01) return at(g, i);
+    throw new Error(`no ring at ${reach}`);
+  };
+  // 7 m out is 9 m from the other leg: this leg's own. 14 m out is 2 m from it: sunk under it.
+  expect(ring(7).y).toBeCloseTo(ground.height(100, 7), 3);
+  expect(ring(14).y).toBeCloseTo(ground.height(100, 14) - 3, 3);
+  expect(ring(14).y).toBeLessThan(110 - 2.9);
+  // The other side has no leg near: nothing is sunk there.
+  expect(ring(-14).y).toBeCloseTo(ground.height(100, -14), 3);
+});
+
+it("draws a square of the ground on the ground's own height, with a skirt", () => {
+  const { ground, index } = straight(300, 320);
+  const g = gridTile([{ x: 0, z: 0, size: 64 }], ground, index);
+  // 17 × 17 points and the four edges again.
+  expect(g.getAttribute("position").count).toBe(17 * 17 + 4 * 17);
+  expect(g.index!.count).toBe((16 * 16 + 4 * 16) * 6);
+  const point = (i: number, j: number) => at(g, j * 17 + i);
+  expect(point(5, 3)).toEqual({ x: 20, y: expect.closeTo(ground.height(20, 12), 3), z: 12 });
+  expect(point(16, 16).y).toBeCloseTo(ground.height(64, 64), 3);
+  // Within 9 m of the road the square goes 3 m under the verge.
+  expect(point(5, 2).y).toBeCloseTo(ground.height(20, 8) - 3, 3);
+  expect(point(5, 0).y).toBeCloseTo(ground.height(20, 0) - 3, 3);
+  // Every triangle of the lattice faces up.
+  for (let t = 0; t < 16 * 16 * 2; t++) expect(facing(g, t).y).toBeGreaterThan(0);
+  // The skirt: the north edge's points again, 3 m lower (half a cell and one).
+  const skirt = at(g, 17 * 17 + 4);
+  expect(skirt.x).toBe(point(4, 0).x);
+  expect(skirt.y).toBeCloseTo(point(4, 0).y - 3, 5);
+  // Its walls face away from the square's middle: north, south, west, east.
+  const wall = (edge: number) => facing(g, 16 * 16 * 2 + edge * 32);
+  expect(wall(0).z).toBeLessThan(0);
+  expect(wall(1).z).toBeGreaterThan(0);
+  expect(wall(2).x).toBeLessThan(0);
+  expect(wall(3).x).toBeGreaterThan(0);
+  for (let edge = 0; edge < 4; edge++) expect(wall(edge).y).toBeCloseTo(0, 5);
+});
+
+it("takes a larger square's heights from the land, a far one's from the terrain", () => {
+  const { ground, index } = straight(300, 320);
+  // 64 m from the road the land is still partly moved to it; the terrain is not.
+  const near = gridTile([{ x: 0, z: 64, size: 128 }], ground, index);
+  expect(at(near, 0).y).toBeCloseTo(ground.land(0, 64), 3);
+  expect(at(near, 0).y).toBeLessThan(319);
+  const far = gridTile([{ x: 0, z: 64, size: 128 }, { x: 0, z: 0, size: 512 }], ground, index);
+  expect(far.getAttribute("position").count).toBe(2 * (17 * 17 + 4 * 17));
+  const second = 17 * 17 + 4 * 17;
+  expect(at(far, second + 2 * 17).y).toBeCloseTo(320, 3);
+  expect(at(far, second + 2 * 17).z).toBe(64);
+});
+
+it("draws land under the sea's level well below the water", () => {
+  const { ground, index } = straight(300, 0.2);
+  const g = gridTile([{ x: 0, z: 1024, size: 512 }], ground, index);
+  expect(at(g, 0).y).toBeCloseTo(0.2 - 12, 3);
+  // Sand there, were it seen.
+  expect(g.getAttribute("color").getX(0)).toBeGreaterThan(0.6);
+});
+
+it("spreads the far hills around the course, sunk under the corridor and under the sea", () => {
+  const { road, ground } = straight(300, 300, 0.2);
+  const g = farHills(road, ground);
+  const n = g.getAttribute("position").count;
+  let nearRoad = Infinity;
+  let onLand = Infinity;
+  let inSea = Infinity;
+  for (let i = 0; i < n; i++) {
+    const p = at(g, i);
+    // By the road; 2 km north of it, on the fine tile's land; 8 km west, on the coarse tile's sea.
+    if (Math.hypot(p.x, p.z) < 200) nearRoad = p.y;
+    if (Math.hypot(p.x, p.z + 2000) < 200) onLand = p.y;
+    if (Math.hypot(p.x + 8000, p.z) < 200) inSea = p.y;
+  }
+  expect(nearRoad).toBeCloseTo(300 - 150, 3);
+  expect(onLand).toBeCloseTo(300 - 6, 3);
+  expect(inSea).toBeCloseTo(0.2 - 150, 3);
+  // 30 km past the course each way.
+  g.computeBoundingBox();
+  expect(g.boundingBox!.min.x).toBeLessThanOrEqual(-30_400);
+  expect(g.boundingBox!.max.z).toBeGreaterThanOrEqual(30_000);
+  expect(CORRIDOR).toBe(1500);
+});
+
+const key = (t: { x: number; z: number }) => `${Math.floor(t.x / 11)}/${Math.floor(t.z / 11)}`;
+const toRoad = (road: Road, x: number, z: number) => {
+  let best = Infinity;
+  for (let i = 0; i < road.n; i++) best = Math.min(best, Math.hypot(road.x[i] - x, road.z[i] - z));
+  return best;
+};
+
+it("plants the trees beside a stretch once, within range of it", () => {
+  const { road, ground } = straight(600);
+  const seen = new Set<number>();
+  const trees = treesBeside(road, ground, 40, 60, seen);
+  expect(trees.length).toBeGreaterThan(100);
+  expect(new Set(trees.map(key)).size).toBe(trees.length);
+  for (const t of trees) {
+    const d = toRoad(road, t.x, t.z);
+    expect(d).toBeGreaterThan(8);
+    expect(d).toBeLessThan(320 + 11);
+  }
+  // The same stretch again plants nothing; the next one, only its own new cells.
+  expect(treesBeside(road, ground, 40, 60, seen)).toEqual([]);
+  const next = treesBeside(road, ground, 60, 83, seen);
+  expect(next.length).toBeGreaterThan(0);
+  const first = new Set(trees.map(key));
+  expect(next.some((t) => first.has(key(t)))).toBe(false);
+});
+
+it("makes the two trees and plants them as one mesh a kind", () => {
+  const models = treeModels();
+  for (const model of [models.conifer, models.broadleaf]) {
+    expect(model.index).toBeNull();
+    expect(model.getAttribute("color").count).toBe(model.getAttribute("position").count);
+    expect(model.hasAttribute("uv")).toBe(false);
+  }
+  const material = treeMaterial();
+  expect(material.vertexColors).toBe(true);
+  const mesh = plant(models.conifer, material, [
+    { x: 10, y: 600, z: 20, scale: 1, turn: 0, shade: 0.5, conifer: true },
+    { x: 500, y: 620, z: 20, scale: 1.4, turn: 2, shade: 0.1, conifer: true },
+  ]);
+  expect(mesh.count).toBe(2);
+  expect(mesh.instanceColor).not.toBeNull();
+  // Both trees are within the mesh's sphere: it is what hides a far wood.
+  expect(mesh.boundingSphere!.center.x).toBeGreaterThan(10);
+  expect(mesh.boundingSphere!.radius).toBeGreaterThan(245);
+});
+
+it("makes the sky a dome seen from inside, drawn first", () => {
+  const sky = skyDome(new Color(0xc3d6e6), new Color(0x4f86c6));
+  expect(sky.frustumCulled).toBe(false);
+  expect(sky.renderOrder).toBe(-1);
+  const material = sky.material as unknown as { side: number; depthWrite: boolean; fog: boolean };
+  expect(material.side).toBe(BackSide);
+  expect(material.depthWrite).toBe(false);
+  expect(material.fog).toBe(false);
+});
+
+it("paints the asphalt once, with its lines, to repeat along the road", () => {
+  const ctx = { fillStyle: "", fillRect: vi.fn() };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  const material = roadMaterial(8);
+  getContext.mockRestore();
+  expect(material.map!.wrapT).toBe(RepeatWrapping);
+  expect(material.map!.anisotropy).toBe(8);
+  // The ground, the grit, two edge lines and the middle one.
+  expect(ctx.fillRect).toHaveBeenCalledTimes(1 + 5000 + 3);
+  expect(ctx.fillRect).toHaveBeenLastCalledWith(128 / 2 - 1.5, 0, 3, (512 * 3) / 13);
+});
+
+it("turns the verge's triangles up where its rows cross inside a tight bend", () => {
+  const { road, ground } = twoLegs();
+  // Round the turn, 8 m in radius: the rings 10 m and more inside it lie past its middle.
+  const g = vergeChunk(road, ground, 56, 70);
+  let flat = 0;
+  for (let t = 0; t < g.index!.count / 3; t++) {
+    const n = facing(g, t);
+    expect(n.y).toBeGreaterThanOrEqual(0);
+    if (n.y === 0) flat++;
+  }
+  expect(flat).toBeLessThan(5);
+});

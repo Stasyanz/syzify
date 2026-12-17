@@ -90,7 +90,7 @@ function geometry(pos: Float32Array, normal: Float32Array, index: Uint32Array, e
 }
 
 /** The verge beside stations `s0`…`s1`: a row a station, the rings to the
- * left, then to the right. */
+ * right from the lip in, then to the left from the asphalt out. */
 export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): BufferGeometry {
   const rows = s1 - s0 + 1;
   const width = RINGS.length * 2;
