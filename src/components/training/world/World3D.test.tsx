@@ -737,3 +737,13 @@ it("builds anew with another reader of models, and says in development why a sty
   expect(asked.mock.calls.length).toBe(3);
   expect(warn).toHaveBeenCalledTimes(1);
 });
+
+it("sets the water back in depth by steps alone, so that a far shore wins and the sea's bed does not (#454)", async () => {
+  builds(fakeWorld());
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const sea = (renderer().scene as Scene).children.find((c): c is Mesh => c instanceof Mesh && c.geometry instanceof PlaneGeometry)!;
+  const water = sea.material as MeshLambertMaterial;
+  expect([water.polygonOffset, water.polygonOffsetFactor, water.polygonOffsetUnits]).toEqual([true, 0, 6]);
+});

@@ -290,6 +290,42 @@ export const FAR_MARGIN = 30_000;
  * is the one seen where both are; and far under it near the road. */
 const FAR_BIAS = 6;
 const FAR_SUNK = 150;
+/** Past the corridor's own ground the far sheet's land is no lower than this
+ * over the sea's level, metres: a plain by the sea, a few metres over it,
+ * would else lie under the water's sheet for being drawn `FAR_BIAS` low, and
+ * show through it in patches where the depth buffer cannot tell the two
+ * apart (#454). */
+const FAR_SHORE = 1.5;
+/** The corridor's ground reaches no farther from the road than this, metres:
+ * the corridor, a square of the grid's coarsest and a step of the far sheet.
+ * Nearer, the far sheet keeps `FAR_BIAS` under the terrain whatever the sea. */
+const FAR_BESIDE = CORRIDOR + 1600 + FAR_STEP;
+/** Far away a corner under the shore's line is the sea's when it lies this
+ * far under the sea's level, metres, or when `FAR_AROUND` of the eight
+ * corners about it are under the shore's line too. A plain by the sea has
+ * hollows; one corner of the coarse sheet sunk for one is a lake of six
+ * triangles in the middle of the plain. */
+const FAR_SEA = 1;
+const FAR_AROUND = 5;
+/** Under a road no lower than this under the sea's own level, 0, the sea is
+ * still there, at 0, whatever level the water is drawn at (a quay); lower,
+ * the land is a polder's and what lies at 0 is land. */
+const FAR_QUAY = 2;
+const FAR_LEVEL = 0.05;
+
+/** Whether the far sheet's corner at (`x`, `z`), `y` high, is the sea's. */
+function inSea(ground: Ground, x: number, z: number, y: number): boolean {
+  const shore = ground.sea > -FAR_QUAY ? Math.max(ground.sea + SHORE, FAR_LEVEL) : ground.sea + SHORE;
+  if (y >= shore) return false;
+  if (y < ground.sea - FAR_SEA) return true;
+  let around = 0;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if ((dx !== 0 || dz !== 0) && ground.terrain(x + dx * FAR_STEP, z + dz * FAR_STEP) < shore) around++;
+    }
+  }
+  return around >= FAR_AROUND;
+}
 
 /** The hills to the horizon: one coarse sheet around the whole course. */
 export function farHills(road: Road, ground: Ground): BufferGeometry {
@@ -310,6 +346,7 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
   // A triangle with a sunk corner must lie wholly under the corridor.
   const cell = 150;
   const covered = coveredCells(road, cell, CORRIDOR - 1.5 * FAR_STEP - cell);
+  const beside = coveredCells(road, cell, FAR_BESIDE);
   const pos = new Float32Array(rows * width * 3);
   const normal = new Float32Array(rows * width * 3);
   const color = new Float32Array(rows * width * 3);
@@ -321,9 +358,9 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
       const y = ground.terrain(x, z);
       const gx = -(ground.terrain(x + FAR_STEP, z) - y) / FAR_STEP;
       const gz = -(ground.terrain(x, z + FAR_STEP) - y) / FAR_STEP;
-      const sunk = covered.has((Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768));
+      const at = (Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768);
       pos[k] = x;
-      pos[k + 1] = y - (sunk || y < ground.sea + SHORE ? FAR_SUNK : FAR_BIAS);
+      pos[k + 1] = covered.has(at) || inSea(ground, x, z, y) ? y - FAR_SUNK : beside.has(at) ? y - FAR_BIAS : Math.max(y - FAR_BIAS, ground.sea + FAR_SHORE);
       pos[k + 2] = z;
       const len = Math.hypot(gx, 1, gz);
       normal[k] = gx / len;

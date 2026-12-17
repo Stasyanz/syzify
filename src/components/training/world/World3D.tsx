@@ -52,6 +52,11 @@ const SUN_AWAY = 600;
 const TILT_RATE = 4;
 /** The water's sheet lies this far over the sea's level, metres. */
 const SEA_SHEET = 0.3;
+/** The water is set back in depth by this many of the depth buffer's steps:
+ * nothing near the camera, metres at the horizon, where land a metre over
+ * the water must still win (#454). By steps alone, not by the water's slope
+ * to the eye: that would show the sea's bed through it. */
+const SEA_BACK = 6;
 /** What a style's `post.tone` names. */
 const TONES = { neutral: NeutralToneMapping, aces: ACESFilmicToneMapping, linear: LinearToneMapping, none: NoToneMapping };
 
@@ -169,7 +174,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
-    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea }));
+    const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: SEA_BACK }));
     sea.rotation.x = -Math.PI / 2;
     sea.position.y = SEA_SHEET;
     scene.add(sea);

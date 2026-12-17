@@ -5,6 +5,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
+import { leavesIn, rootsAround } from "./grid";
 import { CORRIDOR, farHills, gridTile, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, type Road } from "./road";
 
@@ -156,7 +157,7 @@ it("draws land under the sea's level well below the water", () => {
 });
 
 it("spreads the far hills around the course, sunk under the corridor and under the sea", () => {
-  const { road, ground } = straight(300, 300, 0.2);
+  const { road, ground } = straight(300, 300, 0);
   const g = farHills(road, ground);
   const n = g.getAttribute("position").count;
   let nearRoad = Infinity;
@@ -171,7 +172,7 @@ it("spreads the far hills around the course, sunk under the corridor and under t
   }
   expect(nearRoad).toBeCloseTo(300 - 150, 3);
   expect(onLand).toBeCloseTo(300 - 6, 3);
-  expect(inSea).toBeCloseTo(0.2 - 150, 3);
+  expect(inSea).toBeCloseTo(0 - 150, 3);
   // 30 km past the course each way.
   g.computeBoundingBox();
   expect(g.boundingBox!.min.x).toBeLessThanOrEqual(-30_400);
@@ -372,3 +373,131 @@ it("tints a tree between the style's two colours by its shade", () => {
   expect(of(autumn, 1)).toEqual([0.8, 0.4, 0.1]);
   expect(of(autumn, 2)).toEqual([0.2, 0.1, 0.4]);
 });
+
+it("keeps a plain by the sea over the water far away, and takes for the sea only what is the sea (#454)", () => {
+  const { road, ground } = straight(300);
+  // Where the far sheet's corners are does not hang on the terrain.
+  const grid = farHills(road, ground);
+  const corners = Array.from({ length: grid.getAttribute("position").count }, (_, i) => at(grid, i));
+  const near = (x: number, z: number) => corners.reduce((best, p) => (Math.hypot(p.x - x, p.z - z) < Math.hypot(best.x - x, best.z - z) ? p : best));
+  const STEP = corners[1].x - corners[0].x;
+  expect(STEP).toBe(350);
+  type P = { x: number; z: number };
+  const one = near(-7000, 3000);
+  const row = near(-7000, 8000);
+  const block = near(-7000, -8000);
+  const cross = near(-7000, -3000);
+  const deep = near(-7000, -14_000);
+  const shallow = near(-7000, 14_000);
+  const island = near(-25_000, 5000);
+  const within = (p: P, x: number, z: number, cols: number, rows: number) => Math.abs(x - p.x) < (cols - 0.5) * STEP && Math.abs(z - p.z) < (rows - 0.5) * STEP;
+  // A plain 3 m over the sea west of the hills, the sea beyond it; in the plain,
+  // hollows a little under the sea's level: of one corner, of three in a row, of
+  // a cross of five, of three by three; one corner deep; one just not deep. An
+  // island of one corner in the deep sea. A strip of the plain by the corridor.
+  const terrain = (x: number, z: number) => {
+    if (x > -2400) return 300;
+    if (x > -3200) return 3;
+    if (x > -4000) return 300;
+    if (within(island, x, z, 0.6, 0.6)) return 2;
+    if (x < -20_000) return -8;
+    if (x < -16_000) return -0.5;
+    if (x < -14_000) return 0.59;
+    if (x < -12_000) return 0.6;
+    if (within(one, x, z, 0.6, 0.6)) return -0.4;
+    if (within(row, x, z, 1.6, 0.6)) return -0.4;
+    if (within(cross, x, z, 1.6, 0.6) || within(cross, x, z, 0.6, 1.6)) return -0.4;
+    if (within(block, x, z, 1.6, 1.6)) return -0.4;
+    if (within(deep, x, z, 0.6, 0.6)) return -1.01;
+    if (within(shallow, x, z, 0.6, 0.6)) return -0.99;
+    return x < -10_000 ? 10 : 3;
+  };
+  ground.terrain = terrain;
+  const g = farHills(road, ground);
+  const y = (p: P, dx = 0, dz = 0) => {
+    const i = corners.findIndex((c) => c.x === p.x + dx * STEP && c.z === p.z + dz * STEP);
+    return Math.round(at(g, i).y * 100) / 100;
+  };
+  // The plain: no lower than 1.5 m over the sea, though the far sheet lies 6 m low. Higher land: 6 m low.
+  expect(y(near(-6000, 0))).toBe(1.5);
+  // From as near the road as its own ground cannot reach: 3.45 km.
+  expect(y(near(-4200, 0))).toBe(1.5);
+  expect(y(near(-11_000, 0))).toBe(4);
+  // By the corridor, where its own ground may lie, the far sheet stays 6 m under the terrain.
+  expect(terrain(near(-2800, 0).x, 0)).toBe(3);
+  expect(y(near(-2800, 0))).toBe(-3);
+  // The sea: deep, or under the shore's line all around. Flat at the shore's line is land.
+  expect(y(near(-25_000, 0))).toBe(-158);
+  expect(y(near(-18_000, 0))).toBe(-150.5);
+  expect(y(near(-15_000, 0))).toBe(-149.41);
+  expect(y(near(-13_000, 0))).toBe(1.5);
+  // A hollow of one corner, or of three in a row, is the plain's: no lake of it.
+  expect(y(one)).toBe(1.5);
+  expect([y(row, -1), y(row), y(row, 1)]).toEqual([1.5, 1.5, 1.5]);
+  // A cross: its middle has four of its eight neighbours as low, one short.
+  expect([y(cross), y(cross, 1, 0), y(cross, 0, -1)]).toEqual([1.5, 1.5, 1.5]);
+  // Three by three: its middle and its sides have five or more of their eight
+  // neighbours as low and are water; its corners have three and are shore.
+  expect(y(block)).toBe(-150.4);
+  expect([y(block, 1, 0), y(block, -1, 0), y(block, 0, 1), y(block, 0, -1)]).toEqual([-150.4, -150.4, -150.4, -150.4]);
+  expect([y(block, 1, 1), y(block, -1, 1), y(block, 1, -1), y(block, -1, -1)]).toEqual([1.5, 1.5, 1.5, 1.5]);
+  // One corner a metre under the sea or more is the sea's without asking around.
+  expect(y(deep)).toBe(-151.01);
+  expect(y(shallow)).toBe(1.5);
+  // Land in the middle of the sea is land.
+  expect(y(island)).toBe(1.5);
+  expect(y(island, 1, 0)).toBe(-158);
+
+  const far = (world: ReturnType<typeof straight>, x: number) => {
+    const p = near(x, 0);
+    return Math.round(at(farHills(world.road, world.ground), corners.findIndex((c) => c.x === p.x && c.z === p.z)).y * 100) / 100;
+  };
+  // A sea that is not at 0: a polder's world, its sea 15 m down. What lies at 0 there is land.
+  const polder = straight(-3);
+  polder.ground.terrain = (x: number) => (x > -4000 ? -3 : x < -20_000 ? 0 : x < -12_000 ? -16.5 : -14);
+  expect(polder.ground.sea).toBe(-15);
+  expect(far(polder, -8000)).toBe(-13.5);
+  expect(far(polder, -15_000)).toBe(-166.5);
+  expect(far(polder, -25_000)).toBe(-6);
+  // A quay: the water is drawn under the road, and the sea, at 0, is the sea still.
+  for (const [road, sea] of [[0.3, -0.7], [0.7, -0.3]]) {
+    const quay = straight(road, 0);
+    expect(quay.ground.sea).toBeCloseTo(sea, 6);
+    expect(far(quay, -8000)).toBe(-150);
+    // Land at the shore's line far away: over the water.
+    quay.ground.terrain = (x: number) => (x < -4000 ? 0.3 : 0);
+    expect(far(quay, -8000)).toBe(Math.round((sea + 1.5) * 100) / 100);
+  }
+});
+
+it("keeps the far sheet under the corridor's own ground on a plain by the sea, whichever way the road runs (#454)", () => {
+  // The road and the plain 1 m over the sea: past the corridor the far sheet
+  // is lifted to 1.5 m, over this ground, and must not be where this ground is.
+  const { road, ground, index } = worldOf([[-2000, -2000, 1], [2000, 2000, 1]], 1);
+  const far = farHills(road, ground).getAttribute("position");
+  const step = far.getX(1) - far.getX(0);
+  let width = 0;
+  while (far.getZ(width) === far.getZ(0)) width++;
+  const farY = (c: number, r: number) => far.getY(r * width + c);
+  let worst = -Infinity;
+  let checked = 0;
+  let farthest = 0;
+  for (const root of rootsAround(road, CORRIDOR)) {
+    const leaves = leavesIn(root.x, root.z, index, CORRIDOR);
+    if (leaves.length === 0) continue;
+    const p = gridTile(leaves, ground, index).getAttribute("position");
+    for (let i = 0; i < p.count; i += 7) {
+      // The skirts hang under the squares: only the squares' own points.
+      if (p.getY(i) < 0) continue;
+      const c = Math.floor((p.getX(i) - far.getX(0)) / step);
+      const r = Math.floor((p.getZ(i) - far.getZ(0)) / step);
+      worst = Math.max(worst, Math.max(farY(c, r), farY(c + 1, r), farY(c, r + 1), farY(c + 1, r + 1)) - p.getY(i));
+      farthest = Math.max(farthest, Math.abs(p.getX(i) - p.getZ(i)) / Math.SQRT2);
+      checked++;
+    }
+  }
+  expect(checked).toBeGreaterThan(5000);
+  // The corridor's ground does reach well past the corridor here.
+  expect(farthest).toBeGreaterThan(2500);
+  expect(worst).toBeLessThan(0);
+}, 30_000);
