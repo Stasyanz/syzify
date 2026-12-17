@@ -182,8 +182,7 @@ fn client() -> Result<&'static Client, Miss> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| Miss::failed(e.to_string()))?;
+        .build().map_err(|e| Miss::failed(e.to_string()))?;
     Ok(CLIENT.get_or_init(|| client))
 }
 
