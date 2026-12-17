@@ -37,6 +37,13 @@ const UNDER_VERGE = 9;
  * be moved to it there (a square is not split when the road is half its
  * side away). */
 const WARPED = 256;
+/** Land lower than this is under the sea's sheet, metres, and is drawn
+ * well under it: `SEABED` near the road, the far sheet's own drop far away.
+ * Two sheets a few metres apart flicker in the distance, where the depth
+ * buffer cannot tell them apart; the far sheet's land at the sea's level
+ * lay 6 m under the water. */
+const SHORE = 0.6;
+const SEABED = 12;
 /** Ground that another sheet draws better sinks this much under it. */
 const SINK = 3;
 /** A point of the verge is left to another stretch of the road that is
@@ -150,7 +157,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
         const gz = -(h[at + wide] - h[at - wide]) / (2 * cell);
         const len = Math.hypot(gx, 1, gz);
         pos[v * 3] = x;
-        pos[v * 3 + 1] = y - (fine && index.within(x, z, UNDER_VERGE) ? SINK : 0);
+        pos[v * 3 + 1] = y - (fine && index.within(x, z, UNDER_VERGE) ? SINK : y < SHORE ? SEABED : 0);
         pos[v * 3 + 2] = z;
         normal[v * 3] = gx / len;
         normal[v * 3 + 1] = 1 / len;
@@ -312,7 +319,7 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
       const gz = -(ground.terrain(x, z + FAR_STEP) - y) / FAR_STEP;
       const sunk = covered.has((Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768));
       pos[k] = x;
-      pos[k + 1] = y - (sunk ? FAR_SUNK : FAR_BIAS);
+      pos[k + 1] = y - (sunk || y < SHORE ? FAR_SUNK : FAR_BIAS);
       pos[k + 2] = z;
       const len = Math.hypot(gx, 1, gz);
       normal[k] = gx / len;

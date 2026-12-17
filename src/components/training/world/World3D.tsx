@@ -147,7 +147,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.6;
     scene.add(sun, sun.target);
-    const camera = new PerspectiveCamera(58, 1, 0.5, 90_000);
+    // The nearer the near plane, the worse depths are told apart far away:
+    // at 0.5 m sheets 12 m apart flicker 10 km off, at 1 m ones 6 m apart.
+    const camera = new PerspectiveCamera(58, 1, 1, 90_000);
     const sky = skyDome(HORIZON, ZENITH);
     sky.scale.setScalar(80_000);
     scene.add(sky);
