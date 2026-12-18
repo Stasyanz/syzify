@@ -182,15 +182,18 @@ export function styleOf(name: string | undefined): Style {
 /** Where a style's models are served from, or null if it has none. */
 export function modelsUrl(style: Style): string | null {
   const file = style.models?.file;
-  if (!file) return null;
+  return file ? served(file) : null;
+}
+
+/** Where a file of the app's models is served from, or null if there is none of that name. */
+function served(file: string): string | null {
   const found = Object.entries(assets).find(([path]) => path.endsWith(`/${file}`));
   return found ? found[1] : null;
 }
 
 /** Where the rider's model is served from (#470), or null if the app has none. */
 export function riderUrl(): string | null {
-  const found = Object.entries(assets).find(([path]) => path.endsWith("/rider.glb"));
-  return found ? found[1] : null;
+  return served("rider.glb");
 }
 
 const GROUND = ["grassA", "grassB", "dry", "rock", "snow", "verge", "sand", "forest", "fieldA", "fieldB", "lawn", "yard", "marsh", "water"];

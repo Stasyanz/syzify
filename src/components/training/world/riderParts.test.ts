@@ -145,7 +145,14 @@ it("will not read a file that is none, or that lacks a part or what a part is dr
   await expect(readRider(new Uint8Array([1, 2, 3]).buffer)).rejects.toThrow();
   const corner = { position: [0, 0, 0, 1, 0, 0, 0, 0, -1], normal: [0, 1, 0, 0, 1, 0, 0, 1, 0], color: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] };
   const all = PARTS.map((name) => ({ name, ...corner }));
-  expect(Object.keys(await readRider(glb(all))).length).toBe(8);
+  const plain = await readRider(glb(all));
+  expect(Object.keys(plain).length).toBe(8);
+  // A file whose corners are not shared has no index, and neither has what is drawn of it.
+  expect(plain.bike.index).toBeNull();
+  const drawn = modelledRider(plain);
+  expect((drawn.group.getObjectByName("bike") as Mesh).geometry.index).toBeNull();
+  expect((drawn.group.getObjectByName("bike") as Mesh).geometry.getAttribute("position").count).toBe(3);
+  drawn.dispose();
   await expect(readRider(glb(all.filter((m) => m.name !== "shin" && m.name !== "foot")))).rejects.toThrow("the rider's file lacks shin, foot");
   await expect(readRider(glb(all.map((m) => (m.name === "wheel" ? { ...m, normal: undefined } : m))))).rejects.toThrow("the rider's file lacks wheel");
   await expect(readRider(glb(all.map((m) => (m.name === "bike" ? { ...m, color: undefined } : m))))).rejects.toThrow("the rider's file lacks bike");
