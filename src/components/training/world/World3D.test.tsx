@@ -695,8 +695,25 @@ it("reads a style's models from where they are served, and builds without them w
   h.modelsUrl = "/assets/natural-1a2b.glb";
   const models = (await at({ fetchModels: mine }))!;
   expect(mine).toHaveBeenCalledWith("/assets/natural-1a2b.glb");
-  expect(models.houses.length).toBe(5);
+  expect(models.houses.length).toBe(8);
   expect(models.conifer.length).toBe(3);
+  // The houses are the region's the course lies in (#437): by its middle, and how high it lies on average.
+  const longs = async (line: [lat: number, lon: number, high: number][]) => {
+    const course: CourseSample[] = line.map(([lat, lon, high], i) => ({ distance_m: i * 100, lat, lon, elevation_m: high, grade_pct: 0 }));
+    return (await at({ fetchModels: mine, points: course }))!.houses.map((house) => Math.round(house.length * 10) / 10);
+  };
+  const own = [9, 10.5, 15, 12, 17, 14, 18, 22];
+  const alpine = [11, 8.5, 14, 15, 15, 14, 18, 22];
+  expect(await longs([[52, 5, 0], [52, 5.001, 0]])).toEqual(own);
+  expect(await longs([[46.5, 11.8, 1500], [46.5, 11.801, 1500], [46.5, 11.802, 1500]])).toEqual(alpine);
+  // In the middle, not at the start; and high on average, not in the middle.
+  expect(await longs([[52, 5, 900], [46.5, 11.8, 900], [52, 5.001, 900]])).toEqual(alpine);
+  expect(await longs([[46.5, 11.8, 900], [52, 5, 900], [46.5, 11.801, 900]])).toEqual(own);
+  expect(await longs([[46.5, 11.8, 0], [46.5, 11.801, 0], [46.5, 11.802, 1800]])).toEqual(alpine);
+  expect(await longs([[46.5, 11.8, 0], [46.5, 11.801, 1790], [46.5, 11.802, 0]])).toEqual(own);
+  expect(await longs([[59.9, 10.8, 100], [59.9, 10.801, 100]])).toEqual([9, 10.5, 12, 15, 16, 14, 18, 22]);
+  mine.mockClear();
+  await at({ fetchModels: mine });
   // A style that names no models, and a view told to draw by rule.
   expect(at({ fetchModels: mine, style: { ...NATURAL, models: null } })).toBeNull();
   expect(at({ fetchModels: null })).toBeNull();

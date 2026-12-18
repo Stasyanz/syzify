@@ -34,7 +34,7 @@ import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
-import { NATURAL, modelsUrl, type Style } from "./style";
+import { NATURAL, housesAt, modelsUrl, type Style } from "./style";
 
 /** The chase camera: this far behind the rider and above the road, metres,
  * looking at the road this far ahead. */
@@ -259,7 +259,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The style's models, read while the terrain comes. A file that does not
     // come, or is none, leaves the trees and the buildings drawn by rule.
     const url = modelsUrl(style);
-    const names = style.models;
+    // The houses are the region's the course lies in: by its middle, and how high it lies on average.
+    const middle = points[Math.floor(points.length / 2)];
+    const high = points.reduce((sum, p) => sum + p.elevation_m, 0) / points.length;
+    const names = style.models && { ...style.models, houses: housesAt(style.models, middle.lat, middle.lon, high) };
     const unread = (e: unknown) => {
       // Said where the one who made the style looks; the rider's world is drawn without.
       if (import.meta.env.DEV) console.warn(`The models of the style "${style.id}" are not read: ${errorText(e)}`);

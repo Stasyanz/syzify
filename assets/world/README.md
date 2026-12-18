@@ -43,6 +43,23 @@ light, the fog, the palette, and the names of its models in its `.glb`. A new
 style is a new JSON file there, and a new function in `build.py` if it has
 models of its own. No other code changes.
 
+A style's houses may be others by region (`models.regions`): each region is a
+name, the boxes it lies in (south, north, west, east, degrees), how high a
+course must lie there on average if that matters (`above`, metres), and its
+houses' names. A course has the houses of the first region that holds its
+middle, else the style's `houses`. The boxes are rough on purpose: nothing is
+asked of the network to know where a course is.
+
+A town's blocks (`models.town`) are of anywhere, after the region's houses:
+which model a building is drawn as is a matter of its size, but a block is for
+no building lower than `from`, metres. A map gives 4 m for one floor, 8 m for
+two, 11 m for three, and 5 m where it knows no height: with `from` at 9, a
+block stands on three floors and more.
+
+In `build.py` one function, `house`, makes them all: the roof's kind (gable,
+hip, flat), its pitch and how far it reaches over the walls, the floors, the
+walls' colours, shutters, a balcony, shop windows.
+
 What a style cannot add is a kind of thing: there are two kinds of tree and
 houses, and a palm or a lamp post is new code. A kind the style names no model
 for is drawn by rule.

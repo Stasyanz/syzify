@@ -92,6 +92,8 @@ export function fitHouse(building: Building, models: HouseModel[]): Fit | null {
   let least = Math.log(STRETCH);
   models.forEach((m, i) => {
     // How far from the model's own shape, the worst of its three sides.
+    // A town's block is for a building as high as one: its floors and shops squeezed onto a cottage are no cottage (#437).
+    if (building.height < (m.from ?? 0)) return;
     const off = Math.max(Math.abs(Math.log(box.length / m.length)), Math.abs(Math.log(box.width / m.width)), Math.abs(Math.log(building.height / m.height)));
     if (off < least) {
       least = off;

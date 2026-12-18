@@ -63,14 +63,35 @@ export interface SeasonLook {
   frost?: Rgb;
 }
 
+/** A part of the earth where the houses are others (#437): the boxes it
+ * lies in (south, north, west, east, degrees), how high a course must lie
+ * there, metres on average, if that matters, and the houses' models. */
+export interface Region {
+  name: string;
+  within: [south: number, north: number, west: number, east: number][];
+  above?: number;
+  houses: string[];
+}
+
 /** The models of a style: a file of them, and which of its models stand for
  * which kind of thing. A name with `_far` after it is the same model for
- * far away. A kind with no models is drawn by rule. */
+ * far away. A kind with no models is drawn by rule. `houses` are those of
+ * anywhere that no region is. `town` are a town's blocks, of anywhere: the
+ * houses of buildings no lower than `from`, metres. */
 export interface StyleModels {
   file: string;
   conifer: string[];
   broadleaf: string[];
   houses: string[];
+  regions?: Region[];
+  town?: { from: number; houses: string[] };
+}
+
+/** The houses of a course at `lat`, `lon` that lies `high` metres up on
+ * average: those of the first region that holds it, else the style's own. */
+export function housesAt(models: StyleModels, lat: number, lon: number, high: number): string[] {
+  const region = models.regions?.find((r) => high >= (r.above ?? -Infinity) && r.within.some(([south, north, west, east]) => lat >= south && lat <= north && lon >= west && lon <= east));
+  return region ? region.houses : models.houses;
 }
 
 /** How the world looks (#437): data and no code. What stands where is not
@@ -180,6 +201,15 @@ export function styleFaults(style: Style): string[] {
   if (style.models) {
     need(typeof s.models!.file === "string", "models.file");
     for (const key of ["conifer", "broadleaf", "houses"]) need(isNames(s.models![key]), `models.${key}`);
+    const town = s.models!.town as Part | null | undefined;
+    need(town === undefined || (!!town && isNumber(town.from) && isNames(town.houses) && (town.houses as string[]).length > 0), "models.town");
+    const regions = s.models!.regions;
+    need(regions === undefined || Array.isArray(regions), "models.regions");
+    (Array.isArray(regions) ? regions : []).forEach((region: Part | null, i) => {
+      const boxes = region?.within;
+      const boxed = Array.isArray(boxes) && boxes.length > 0 && boxes.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNumber) && b[0] < b[1] && b[2] < b[3]);
+      need(!!region && typeof region.name === "string" && boxed && (region.above === undefined || isNumber(region.above)) && isNames(region.houses) && (region.houses as string[]).length > 0, `models.regions.${i}`);
+    });
   }
   return faults;
 }

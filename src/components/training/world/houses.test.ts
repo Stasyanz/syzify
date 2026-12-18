@@ -70,6 +70,19 @@ it("draws as a house a building that is a box of a house's size, and leaves the 
   expect(fitHouse(building(rect(0, 0, 10, 6), 10.1), one)).not.toBeNull();
   expect(fitHouse(building(rect(0, 0, 10, 6), 10.3), one)).toBeNull();
   expect(fitHouse(building(rect(0, 0, 10, 6), 3.5), one)).toBeNull();
+  // The heights a map gives: a floor 4 m, none told 5 m, two 8 m, three 11 m. A house is squeezed and stretched over them as ever…
+  for (const high of [4, 5, 8]) expect([high, fitHouse(building(rect(0, 0, 10, 6), high), [model(10, 6, 6.4)])?.model]).toEqual([high, 0]);
+  // …and a town's block (#437) is for no building lower than the style says: of its footprint and two floors high, the
+  // building is a house stretched, or a plain block; three floors high, the block.
+  const town = [model(11, 9, 7), { ...model(14, 11, 9.6), from: 9 }];
+  expect(fitHouse(building(rect(0, 0, 14, 11), 11), town)!.model).toBe(1);
+  expect(fitHouse(building(rect(0, 0, 14, 11), 9), town)!.model).toBe(1);
+  expect(fitHouse(building(rect(0, 0, 14, 11), 8.9), town)!.model).toBe(0);
+  expect(fitHouse(building(rect(0, 0, 14, 11), 8), town)!.model).toBe(0);
+  expect(fitHouse(building(rect(0, 0, 20, 17), 8), town)).toBeNull();
+  expect(fitHouse(building(rect(0, 0, 20, 17), 11), town)!.model).toBe(1);
+  // The height counts among the three sides when the least stretched is chosen.
+  expect(fitHouse(building(rect(0, 0, 10, 6), 6.9), [model(10, 6, 6), model(10, 6, 7)])!.model).toBe(1);
   // A hall, an alley, and a style with no houses.
   const any = [model(30, 4, 6), model(31, 4, 6), model(6, 3.9, 6)];
   expect(fitHouse(building(rect(0, 0, 30, 4)), any)!.model).toBe(0);

@@ -16,6 +16,8 @@ export interface HouseModel extends Model {
   width: number;
   height: number;
   plinth: number;
+  /** A town's block: for no building lower than this, metres. */
+  from?: number;
 }
 
 /** A style's models, read. */
@@ -90,7 +92,7 @@ export async function readModels(bytes: ArrayBuffer, names: StyleModels): Promis
   return {
     conifer: names.conifer.map(model),
     broadleaf: names.broadleaf.map(model),
-    houses: names.houses.map(house),
+    houses: [...names.houses.map(house), ...(names.town?.houses ?? []).map((name) => ({ ...house(name), from: names.town!.from }))],
     dispose: free,
   };
 }

@@ -137,6 +137,59 @@
       "house_long",
       "house_three",
       "house_barn"
+    ],
+    "town": {
+      "from": 9,
+      "houses": ["block_three", "block_four", "block_five"]
+    },
+    "regions": [
+      {
+        "name": "alpine",
+        "within": [
+          [45.6, 47.9, 5.8, 16.0],
+          [44.0, 45.6, 5.7, 7.6],
+          [42.4, 43.1, -1.5, 2.5]
+        ],
+        "above": 600,
+        "houses": [
+          "alpine_chalet",
+          "alpine_small",
+          "alpine_large",
+          "alpine_barn",
+          "alpine_long"
+        ]
+      },
+      {
+        "name": "mediterranean",
+        "within": [
+          [36.0, 44.5, -10.0, 19.0],
+          [34.0, 41.5, 19.0, 30.0],
+          [30.0, 37.5, -10.0, 37.0]
+        ],
+        "houses": [
+          "med_casa",
+          "med_low",
+          "med_villa",
+          "med_flat",
+          "med_tall",
+          "med_small",
+          "med_long"
+        ]
+      },
+      {
+        "name": "nordic",
+        "within": [
+          [55.0, 72.0, 4.0, 31.0],
+          [63.0, 67.0, -25.0, -13.0]
+        ],
+        "houses": [
+          "nordic_red",
+          "nordic_yellow",
+          "nordic_white",
+          "nordic_long",
+          "nordic_barn"
+        ]
+      }
     ]
   }
 }

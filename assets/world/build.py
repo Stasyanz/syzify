@@ -181,46 +181,113 @@ DOOR: Rgb = (0.3, 0.2, 0.13)
 TIMBER: Rgb = (0.36, 0.26, 0.17)
 
 
-def house(name: str, length: float, width: float, floors: int, pitch: float, roof: Rgb, wall: Rgb = WALL, chimney: bool = True, barn: bool = False, far: bool = False) -> None:
-    """A house with a gabled roof, its ridge along X. `pitch` is the roof's rise over its run."""
+def house(
+    name: str,
+    length: float,
+    width: float,
+    floors: int,
+    pitch: float,
+    roof: Rgb,
+    wall: Rgb = WALL,
+    chimney: bool = True,
+    barn: bool = False,
+    far: bool = False,
+    kind: str = "gable",
+    over: float = 0.45,
+    upper: Rgb | None = None,
+    shutters: Rgb | None = None,
+    balcony: bool = False,
+    frame: Rgb = FRAME,
+    shop: bool = False,
+) -> None:
+    """A house, its long side and its ridge along X. `pitch` is the roof's rise over its run.
+
+    `kind` is the roof's: "gable" (two slopes), "hip" (four) or "flat" (none, behind a parapet).
+    `over` is how far the roof reaches past the walls. `upper` is the walls' colour over the
+    ground floor, where it is another (timber over stone). `shutters` is their colour, by every
+    window of the long walls; `balcony` puts one along the front of the first floor; `shop`
+    makes the front of the ground floor a row of shop windows."""
     shape = Shape()
     hx, hy = length / 2, width / 2
     storey = 2.9
     eaves = 0.5 + floors * storey if not barn else 4.2
-    ridge = eaves + hy * pitch
-    over = 0.0 if far else 0.45
-    # The plinth, then the walls; the gables' triangles with the walls.
+    flat = kind == "flat"
+    # A flat roof lies behind a parapet; a pitched one rises to a ridge.
+    top = eaves + 0.4 if flat else eaves + hy * pitch
+    ridge = top
+    over = 0.0 if far else over
+    # The plinth, then the walls: in two bands where the upper floors are of another stuff.
     shape.box(-hx, -hy, -1.5, hx, hy, 0.5, PLINTH)
-    for y, flip in ((-hy, False), (hy, True)):
-        wall_face = [(-hx, y, 0.5), (hx, y, 0.5), (hx, y, eaves), (-hx, y, eaves)]
-        shape.face(wall_face[::-1] if flip else wall_face, wall)
-    for x, flip in ((hx, False), (-hx, True)):
-        gable = [(x, -hy, 0.5), (x, hy, 0.5), (x, hy, eaves), (x, 0, ridge), (x, -hy, eaves)]
-        shape.face(gable[::-1] if flip else gable, shade(wall, 0.96))
-    # The roof: two slopes that reach past the walls, with a thickness seen from below.
+    walls_to = top if flat else eaves
+    split = 0.5 + storey if upper and floors > 1 else walls_to
+    bands = [(0.5, split, wall)] + ([(split, walls_to, upper)] if upper and split < walls_to else [])
+    last = bands[-1][2]
+    for z0, z1, color in bands:
+        for y, flip in ((-hy, False), (hy, True)):
+            face = [(-hx, y, z0), (hx, y, z0), (hx, y, z1), (-hx, y, z1)]
+            shape.face(face[::-1] if flip else face, color)
+        for x, flip in ((hx, False), (-hx, True)):
+            face = [(x, -hy, z0), (x, hy, z0), (x, hy, z1), (x, -hy, z1)]
+            shape.face(face[::-1] if flip else face, shade(color, 0.96))
     drop = over * pitch
-    for side in (-1, 1):
-        low = (hy + over) * side
-        slope = [(-hx - over, low, eaves - drop), (hx + over, low, eaves - drop), (hx + over, 0, ridge), (-hx - over, 0, ridge)]
-        shape.face(slope if side < 0 else slope[::-1], shade(roof, 1.0 if side < 0 else 0.9))
+    if flat:
+        # The roof a little under the parapet's top, and the parapet's inner sides over it.
+        deck = eaves + 0.1
+        shape.face([(-hx, -hy, deck), (hx, -hy, deck), (hx, hy, deck), (-hx, hy, deck)], roof)
         if not far:
-            under = [(x, y, z - 0.14) for x, y, z in slope]
-            shape.face(under[::-1] if side < 0 else under, shade(roof, 0.55))
-            edge = [slope[0], (slope[0][0], slope[0][1], slope[0][2] - 0.14), (slope[1][0], slope[1][1], slope[1][2] - 0.14), slope[1]]
-            shape.face(edge if side < 0 else edge[::-1], shade(roof, 0.7))
+            for y, flip in ((-hy, True), (hy, False)):
+                face = [(-hx, y, deck), (hx, y, deck), (hx, y, top), (-hx, y, top)]
+                shape.face(face[::-1] if flip else face, shade(last, 0.8))
+            for x, flip in ((hx, True), (-hx, False)):
+                face = [(x, -hy, deck), (x, hy, deck), (x, hy, top), (x, -hy, top)]
+                shape.face(face[::-1] if flip else face, shade(last, 0.8))
+    elif kind == "hip":
+        # Four slopes: the ridge is shorter than the house by the roof's run at either end.
+        inset = min(hy, hx * 0.6)
+        low = eaves - drop
+        a, b = (-hx - over, -hy - over, low), (hx + over, -hy - over, low)
+        c, d = (hx + over, hy + over, low), (-hx - over, hy + over, low)
+        r1, r2 = (-hx + inset, 0, ridge), (hx - inset, 0, ridge)
+        shape.face([a, b, r2, r1], roof)
+        shape.face([r1, r2, c, d], shade(roof, 0.9))
+        shape.face([b, c, r2], shade(roof, 0.95))
+        shape.face([d, a, r1], shade(roof, 0.85))
+        if not far and over > 0:
+            # What is seen of the roof from under its eaves.
+            shape.face([(a[0], a[1], low - 0.02), (d[0], d[1], low - 0.02), (c[0], c[1], low - 0.02), (b[0], b[1], low - 0.02)], shade(roof, 0.55))
+    else:
+        # The gables' triangles, then two slopes that reach past the walls, with a thickness seen from below.
+        for x, flip in ((hx, False), (-hx, True)):
+            gable = [(x, -hy, eaves), (x, hy, eaves), (x, 0, ridge)]
+            shape.face(gable[::-1] if flip else gable, shade(last, 0.96))
+        for side in (-1, 1):
+            low = (hy + over) * side
+            slope = [(-hx - over, low, eaves - drop), (hx + over, low, eaves - drop), (hx + over, 0, ridge), (-hx - over, 0, ridge)]
+            shape.face(slope if side < 0 else slope[::-1], shade(roof, 1.0 if side < 0 else 0.9))
+            if not far:
+                under = [(x, y, z - 0.14) for x, y, z in slope]
+                shape.face(under[::-1] if side < 0 else under, shade(roof, 0.55))
+                edge = [slope[0], (slope[0][0], slope[0][1], slope[0][2] - 0.14), (slope[1][0], slope[1][1], slope[1][2] - 0.14), slope[1]]
+                shape.face(edge if side < 0 else edge[::-1], shade(roof, 0.7))
     if far:
         shape.add(name)
         return
 
-    def opening(x: float, z: float, w: float, h: float, side: int, color: Rgb, frame: Rgb | None = FRAME) -> None:
+    def opening(x: float, z: float, w: float, h: float, side: int, color: Rgb, rim_of: Rgb | None = frame, shut: bool = False) -> None:
         """A window or a door on a long wall (`side` -1 or 1), a little proud of it."""
         y = (hy + 0.03) * side
         quad = [(x - w / 2, y, z), (x + w / 2, y, z), (x + w / 2, y, z + h), (x - w / 2, y, z + h)]
-        if frame:
+        if rim_of:
             rim = 0.09
             around = [(x - w / 2 - rim, y - 0.01 * side, z - rim), (x + w / 2 + rim, y - 0.01 * side, z - rim), (x + w / 2 + rim, y - 0.01 * side, z + h + rim), (x - w / 2 - rim, y - 0.01 * side, z + h + rim)]
-            shape.face(around if side < 0 else around[::-1], frame)
+            shape.face(around if side < 0 else around[::-1], rim_of)
         shape.face(quad if side < 0 else quad[::-1], color)
+        if shut and shutters:
+            # A shutter open flat on the wall at either side.
+            leaf = w * 0.48
+            for at in (x - w / 2 - 0.09 - leaf, x + w / 2 + 0.09):
+                board = [(at, y, z), (at + leaf, y, z), (at + leaf, y, z + h), (at, y, z + h)]
+                shape.face(board if side < 0 else board[::-1], shutters)
 
     def gable_opening(z: float, w: float, h: float, end: int, color: Rgb) -> None:
         x = (hx + 0.03) * end
@@ -242,18 +309,70 @@ def house(name: str, length: float, width: float, floors: int, pitch: float, roo
                 for side in (-1, 1):
                     if floor == 0 and side < 0 and bay == bays // 2:
                         opening(x, 0.5, 1.0, 2.1, side, DOOR)
+                    elif floor == 0 and side < 0 and shop:
+                        # A shop's window: nearly the bay's width, from the plinth up.
+                        opening(x, 0.75, length / bays * 0.78, 2.0, side, shade(GLASS, 0.8))
                     else:
-                        opening(x, sill, 1.05, 1.25, side, GLASS)
+                        opening(x, sill, 1.05, 1.25, side, GLASS, shut=True)
             for end in (-1, 1):
                 gable_opening(sill, 1.0, 1.25, end, GLASS)
-        if hy * pitch > 2.2:
+        if kind == "gable" and hy * pitch > 2.2:
             # A window under the ridge.
             gable_opening(eaves + 0.3, 0.8, 0.9, 1, GLASS)
             gable_opening(eaves + 0.3, 0.8, 0.9, -1, GLASS)
+    if balcony and floors > 1:
+        # Along the front of the first floor: its floor, and a rail of boards.
+        z0 = 0.5 + storey + 0.1
+        shape.box(-hx * 0.8, -hy - 1.0, z0, hx * 0.8, -hy, z0 + 0.12, shade(TIMBER, 0.8), bottom=True)
+        shape.box(-hx * 0.8, -hy - 1.0, z0 + 0.12, hx * 0.8, -hy - 0.92, z0 + 0.95, TIMBER)
     if chimney:
         cx, cy = hx * 0.45, hy * 0.35
-        shape.box(cx - 0.3, cy - 0.3, eaves, cx + 0.3, cy + 0.3, ridge + 0.6, shade(PLINTH, 1.1), top=shade(PLINTH, 0.5))
+        foot = eaves if not flat else eaves + 0.1
+        shape.box(cx - 0.3, cy - 0.3, foot, cx + 0.3, cy + 0.3, ridge + 0.6, shade(PLINTH, 1.1), top=shade(PLINTH, 0.5))
     shape.add(name)
+
+
+# The regions' houses (#437): what is built where, by its roof, its walls and what is on them.
+SLATE: Rgb = (0.3, 0.28, 0.27)
+STONE: Rgb = (0.82, 0.8, 0.74)
+LARCH: Rgb = (0.4, 0.27, 0.16)
+TERRACOTTA: Rgb = (0.66, 0.36, 0.22)
+STUCCO: Rgb = (0.93, 0.88, 0.76)
+LIME: Rgb = (0.94, 0.93, 0.88)
+OCHRE: Rgb = (0.9, 0.74, 0.48)
+FALU: Rgb = (0.5, 0.13, 0.1)
+TAR: Rgb = (0.2, 0.2, 0.22)
+WHITE: Rgb = (0.95, 0.95, 0.93)
+GREEN: Rgb = (0.2, 0.36, 0.22)
+BLUE: Rgb = (0.2, 0.35, 0.55)
+
+
+def regional(tail: str, far: bool) -> None:
+    # Alpine: a wide roof of a low pitch far over the walls, timber over stone, a balcony, shutters.
+    house("alpine_chalet" + tail, 11.0, 9.0, 2, 0.42, SLATE, STONE, far=far, over=0.9, upper=LARCH, shutters=GREEN, balcony=True)
+    house("alpine_small" + tail, 8.5, 7.5, 1, 0.45, SLATE, STONE, far=far, over=0.8, shutters=(0.5, 0.16, 0.14))
+    house("alpine_large" + tail, 14.0, 11.0, 3, 0.4, shade(SLATE, 0.9), STONE, far=far, over=0.9, upper=LARCH, shutters=GREEN, balcony=True)
+    house("alpine_barn" + tail, 15.0, 9.0, 1, 0.45, SLATE, LARCH, chimney=False, barn=True, far=far, over=0.7)
+    house("alpine_long" + tail, 15.0, 7.5, 1, 0.45, SLATE, STONE, far=far, over=0.8, shutters=GREEN)
+    # Mediterranean: stucco and lime, terracotta of a low pitch on four slopes, or a flat roof; shutters.
+    house("med_casa" + tail, 10.0, 8.0, 2, 0.32, TERRACOTTA, STUCCO, chimney=False, far=far, kind="hip", over=0.3, shutters=GREEN)
+    house("med_low" + tail, 12.0, 7.0, 1, 0.3, TERRACOTTA, LIME, far=far, over=0.3, shutters=BLUE)
+    house("med_villa" + tail, 14.0, 10.0, 2, 0.32, shade(TERRACOTTA, 0.92), OCHRE, chimney=False, far=far, kind="hip", over=0.35, shutters=GREEN, balcony=True)
+    house("med_flat" + tail, 9.0, 8.0, 2, 0.0, (0.8, 0.77, 0.7), LIME, chimney=False, far=far, kind="flat", shutters=BLUE)
+    house("med_tall" + tail, 11.0, 9.0, 3, 0.3, TERRACOTTA, (0.9, 0.8, 0.66), chimney=False, far=far, kind="hip", over=0.3, shutters=(0.4, 0.26, 0.18))
+    # The low ones of one floor, which most of a village is: a small one, and a long one (a farm, a row).
+    house("med_small" + tail, 9.0, 7.5, 1, 0.3, TERRACOTTA, STUCCO, chimney=False, far=far, kind="hip", over=0.3, shutters=GREEN)
+    house("med_long" + tail, 18.0, 8.0, 1, 0.3, shade(TERRACOTTA, 0.92), LIME, far=far, over=0.3, shutters=BLUE)
+    # Nordic: painted boards, white frames, a steep dark roof.
+    house("nordic_red" + tail, 9.0, 7.0, 1, 0.9, TAR, FALU, far=far, over=0.3, frame=WHITE)
+    house("nordic_yellow" + tail, 10.5, 8.0, 2, 0.9, TAR, (0.86, 0.7, 0.3), far=far, over=0.3, frame=WHITE)
+    house("nordic_white" + tail, 12.0, 8.0, 2, 0.85, (0.24, 0.24, 0.26), (0.92, 0.92, 0.9), far=far, over=0.3, frame=(0.5, 0.52, 0.55))
+    house("nordic_long" + tail, 15.0, 7.0, 1, 0.8, TAR, FALU, far=far, over=0.3, frame=WHITE)
+    house("nordic_barn" + tail, 16.0, 9.0, 1, 0.7, TAR, FALU, chimney=False, barn=True, far=far, over=0.3)
+    # A town's blocks, anywhere: floors over shops, a flat roof or a low one.
+    house("block_three" + tail, 14.0, 11.0, 3, 0.0, (0.5, 0.48, 0.46), (0.7, 0.62, 0.55), chimney=False, far=far, kind="flat", shop=True)
+    house("block_four" + tail, 18.0, 12.0, 4, 0.0, (0.5, 0.48, 0.46), (0.78, 0.74, 0.68), chimney=False, far=far, kind="flat", shop=True)
+    house("block_five" + tail, 22.0, 13.0, 5, 0.25, (0.36, 0.36, 0.4), (0.8, 0.76, 0.66), chimney=False, far=far, kind="hip", over=0.3, shop=True)
 
 
 def build(out: str) -> None:
@@ -273,6 +392,7 @@ def build(out: str) -> None:
         house("house_long" + tail, 15.0, 7.5, 1, 0.6, shade(TILES, 0.9), far=far)
         house("house_three" + tail, 12.0, 9.5, 3, 0.55, shade(TILES, 0.85), far=far)
         house("house_barn" + tail, 17.0, 9.0, 1, 0.5, (0.42, 0.36, 0.33), wall=(0.74, 0.62, 0.48), chimney=False, barn=True, far=far)
+        regional(tail, far)
     bpy.ops.export_scene.gltf(
         filepath=out,
         export_format="GLB",

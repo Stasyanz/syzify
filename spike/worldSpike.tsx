@@ -117,6 +117,7 @@ const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: nu
   hills: { name: "Rolling hills (made up, 12 km)", line: () => wander(43.47, 11.28, 12, 0.6) },
   alps: { name: "High mountains (made up, 12 km)", line: () => wander(46.54, 11.83, 12, 2.2) },
   coast: { name: "Hills over a flat coast (made up, 12 km)", line: () => wander(43.98, 10.27, 12, 2.6) },
+  north: { name: "Northern hills (made up, 12 km)", line: () => wander(59.95, 10.9, 12, 0.8) },
   long: { name: "Long mountain road (made up, 60 km)", line: () => climb(46.2, 10.9, 60, 0.5, (s) => 0.055 * Math.sin(s / 2600), 11) },
 };
 

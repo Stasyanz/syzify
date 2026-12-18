@@ -1,6 +1,6 @@
 import { Color } from "three";
 import { expect, it } from "vitest";
-import { NATURAL, STYLES, modelsUrl, styleFaults, type Style } from "./style";
+import { NATURAL, STYLES, modelsUrl, styleFaults, type Style, housesAt } from "./style";
 
 /** The names of all that a style says, down to its leaves. */
 function shape(value: unknown, at = ""): string[] {
@@ -117,6 +117,25 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["models.conifer", "pine"],
     ["models.broadleaf", [1]],
     ["models.houses", undefined],
+    ["models.town", null],
+    ["models.town", { houses: ["a"] }],
+    ["models.town", { from: "9", houses: ["a"] }],
+    ["models.town", { from: 9, houses: [] }],
+    ["models.town", { from: 9, houses: "a" }],
+    ["models.regions", "alpine"],
+    ["models.regions.0", null],
+    ["models.regions.0", { within: [[0, 1, 0, 1]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [], houses: ["a"] }],
+    ["models.regions.1", { name: "a", houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [[0, 1, 0]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [[0, 1, 0, 1, 5]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [[0, 1, 0, "1"]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [[1, 1, 0, 1]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [[0, 1, 1, 1]], houses: ["a"] }],
+    ["models.regions.1", { name: "a", within: [0, 1, 0, 1], houses: ["a"] }],
+    ["models.regions.2", { name: "a", within: [[0, 1, 0, 1]], houses: [] }],
+    ["models.regions.2", { name: "a", within: [[0, 1, 0, 1]], houses: "a" }],
+    ["models.regions.2", { name: "a", within: [[0, 1, 0, 1]], above: "600", houses: ["a"] }],
     ...Object.keys(NATURAL.ground).map((key): [string, unknown] => [`ground.${key}`, [1, 2]]),
   ];
   for (const [path, value] of wrong) expect([path, styleFaults(with_(path, value))]).toEqual([path, [path]]);
@@ -156,8 +175,45 @@ it("says what a style lacks, by the names of its parts, before a world is built 
   // What a style may do: no models, a kind with no model, colours in capitals, more than one fault.
   expect(styleFaults(with_("models", undefined))).toEqual([]);
   expect(styleFaults(with_("models", null))).toEqual([]);
+  expect(styleFaults(with_("models.regions", undefined))).toEqual([]);
+  expect(styleFaults(with_("models.town", undefined))).toEqual([]);
+  expect(styleFaults(with_("models.regions", []))).toEqual([]);
+  expect(styleFaults(with_("models.regions.0", { name: "a", within: [[-1, 1, -1, 1]], above: -10, houses: ["a"] }))).toEqual([]);
   expect(styleFaults({ ...NATURAL, models: { file: "a.glb", conifer: [], broadleaf: [], houses: [] } })).toEqual([]);
   expect(styleFaults(with_("sea", "#3F7FA8"))).toEqual([]);
   expect(styleFaults({ ...with_("sea", 1), post: { tone: "aces", exposure: Number.NaN } })).toEqual(["sea", "post.exposure"]);
   for (const tone of ["neutral", "aces", "linear", "none"]) expect(styleFaults(with_("post.tone", tone))).toEqual([]);
+});
+
+it("gives a course the houses of the region it lies in, or the style's own (#437)", () => {
+  const models = NATURAL.models!;
+  const of = (lat: number, lon: number, high = 100) => housesAt(models, lat, lon, high)[0];
+  // The Alps are a region from 600 m up: lower down, in the same box, they are not.
+  expect(of(46.5, 11.8, 1500)).toBe("alpine_chalet");
+  expect(of(46.5, 11.8, 600)).toBe("alpine_chalet");
+  expect(of(46.5, 11.8, 599)).toBe("house_cottage");
+  // The western Alps and the Pyrenees, boxes of their own; under the first of them a high course is the Mediterranean's.
+  expect(of(45.1, 6.1, 1800)).toBe("alpine_chalet");
+  expect(of(42.7, 0.5, 1400)).toBe("alpine_chalet");
+  expect(of(44.2, 7.2, 300)).toBe("med_casa");
+  expect(of(43.5, 11.3)).toBe("med_casa");
+  expect(of(39.6, 2.9)).toBe("med_casa");
+  expect(of(37.9, 23.7)).toBe("med_casa");
+  expect(of(31.6, -8)).toBe("med_casa");
+  // A region that asks no height holds a course under the sea's level too.
+  expect(of(31.5, 35.5, -400)).toBe("med_casa");
+  expect(of(59.9, 10.8)).toBe("nordic_red");
+  expect(of(64.1, -21.9)).toBe("nordic_red");
+  // Nowhere of these: the plain north of the Alps, the islands, the other side of the earth, the south.
+  for (const [lat, lon] of [[52.4, 4.9], [51.5, -0.1], [48.1, 11.6], [40.7, -74], [-33.9, 18.4], [35.7, 139.7]]) expect([lat, lon, of(lat, lon, 2000)]).toEqual([lat, lon, "house_cottage"]);
+  // A box holds its edges, each of the four.
+  const one = { ...models, regions: [{ name: "box", within: [[10, 20, 30, 40]] as [number, number, number, number][], houses: ["in"] }] };
+  const held = (lat: number, lon: number) => housesAt(one, lat, lon, 0)[0] === "in";
+  expect([held(10, 30), held(20, 40), held(15, 35)]).toEqual([true, true, true]);
+  expect([held(9.99, 35), held(20.01, 35), held(15, 29.99), held(15, 40.01)]).toEqual([false, false, false, false]);
+  // The first region that holds a course is its; a style with no regions has its own houses everywhere.
+  const two = { ...models, regions: [...one.regions, { name: "wider", within: [[0, 50, 0, 50]] as [number, number, number, number][], houses: ["wide"] }] };
+  expect(housesAt(two, 15, 35, 0)).toEqual(["in"]);
+  expect(housesAt(two, 5, 35, 0)).toEqual(["wide"]);
+  expect(housesAt({ ...models, regions: undefined }, 46.5, 11.8, 1500)).toBe(models.houses);
 });

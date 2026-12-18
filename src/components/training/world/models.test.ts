@@ -12,7 +12,7 @@ it("reads the natural style's models as built: every one it names, in two detail
   const models = await readModels(await builtModels(names.file), names);
   expect(models.conifer.length).toBe(3);
   expect(models.broadleaf.length).toBe(3);
-  expect(models.houses.length).toBe(5);
+  expect(models.houses.length).toBe(8);
   for (const model of [...models.conifer, ...models.broadleaf, ...models.houses]) {
     // The far one is another shape, and a plainer one.
     expect(model.far).not.toBe(model.near);
@@ -23,10 +23,10 @@ it("reads the natural style's models as built: every one it names, in two detail
       expect(shape.getAttribute("color").count).toBe(shape.getAttribute("position").count);
       expect(Object.keys(shape.attributes).sort()).toEqual(["color", "leaf", "normal", "position"]);
       expect(shape.getAttribute("leaf").count).toBe(shape.getAttribute("position").count);
-      // It stands on the ground at its origin, a metre a unit: no higher than a tall tree.
+      // It stands on the ground at its origin, a metre a unit: no higher than a block of five floors.
       shape.computeBoundingBox();
       expect(shape.boundingBox!.max.y).toBeGreaterThan(4);
-      expect(shape.boundingBox!.max.y).toBeLessThan(15);
+      expect(shape.boundingBox!.max.y).toBeLessThan(17);
       expect(Math.abs(shape.boundingBox!.min.x + shape.boundingBox!.max.x)).toBeLessThan(1.5);
     }
   }
@@ -45,7 +45,7 @@ it("reads the natural style's models as built: every one it names, in two detail
   expect(cottage.height).toBeCloseTo(6.025, 3);
   expect(cottage.far.boundingBox!.min.y).toBeCloseTo(-1.5, 3);
   expect(models.houses.every((h) => Math.abs(h.plinth - 1.5) < 1e-3)).toBe(true);
-  expect(models.houses.map((h) => Math.round(h.length * 10) / 10)).toEqual([9, 10.5, 15, 12, 17]);
+  expect(models.houses.map((h) => Math.round(h.length * 10) / 10)).toEqual([9, 10.5, 15, 12, 17, 14, 18, 22]);
   expect(models.houses.every((h) => h.length > h.width)).toBe(true);
 });
 
@@ -141,4 +141,128 @@ it("reads which corners of a model are leaves: the build marks them in the colou
   const three = await readModels(glb([{ name: "ash", position: TRIANGLE, color3: [0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9] }]), { file: "t.glb", conifer: [], broadleaf: ["ash"], houses: [] });
   expect(leaves(three.broadleaf[0].near)).toEqual([0, 0, 0]);
   expect([...three.broadleaf[0].near.getAttribute("color").array].map((c) => Math.round(c * 10) / 10)).toEqual([0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9]);
+});
+
+it("reads every region's houses as built: other houses in every region, and a town's blocks in all (#437)", async () => {
+  const names = NATURAL.models!;
+  const bytes = await builtModels(names.file);
+  const regions = names.regions!;
+  expect(regions.map((r) => r.name)).toEqual(["alpine", "mediterranean", "nordic"]);
+  const blocks = ["block_three", "block_four", "block_five"];
+  const own = new Set<string>();
+  expect(names.town).toEqual({ from: 9, houses: blocks });
+  for (const region of [{ name: "anywhere", houses: names.houses }, ...regions]) {
+    for (const name of region.houses) {
+      expect(blocks).not.toContain(name);
+      // No house is in two regions.
+      expect([name, own.has(name)]).toEqual([name, false]);
+      own.add(name);
+    }
+    expect(region.houses.length).toBeGreaterThanOrEqual(4);
+    const models = await readModels(bytes, { ...names, conifer: [], broadleaf: [], houses: region.houses });
+    // The town's blocks after the region's own, and they alone for no building lower than the style says.
+    expect(models.houses.length).toBe(region.houses.length + 3);
+    expect(models.houses.map((h) => h.from)).toEqual([...region.houses.map(() => undefined), 9, 9, 9]);
+    for (const house of models.houses) {
+      expect(house.far).not.toBe(house.near);
+      expect(house.far.getAttribute("position").count).toBeLessThan(house.near.getAttribute("position").count);
+      // Stood as every house is: a plinth 1.5 m into the ground, the long side along x, no leaf on it.
+      expect(house.plinth).toBeCloseTo(1.5, 3);
+      expect(house.length).toBeGreaterThan(house.width);
+      const leaf = house.near.getAttribute("leaf");
+      for (let i = 0; i < leaf.count; i++) expect(leaf.getX(i)).toBe(0);
+      house.near.computeBoundingBox();
+      house.far.computeBoundingBox();
+      // The far one is as long, as wide and as high but for what reaches past the walls: eaves, a balcony, a chimney.
+      expect(Math.abs(house.near.boundingBox!.max.x - house.far.boundingBox!.max.x)).toBeLessThan(1);
+      expect(house.near.boundingBox!.max.y - house.far.boundingBox!.max.y).toBeLessThan(0.7);
+      expect(house.near.boundingBox!.max.y).toBeGreaterThanOrEqual(house.far.boundingBox!.max.y - 1e-3);
+    }
+  }
+  // A block is higher than any house of the country: floors over shops, 3.4 m to 17.4 m up.
+  const town = await readModels(bytes, { ...names, conifer: [], broadleaf: [], houses: blocks, town: undefined });
+  expect(town.houses.map((h) => h.from)).toEqual([undefined, undefined, undefined]);
+  expect(town.houses.map((h) => Math.round(h.height * 10) / 10)).toEqual([9.6, 12.5, 16.6]);
+  // A flat roof is flat: the block's far shape has no corner over its parapet. A hipped one has a ridge shorter than the house.
+  const flat = town.houses[0].far.getAttribute("position");
+  const tops = new Set<number>();
+  for (let i = 0; i < flat.count; i++) if (flat.getY(i) > 9) tops.add(Math.round(flat.getY(i) * 100) / 100);
+  expect([...tops].sort()).toEqual([9.3, 9.6]);
+  const hip = town.houses[2].far.getAttribute("position");
+  let ridge = 0;
+  for (let i = 0; i < hip.count; i++) if (hip.getY(i) > 16.5) ridge = Math.max(ridge, Math.abs(hip.getX(i)));
+  expect(ridge).toBeCloseTo(11 - 6.5, 3);
+});
+
+/** A shape's triangles: each one's corners, the way it faces and its middle. */
+function faces(shape: BufferGeometry): { n: number[]; c: number[]; wide: number; color: number[] }[] {
+  const p = shape.getAttribute("position");
+  const colors = shape.getAttribute("color");
+  const at = (k: number) => (shape.index ? shape.index.getX(k) : k);
+  const out = [];
+  for (let k = 0; k < (shape.index ? shape.index.count : p.count); k += 3) {
+    const [a, b, c] = [at(k), at(k + 1), at(k + 2)].map((i) => [p.getX(i), p.getY(i), p.getZ(i)]);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const long = Math.hypot(n[0], n[1], n[2]);
+    out.push({ n: n.map((x) => x / long), wide: Math.max(a[0], b[0], c[0]) - Math.min(a[0], b[0], c[0]), c: [0, 1, 2].map((d) => (a[d] + b[d] + c[d]) / 3), color: [colors.getX(at(k)), colors.getY(at(k)), colors.getZ(at(k))] });
+  }
+  return out;
+}
+
+/** How many of a shape's triangles face down, or the house's own middle: seen from outside, they are not there. */
+const unseen = (shape: BufferGeometry) => faces(shape).filter((f) => f.n[1] < -0.01 || f.n[0] * f.c[0] + f.n[2] * f.c[2] < -0.01).length;
+
+it("builds every house the way it is seen: its roof's kind and pitch, what is on its walls, and every face outward (#437)", async () => {
+  const names = NATURAL.models!;
+  const bytes = await builtModels(names.file);
+  const read = (houses: string[]) => readModels(bytes, { ...names, conifer: [], broadleaf: [], houses, town: undefined });
+  // What each is: its height (the roof's kind and pitch are in it), and how many triangles near and far (what is on its walls).
+  const built: Record<string, [high: number[], near: number[], far: number[], unseenNear: number[]]> = {
+    own: [[6, 9.1, 5.7, 11.8, 6.4], [74, 102, 90, 154, 52], [24, 24, 24, 24, 24], [8, 8, 8, 8, 4]],
+    alpine: [[8.2, 5.1, 11.4, 6.2, 5.1], [172, 90, 272, 52, 122], [32, 24, 32, 24, 24], [14, 8, 14, 4, 8]],
+    mediterranean: [[7.6, 4.4, 7.9, 6.7, 10.6, 4.5, 4.6], [126, 106, 180, 128, 178, 74, 138], [24, 24, 24, 20, 24, 24, 24], [2, 8, 8, 8, 2, 2, 8]],
+    nordic: [[6.6, 9.9, 9.7, 6.2, 7.3], [74, 102, 118, 90, 52], [24, 24, 24, 24, 24], [8, 8, 8, 8, 4]],
+    town: [[9.6, 12.5, 16.6], [136, 236, 326], [20, 20, 24], [8, 8, 2]],
+  };
+  const sets: Record<string, string[]> = { own: names.houses, town: names.town!.houses };
+  for (const region of names.regions!) sets[region.name] = region.houses;
+  const count = (shape: BufferGeometry) => shape.index!.count / 3;
+  const hiddenNear: Record<string, number[]> = {};
+  for (const [name, [high, near, far]] of Object.entries(built)) {
+    const models = (await read(sets[name])).houses;
+    expect([name, models.map((h) => Math.round(h.height * 10) / 10)]).toEqual([name, high]);
+    expect([name, models.map((h) => count(h.near))]).toEqual([name, near]);
+    expect([name, models.map((h) => count(h.far))]).toEqual([name, far]);
+    // From afar a house is its walls and its roof: no face of it looks down or inward.
+    expect([name, models.map((h) => unseen(h.far))]).toEqual([name, models.map(() => 0)]);
+    // Near, only what is meant to: under the eaves and a balcony, a chimney's and a parapet's inner sides.
+    hiddenNear[name] = models.map((h) => unseen(h.near));
+  }
+  expect(hiddenNear).toEqual(Object.fromEntries(Object.entries(built).map(([name, of]) => [name, of[3]])));
+  const [chalet] = (await read(["alpine_chalet"])).houses;
+  const [casa] = (await read(["med_casa"])).houses;
+  // Timber over stone: over the ground floor the chalet's walls are larch, its gables too, and stone under.
+  const walls = faces(chalet.far).filter((f) => Math.abs(f.n[1]) < 0.01);
+  const brown = (f: { color: number[] }) => f.color[0] < 0.5 && f.color[0] > f.color[2] * 2;
+  expect(walls.filter((f) => f.c[1] > 3.4).every(brown)).toBe(true);
+  expect(walls.filter((f) => f.c[1] > 3.4 && Math.abs(f.n[0]) > 0.99 && f.c[1] > 6.3).length).toBe(2);
+  expect(walls.filter((f) => f.c[1] > 0.5 && f.c[1] < 3.4).some(brown)).toBe(false);
+  expect(walls.filter((f) => f.c[1] > 0.5 && f.c[1] < 3.4).length).toBe(8);
+  // Its balcony is on its front, a metre out; the eaves reach 0.9 m either way.
+  for (const shape of [chalet.near, chalet.far]) shape.computeBoundingBox();
+  expect(chalet.near.boundingBox!.max.z - chalet.far.boundingBox!.max.z).toBeCloseTo(1, 3);
+  expect(chalet.far.boundingBox!.min.z - chalet.near.boundingBox!.min.z).toBeCloseTo(0.9, 3);
+  // A block's ground floor is shops on its front: windows nearly a bay wide, and none such on its back or higher.
+  const [block] = (await read(["block_three"])).houses;
+  const shops = faces(block.near).filter((f) => Math.abs(f.n[2]) > 0.99 && f.wide > 2 && f.wide < 3 && f.color[2] > f.color[0]);
+  expect(shops.length).toBe(6);
+  expect(shops.every((f) => f.n[2] > 0 && f.c[1] < 3.4)).toBe(true);
+  // A hipped roof's ridge is shorter than the house by the roof's run, but no shorter than four tenths of it.
+  const top = faces(casa.far).reduce((y, f) => Math.max(y, f.c[1]), 0);
+  const p = casa.far.getAttribute("position");
+  let ridge = 0;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > top) ridge = Math.max(ridge, Math.abs(p.getX(i)));
+  expect(ridge).toBeCloseTo(5 - 3, 3);
 });
