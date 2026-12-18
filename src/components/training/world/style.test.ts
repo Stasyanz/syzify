@@ -109,6 +109,7 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["seasons.winter.snow", { from: 0, steep: 1, shore: "30" }],
     ["seasons.winter.snow", { from: 0, steep: 1, shore: 0 }],
     ["seasons.winter.bare", "brown"],
+    ["seasons.winter.bare", [0.3, 0.25, 0.21]],
     ["seasons.winter.frost", [1, 1, 1, 1]],
     ["seasons.autumn.leaves", []],
     ["seasons.autumn.leaves", [[1, 1]]],

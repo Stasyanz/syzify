@@ -84,16 +84,13 @@ export function recoloured(model: BufferGeometry): BufferGeometry {
   return made({ position, normal, color: out, leaf });
 }
 
-/** A tree with no leaves. Seen near, its leaves are gone and its wood
- * stands; seen from afar (`twigs` given), where a model is a trunk and a
- * crown and no branches, the crown is the colour of bare twigs. */
-export function bared(model: BufferGeometry, twigs: Rgb | null): BufferGeometry {
+/** A tree with no leaves: its wood stands, trunk and boughs. It is what the
+ * tree is from afar too. A far model is a trunk and a crown and no boughs,
+ * and a crown, whatever its colour, is a tree in leaf: one that lost its
+ * leaves as the rider came near (#461). The wood alone is hardly more to
+ * draw than a far model is. */
+export function bared(model: BufferGeometry): BufferGeometry {
   const { count, position, normal, color, leaf } = taken(model);
-  if (twigs) {
-    const out = color.slice();
-    for (let i = 0; i < count; i++) if (leaf[i] > LEAF) out.set(twigs, i * 3);
-    return made({ position, normal, color: out, leaf });
-  }
   const kept: number[] = [];
   for (let i = 0; i < count; i += 3) if (leaf[i] <= LEAF) kept.push(i, i + 1, i + 2);
   const pick = (from: Float32Array, size: number) => {

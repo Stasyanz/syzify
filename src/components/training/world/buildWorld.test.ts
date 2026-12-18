@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Color, InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
+import { type BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { buildWorld, type World } from "./buildWorld";
@@ -9,6 +9,7 @@ import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Cover } from "./places";
 import { builtModels } from "../../../test/glb";
 import { readModels } from "./models";
+import { bared } from "./seasons";
 import { SNOW } from "./ground";
 import { NATURAL, type Rgb, type Style } from "./style";
 
@@ -410,6 +411,7 @@ it("stops when the view closes in a frame given while the places are read", asyn
 
 /** The natural style's models, as built. */
 const natural = async () => readModels(await builtModels(NATURAL.models!.file), NATURAL.models!);
+const faces = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 const instanced = (world: World) => world.group.children.filter((c): c is InstancedMesh => c instanceof InstancedMesh);
 const plainCast = (world: World) => world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.castShadow) as Mesh[];
 
@@ -806,20 +808,24 @@ it("dresses the world for the season: the ground's colours and snow, bare and sn
   const own = new Set([...winter.models.conifer, ...winter.models.broadleaf].flatMap((m) => [m.near, m.far]));
   const meshes = instanced(winter.world);
   for (const mesh of meshes) expect(own.has(mesh.geometry)).toBe(false);
-  // The broadleaves near have no leaves; from afar their crowns are the colour of twigs; the conifers carry snow.
+  // The broadleaves have no leaves; the conifers carry snow.
   const bare = meshes.filter((mesh) => leafShare(mesh) === 0);
   expect(bare.length).toBeGreaterThan(0);
-  const twigs = meshes.filter((mesh) => {
-    const color = mesh.geometry.getAttribute("color");
-    const leaf = mesh.geometry.getAttribute("leaf");
-    const at = Array.from(leaf.array).indexOf(1);
-    return at >= 0 && Math.abs(color.getX(at) - look.bare![0]) < 1e-6 && Math.abs(color.getZ(at) - look.bare![2]) < 1e-6;
-  });
-  expect(twigs.length).toBe(bare.length);
-  const snowy = meshes.filter((mesh) => leafShare(mesh) > 0 && !twigs.includes(mesh));
+  const snowy = meshes.filter((mesh) => leafShare(mesh) > 0);
   expect(snowy.length).toBeGreaterThan(0);
   for (const mesh of snowy) expect(leafColours(mesh).lightest).toBeGreaterThan(0.5);
-  expect(bare.length + twigs.length + snowy.length).toBe(meshes.length);
+  // A bare tree is the same wood near and far, boughs and all (#461): from afar a model is a trunk and a crown, and
+  // a crown is a tree in leaf, which lost its leaves as the rider came near. One shape a model, then, drawn at
+  // every distance, and no shape of a tree's far kind.
+  const wood = new Map(winter.models.broadleaf.map((m) => [faces(bared(m.near)), faces(m.far)]));
+  const drawn = new Set(bare.map((mesh) => mesh.geometry));
+  expect(drawn.size).toBe(wood.size);
+  for (const shape of drawn) expect(wood.has(faces(shape))).toBe(true);
+  for (const mesh of bare) expect(mesh.visible).toBe(true);
+  // The conifers have their two kinds as ever, the far one hidden until it is asked for.
+  expect(snowy.filter((mesh) => !mesh.visible).length).toBe(snowy.length / 2);
+  // And the wood is hardly more to draw than a far model was: under twice its faces.
+  for (const [boughs, far] of wood) expect(boughs).toBeLessThan(far * 2);
   expect(redder(meshes)).toBe(0);
   // What was made for the season goes with the world.
   const gone = vi.fn();
@@ -843,21 +849,21 @@ it("dresses the world for the season: the ground's colours and snow, bare and sn
   autumn.world.dispose();
 
   // A season the style has not is drawn as summer; and one that only bares the trees leaves the rest alone.
-  const plain: Style = { ...NATURAL, seasons: { winter: { bare: [0.3, 0.2, 0.1], leaves: [[1, 0, 0]] } } };
+  const plain: Style = { ...NATURAL, seasons: { winter: { bare: true, leaves: [[1, 0, 0]] } } };
   const none = await build("autumn", plain);
   const kept = new Set([...none.models.conifer, ...none.models.broadleaf].flatMap((m) => [m.near, m.far]));
   for (const mesh of instanced(none.world)) expect(kept.has(mesh.geometry)).toBe(true);
   expect(none.world.ground.palette).toBe(NATURAL.ground);
   none.world.dispose();
-  const bared = await build("winter", plain);
-  const pines = new Set(bared.models.conifer.flatMap((m) => [m.near, m.far]));
-  expect(instanced(bared.world).filter((mesh) => pines.has(mesh.geometry)).length).toBeGreaterThan(0);
-  expect(instanced(bared.world).filter((mesh) => leafShare(mesh) === 0).length).toBeGreaterThan(0);
+  const stripped = await build("winter", plain);
+  const pines = new Set(stripped.models.conifer.flatMap((m) => [m.near, m.far]));
+  expect(instanced(stripped.world).filter((mesh) => pines.has(mesh.geometry)).length).toBeGreaterThan(0);
+  expect(instanced(stripped.world).filter((mesh) => leafShare(mesh) === 0).length).toBeGreaterThan(0);
   // Bare trees have no leaves to colour: the season's colours for them are not used.
-  expect(redder(instanced(bared.world))).toBe(0);
-  expect(bared.world.ground.snow).toBe(SNOW);
-  expect(bared.world.ground.palette).toBe(NATURAL.ground);
-  bared.world.dispose();
+  expect(redder(instanced(stripped.world))).toBe(0);
+  expect(stripped.world.ground.snow).toBe(SNOW);
+  expect(stripped.world.ground.palette).toBe(NATURAL.ground);
+  stripped.world.dispose();
   // A winter of the south: the trees bare, and no snow on the ground or on the conifers.
   const south = await (async () => {
     const models = await natural();

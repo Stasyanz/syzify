@@ -57,8 +57,8 @@ export interface SeasonLook {
   snow?: Snow;
   /** The colours of the broadleaves' leaves: a tree is of one of them. */
   leaves?: Rgb[];
-  /** The broadleaves stand bare; from afar their crowns are this colour. */
-  bare?: Rgb;
+  /** The broadleaves stand bare: their wood, and no leaves. */
+  bare?: boolean;
   /** The colour of the snow on the conifers' needles. */
   frost?: Rgb;
 }
@@ -196,7 +196,8 @@ export function styleFaults(style: Style): string[] {
     const snow = look.snow as Part | undefined;
     need(snow === undefined || (isNumber(snow.from) && isNumber(snow.steep) && (snow.shore === undefined || (isNumber(snow.shore) && (snow.shore as number) > 0))), `${at}.snow`);
     need(look.leaves === undefined || isRgbs(look.leaves, 1), `${at}.leaves`);
-    for (const key of ["bare", "frost"]) need(look[key] === undefined || isRgb(look[key]), `${at}.${key}`);
+    need(look.bare === undefined || typeof look.bare === "boolean", `${at}.bare`);
+    need(look.frost === undefined || isRgb(look.frost), `${at}.frost`);
   }
   if (style.models) {
     need(typeof s.models!.file === "string", "models.file");

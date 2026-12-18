@@ -85,21 +85,17 @@ it("takes the colour out of a tree's leaves and leaves them their shade, for a t
   expect(corner(recoloured(two), "color", 3)[0]).toBeCloseTo(BRIGHT([0.4, 0, 0]) / mean, 3);
   expect(corner(recoloured(two), "color", 6)[0]).toBeCloseTo(BRIGHT([0, 0.4, 0]) / mean, 3);
   // A tree of wood alone is as it was.
-  expect(corner(recoloured(bared(tree(), null)), "color", 0)).toEqual([0.2, 0.1, 0.05]);
+  expect(corner(recoloured(bared(tree())), "color", 0)).toEqual([0.2, 0.1, 0.05]);
 });
 
-it("bares a tree: seen near its leaves are gone, seen from afar its crown is the colour of twigs", () => {
+it("bares a tree: its leaves are gone and its wood stands", () => {
   for (const indexed of [false, true]) {
-    const near = bared(tree(indexed), null);
+    const near = bared(tree(indexed));
     expect(near.getAttribute("position").count).toBe(3);
     for (const name of ["normal", "color", "leaf"]) expect(near.getAttribute(name).count).toBe(3);
     expect(corner(near, "position", 2)).toEqual([0, 2, 2]);
     expect(corner(near, "color", 1)).toEqual([0.2, 0.1, 0.05]);
     expect(corner(near, "leaf", 0)).toEqual([0]);
-    const far = bared(tree(indexed), [0.3, 0.25, 0.2]);
-    expect(far.getAttribute("position").count).toBe(12);
-    expect(corner(far, "color", 0)).toEqual([0.2, 0.1, 0.05]);
-    for (const at of [3, 7, 11]) expect(corner(far, "color", at)).toEqual([0.3, 0.25, 0.2]);
   }
 });
 
@@ -119,7 +115,7 @@ it("lays snow on a conifer's needles, more of it the more a face is turned up, a
 it("takes a model that says nothing of leaves for one that has none", () => {
   const plain = tree();
   plain.deleteAttribute("leaf");
-  expect(bared(plain, null).getAttribute("position").count).toBe(12);
+  expect(bared(plain).getAttribute("position").count).toBe(12);
   expect(corner(frosted(plain, [1, 1, 1]), "color", 3)).toEqual([0.1, 0.2, 0.1]);
-  expect(corner(bared(plain, [1, 0, 0]), "leaf", 5)).toEqual([0]);
+  expect(corner(bared(plain), "leaf", 5)).toEqual([0]);
 });

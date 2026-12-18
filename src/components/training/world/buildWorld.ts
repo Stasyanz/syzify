@@ -195,10 +195,10 @@ export async function buildWorld(
     return [{ near: ruled[kind], far: ruled[kind] }];
   };
   /** A model as the season has it: a new shape, or the model's own where the season changes nothing of it. */
-  const worn = (model: Model, change: ((shape: BufferGeometry, far: boolean) => BufferGeometry) | null): Model => {
+  const worn = (model: Model, change: ((shape: BufferGeometry) => BufferGeometry) | null): Model => {
     if (!change) return model;
-    const near = change(model.near, false);
-    const far = model.far === model.near ? near : change(model.far, true);
+    const near = change(model.near);
+    const far = model.far === model.near ? near : change(model.far);
     geometries.push(...new Set([near, far]));
     return { near, far };
   };
@@ -208,7 +208,8 @@ export async function buildWorld(
   const leaves = !bare && season?.leaves ? season.leaves : null;
   const conifers: Model[] = (models && models.conifer.length > 0 ? models.conifer : byRule("conifer")).map((m) => worn(m, frost ? (shape) => frosted(shape, frost) : null));
   const broadleaves: Model[] = (models && models.broadleaf.length > 0 ? models.broadleaf : byRule("broadleaf")).map((m) =>
-    worn(m, bare ? (shape, far) => bared(shape, far ? bare : null) : leaves ? (shape) => recoloured(shape) : null),
+    // Bare, a tree is its wood near and far: the far model has a crown and no boughs (#461).
+    bare ? worn({ near: m.near, far: m.near }, bared) : worn(m, leaves ? recoloured : null),
   );
   const instanced: InstancedMesh[] = [];
   const pieces: Piece[] = [];
