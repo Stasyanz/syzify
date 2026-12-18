@@ -279,6 +279,45 @@ it("moves the rider with the ride's reports, and on between them", async () => {
   expect(h.renderers.length).toBe(1);
 });
 
+it("rides on through a report that comes late: the rider slows a little, and is not put back (#472)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 36 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  for (let i = 0; i < 5; i++) await step(100);
+  const before = bike().position.x;
+  expect(before).toBeCloseTo(105.2, 0);
+  // The report says a metre less than where the rider is shown.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: before - 1.2, speed_kmh: 36 }} onFail={() => {}} />);
+  await step(16);
+  // A frame of 10 m/s is 16 cm: all but a little of it is ridden.
+  expect(bike().position.x - before).toBeGreaterThan(0.14);
+  expect(bike().position.x - before).toBeLessThan(0.16);
+  await step(16);
+  expect(bike().position.x - before).toBeGreaterThan(0.28);
+});
+
+it("keeps a report's clock when the cadence alone is new, and stops the rider when no report comes (#472)", async () => {
+  builds(fakeWorld());
+  const at = { distance_m: 100, speed_kmh: 36 };
+  const view = render(<World3D points={points} window={span} rider={{ ...at, cadence_rpm: 80 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  // Three seconds with a new cadence every tenth of one, and no word of the place.
+  for (let i = 0; i < 30; i++) {
+    view.rerender(<World3D points={points} window={span} rider={{ ...at, cadence_rpm: 81 + (i % 2) }} onFail={() => {}} />);
+    await step(100);
+  }
+  // The report is ridden on from for 1.5 s, 15 m, and the rider brakes a few metres past: not 30 m on.
+  const stopped = bike().position.x;
+  expect(stopped).toBeGreaterThan(115);
+  expect(stopped).toBeLessThan(120);
+  await step(100);
+  expect(bike().position.x).toBeCloseTo(stopped, 2);
+  // The legs take the new cadence all the same.
+  expect(lastPose()[0]).toBeGreaterThan(0);
+});
+
 it("flies the course and reports what the flight measured", async () => {
   const world = fakeWorld();
   builds(world);
@@ -427,7 +466,8 @@ it("moves the sun's shadow box with the rider by whole texels of its map, and as
   const apart = (a: number, b: number) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
   const first = seen();
   let far = 0;
-  for (const distance of [103.33, 107.71, 119.05, 133.4]) {
+  // Each a new place, over the 40 m a late report is eased across (FOLLOW_SNAP): the rider is put there at once.
+  for (const distance of [143.33, 187.71, 231.05, 275.4]) {
     view.rerender(<World3D points={points} window={span} rider={{ distance_m: distance, speed_kmh: 0 }} onFail={() => {}} />);
     for (let i = 0; i < 40; i++) await step(16);
     const now = seen();

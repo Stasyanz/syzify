@@ -24,7 +24,7 @@ import {
 import { errorText } from "../../../lib/errors";
 import { protocolBase } from "../../../lib/protocolUrl";
 import type { CourseSample } from "../../../lib/types";
-import { followDistance, riderDistance } from "../courseCamera";
+import { followRider, riderDistance, riderSpeed, type Followed } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { daylight, toned, type Daylight } from "./daylight";
 import { fetchTerrarium, type TileFetch } from "./dem";
@@ -196,7 +196,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   time.current = { daytime, weather, clock };
   const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() });
   useEffect(() => {
-    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() };
+    // The cadence comes four times a second, the place once: a new cadence
+    // alone is no new report of the place, and does not start its clock again.
+    const same = report.current.distance === rider.distance_m && report.current.speed === rider.speed_kmh;
+    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: same ? report.current.at : performance.now() };
   }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm]);
 
   useEffect(() => {
@@ -391,7 +394,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let fz = -1;
     let aimed = false;
     let camY: number | null = null;
-    let shown: number | null = null;
+    let shown: Followed | null = null;
     let crank = 0;
     let tilt: { pitch: number; bank: number } | null = null;
     let last = performance.now();
@@ -420,9 +423,13 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const began = performance.now();
       const flying = fly !== undefined && built;
       if (flying) flight += fly * dt;
-      // Eased, the rider runs a little past the report: not past the finish.
-      if (!flying) shown = Math.min(window.finish, followDistance(shown, riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish), report.current.speed, dt));
-      const d = flying ? Math.min(window.start + flight, window.finish) : shown!;
+      if (!flying) {
+        const { distance, speed, at } = report.current;
+        shown = followRider(shown, riderDistance(distance, speed, at, now, window.finish), riderSpeed(speed, at, now), dt);
+        // Steered by its speed, the rider runs a little past the report: not past the finish.
+        if (shown.at >= window.finish) shown = { at: window.finish, speed: 0 };
+      }
+      const d = flying ? Math.min(window.start + flight, window.finish) : shown!.at;
       const { road, ground } = world;
       // The road mirrors the sky at its edge: the colour the fog has.
       world.wet(damp, horizon);

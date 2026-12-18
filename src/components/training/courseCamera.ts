@@ -75,28 +75,54 @@ export function turnShare(dt: number): number {
  * `reportedAt` (ms) going `speedKmh`. The ride reports once a second, so in
  * between the rider is moved on at that speed, at most `holdS` seconds (a
  * late report does not run the rider on past the road), never past `finish`. */
-export function riderDistance(distance: number, speedKmh: number, reportedAt: number, now: number, finish: number, holdS = 1.5): number {
+export function riderDistance(distance: number, speedKmh: number, reportedAt: number, now: number, finish: number, holdS = REPORT_HOLD): number {
   const dt = Math.min(Math.max(now - reportedAt, 0) / 1000, holdS);
   return Math.min(distance + (speedKmh / 3.6) * dt, finish);
+}
+
+/** A report is ridden on from this long, seconds; a later one is late or lost. */
+const REPORT_HOLD = 1.5;
+
+/** How fast the place `riderDistance` gives is going, km/h: the report's
+ * speed while the rider is moved on from it, and none once it is held. */
+export function riderSpeed(speedKmh: number, reportedAt: number, now: number, holdS = REPORT_HOLD): number {
+  return (now - reportedAt) / 1000 < holdS ? speedKmh : 0;
 }
 
 /** A jump this long is a new place (the ride began, a course was changed),
  * not a correction, metres. */
 const FOLLOW_SNAP = 40;
-/** The share of a correction made in a second is 1 − e^−this. */
-const FOLLOW_RATE = 3;
+/** How hard the shown rider is drawn to the place the last report puts them
+ * at, 1/s² (metres a second, a second, for a metre off), and how fast their
+ * speed takes the report's, 1/s. The speed is taken in half a second; of a
+ * metre off a third is left after some three and a half, and nearly none
+ * after ten. */
+const FOLLOW_PULL = 0.5;
+const FOLLOW_SPEED = 2;
 
-/** Where to show the rider this frame: `shown` moved on at the ride's speed
- * for `dt` seconds, then drawn toward `target`, where the last report puts
- * them. A report comes once a second and the speed changes in between, so
- * `target` jumps at every report; followed as it is, on a descent the rider
- * and the camera jerk down the road by that jump, once a second. Never
- * backward: a rider held back slows, and does not roll up the road. It may
- * run a few metres past a report that is the last (speed over the rate):
- * held to the report, it would stand still at every report of a rider who
- * slows. The caller holds it to the finish. */
-export function followDistance(shown: number | null, target: number, speedKmh: number, dt: number): number {
-  if (shown === null || Math.abs(target - shown) > FOLLOW_SNAP) return target;
-  const moved = shown + (speedKmh / 3.6) * dt;
-  return Math.max(shown, moved + (target - moved) * (1 - Math.exp(-FOLLOW_RATE * dt)));
+/** The rider as shown: where on the course, metres, and how fast, m/s. */
+export interface Followed {
+  at: number;
+  speed: number;
+}
+
+/** The rider to show this frame, `dt` seconds after `shown`: going at
+ * `speedKmh`, the speed `target` itself goes at (`riderSpeed`: told a speed
+ * the target does not have, the rider settles four seconds of it ahead),
+ * and drawn toward `target`, where the last report puts them. It is the speed that is steered, never the place: a report comes
+ * about once a second, not on the second, and says another speed each time,
+ * so `target` jumps a metre back or on at every one (#472). A place that
+ * follows the jump stops the rider, or throws them on, once a second; a
+ * speed that leans toward it is a rider who rides. Never backward: a rider
+ * held back slows, and does not roll up the road. It runs a few metres
+ * past a target that has stopped (some 0.4 s of its speed), as a rider who
+ * brakes does. The caller holds it to the finish. */
+export function followRider(shown: Followed | null, target: number, speedKmh: number, dt: number): Followed {
+  const told = speedKmh / 3.6;
+  // Not "farther than a snap": a place that is no number is not near either, and is put right here.
+  if (shown === null || !(Math.abs(target - shown.at) <= FOLLOW_SNAP)) return { at: target, speed: told };
+  // `target` is of this frame: it is held against where the rider's own speed brings them by it.
+  const pull = FOLLOW_PULL * (target - (shown.at + shown.speed * dt)) + FOLLOW_SPEED * (told - shown.speed);
+  const speed = Math.max(0, shown.speed + pull * dt);
+  return { at: shown.at + speed * dt, speed };
 }
