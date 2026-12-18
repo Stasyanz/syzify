@@ -14,4 +14,7 @@ if [ -z "$blender" ]; then
 fi
 mkdir -p "$out"
 # Blender ends well even when its script fails, unless told otherwise.
-"$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/natural.glb"
+# A file a style: the script builds the models of the style its file is named for.
+for style in natural cyberpunk; do
+  "$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/$style.glb"
+done

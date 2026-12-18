@@ -301,15 +301,34 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
     ctx.fillStyle = `rgb(${part(base.r, 0)},${part(base.g, 0)},${part(base.b, -2)})`;
     ctx.fillRect(hash2(i, 2) * w, hash2(i, 3) * h, 1.5, 1.5);
   }
-  ctx.fillStyle = look.line;
-  ctx.fillRect(5, 0, 3, h);
-  ctx.fillRect(w - 8, 0, 3, h);
-  ctx.fillRect(w / 2 - 1.5, 0, 3, (h * 3) / ROAD_TILE);
-  const map = new CanvasTexture(canvas);
-  map.colorSpace = SRGBColorSpace;
-  map.wrapT = RepeatWrapping;
-  map.anisotropy = anisotropy;
-  const material = new MeshLambertMaterial({ map });
+  const lines = (on: CanvasRenderingContext2D) => {
+    on.fillStyle = look.line;
+    on.fillRect(5, 0, 3, h);
+    on.fillRect(w - 8, 0, 3, h);
+    on.fillRect(w / 2 - 1.5, 0, 3, (h * 3) / ROAD_TILE);
+  };
+  lines(ctx);
+  const texture = (of: HTMLCanvasElement) => {
+    const map = new CanvasTexture(of);
+    map.colorSpace = SRGBColorSpace;
+    map.wrapT = RepeatWrapping;
+    map.anisotropy = anisotropy;
+    return map;
+  };
+  const material = new MeshLambertMaterial({ map: texture(canvas) });
+  if (look.glow) {
+    // Lines that glow (#440): the same lines on nothing, as the road's own light.
+    const alight = document.createElement("canvas");
+    alight.width = w;
+    alight.height = h;
+    const only = alight.getContext("2d")!;
+    only.fillStyle = "#000000";
+    only.fillRect(0, 0, w, h);
+    lines(only);
+    material.emissiveMap = texture(alight);
+    material.emissive = new Color(1, 1, 1);
+    material.emissiveIntensity = look.glow;
+  }
   const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) } };
   material.userData.wet = wet;
   material.onBeforeCompile = (shader) => {
@@ -490,9 +509,23 @@ export function treeModels(): { conifer: BufferGeometry; broadleaf: BufferGeomet
 }
 
 /** The models' material: colours in the corners, every face lit flat. A
- * house's; a tree's is `treeMaterial`. */
-export function modelMaterial(): MeshLambertMaterial {
-  return new MeshLambertMaterial({ vertexColors: true, flatShading: true });
+ * house's; a tree's is `treeMaterial`. Given `glow` (#440), the corners a
+ * model marks as glowing are drawn in their own colour that many times
+ * over, whatever the light: neon at night. Its tint is the neon's colour. */
+export function modelMaterial(glow = 0): MeshLambertMaterial {
+  const material = new MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  if (glow > 0) {
+    const glowing = { value: glow };
+    material.userData.glowing = glowing;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.glowing = glowing;
+      shader.vertexShader = `attribute float glow; varying float vGlow;\n${shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = glow;")}`;
+      shader.fragmentShader = `uniform float glowing; varying float vGlow;\n${shader.fragmentShader.replace("#include <opaque_fragment>", "outgoingLight = mix(outgoingLight, vColor.rgb * glowing, vGlow);\n#include <opaque_fragment>")}`;
+    };
+    // A program of its own; how bright is a uniform, so every style that glows shares it.
+    material.customProgramCacheKey = () => "glow";
+  }
+  return material;
 }
 
 /** What three.js does with a thing's own tint, and what a tree does with it. */
@@ -502,13 +535,15 @@ const TINT_LEAVES = "vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, leaf );"
 /** The trees' material: a tree's tint colours its leaves and not its wood
  * (#438), by the `leaf` of every corner: an autumn's red is the crown's,
  * and the trunk under it stays a trunk. */
-export function treeMaterial(): MeshLambertMaterial {
-  const material = modelMaterial();
-  material.onBeforeCompile = (shader) => {
+export function treeMaterial(glow = 0): MeshLambertMaterial {
+  const material = modelMaterial(glow);
+  const glowing = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    glowing.call(material, shader, renderer);
     shader.vertexShader = `attribute float leaf;\n${shader.vertexShader.replace("#include <color_vertex>", ShaderChunk.color_vertex.replace(TINT_ALL, TINT_LEAVES))}`;
   };
   // A program of its own: not the one a plain material of the same kind has.
-  material.customProgramCacheKey = () => "tree";
+  material.customProgramCacheKey = () => (glow > 0 ? "tree-glow" : "tree");
   return material;
 }
 

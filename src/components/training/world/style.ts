@@ -130,6 +130,12 @@ export function housesAt(models: StyleModels, lat: number, lon: number, high: nu
  * are the code's: a new kind is new code. */
 export interface Style {
   id: string;
+  /** The time of day the world has unless the rider picked one (#440): a
+   * city of neon is a night's. Left out: the clock's. */
+  daytime?: "morning" | "noon" | "sunset" | "night";
+  /** How bright what glows of its models is, in their own colour's worth
+   * (#440). Left out: nothing glows. */
+  glow?: number;
   sky: { horizon: string; zenith: string };
   /** The sky's light and the ground's, and the sun: its colour, its
    * strength, and where it shines from (east, up, south) when the world is
@@ -145,7 +151,8 @@ export interface Style {
   sea: string;
   /** What is done to the picture once drawn. */
   post: { tone: "neutral" | "aces" | "linear" | "none"; exposure: number };
-  road: { asphalt: string; line: string };
+  /** `glow`: the lines are alight, that many times their colour (#440). */
+  road: { asphalt: string; line: string; glow?: number };
   /** Trees are tinted one by one, from the first of these to the second. */
   trees: { tint: [Rgb, Rgb] };
   ground: GroundPalette;
@@ -167,6 +174,11 @@ export const STYLES: Record<string, Style> = Object.fromEntries(Object.values(fi
 /** The style the world has unless told another. */
 export const NATURAL: Style = STYLES.natural;
 
+/** The style of a name, or the natural one if there is none of it. */
+export function styleOf(name: string | undefined): Style {
+  return name !== undefined && Object.prototype.hasOwnProperty.call(STYLES, name) ? STYLES[name] : NATURAL;
+}
+
 /** Where a style's models are served from, or null if it has none. */
 export function modelsUrl(style: Style): string | null {
   const file = style.models?.file;
@@ -182,6 +194,7 @@ const FALLS = ["rain", "snow"];
 /** No more drops than this: each is drawn every frame. */
 const MOST_FALL = 20_000;
 const TONES = ["neutral", "aces", "linear", "none"];
+const TIMES = ["morning", "noon", "sunset", "night"];
 const isNumber = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 const isShare = (v: unknown) => isNumber(v) && (v as number) >= 0 && (v as number) <= 1;
 const isRgb = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(isNumber);
@@ -199,6 +212,10 @@ export function styleFaults(style: Style): string[] {
   const need = (ok: boolean, what: string) => {
     if (!ok) faults.push(what);
   };
+  const some = (v: unknown) => v === undefined || (isNumber(v) && (v as number) >= 0);
+  need(style.daytime === undefined || TIMES.includes(style.daytime as string), "daytime");
+  need(some(style.glow), "glow");
+  need(some(s.road?.glow), "road.glow");
   for (const key of ["horizon", "zenith"]) need(isHex(s.sky?.[key]), `sky.${key}`);
   for (const key of ["sky", "ground", "sun"]) need(isHex(s.light?.[key]), `light.${key}`);
   for (const key of ["ambient", "sunStrength"]) need(isNumber(s.light?.[key]), `light.${key}`);

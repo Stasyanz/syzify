@@ -324,6 +324,8 @@ describe("the dictionaries", () => {
       "training.setup.viaBle",
       // The same word (#418).
       "training.view.satellite",
+      // The style's name, the same word (#440).
+      "training.world.style.cyberpunk",
     ],
   };
 

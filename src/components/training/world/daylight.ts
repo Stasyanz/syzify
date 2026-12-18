@@ -66,3 +66,41 @@ export function daylight(style: Style, sun: SunPlace): Daylight {
     night,
   };
 }
+
+/** A colour as the picture's tone leaves it, at an exposure: what three.js
+ * does to every lit thing and to the sky, done here to the one colour it
+ * does not do it to. The fog is mixed in after the tone, so a fog of the
+ * horizon's own colour is not the colour the sky is drawn in: by day the
+ * two are a shade apart, at night the sky is far the darker, and the land
+ * far away stands pale against it (#440). The fog given this is the sky's. */
+export function toned(color: Color, tone: Style["post"]["tone"], exposure: number): Color {
+  const [r, g, b] = [color.r, color.g, color.b];
+  if (tone === "none") return new Color(r, g, b);
+  const clamped = (v: number) => Math.min(1, Math.max(0, v));
+  if (tone === "linear") return new Color(clamped(r * exposure), clamped(g * exposure), clamped(b * exposure));
+  if (tone === "aces") {
+    // three.js's ACESFilmicToneMapping: into the film's own colours, its curve, and back.
+    const k = exposure / 0.6;
+    const into = [
+      0.59719 * r + 0.35458 * g + 0.04823 * b,
+      0.076 * r + 0.90834 * g + 0.01566 * b,
+      0.0284 * r + 0.13383 * g + 0.83777 * b,
+    ].map((v) => v * k);
+    const [x, y, z] = into.map((v) => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081));
+    return new Color(clamped(1.60475 * x - 0.53108 * y - 0.07367 * z), clamped(-0.10208 * x + 1.10813 * y - 0.00605 * z), clamped(-0.00327 * x - 0.07276 * y + 1.07602 * z));
+  }
+  // three.js's NeutralToneMapping (Khronos PBR Neutral): the least of the three parts is taken from all, then the brightest is bent under 1.
+  const lit = [r * exposure, g * exposure, b * exposure];
+  const least = Math.min(...lit);
+  const offset = least < 0.08 ? least - 6.25 * least * least : 0.04;
+  const out = lit.map((v) => v - offset);
+  const peak = Math.max(...out);
+  const start = 0.8 - 0.04;
+  if (peak < start) return new Color(out[0], out[1], out[2]);
+  const d = 1 - start;
+  const bent = 1 - (d * d) / (peak + d - start);
+  const grey = 1 - 1 / (0.15 * (peak - bent) + 1);
+  const [x, y, z] = out.map((v) => (v * bent) / peak).map((v) => v + (bent - v) * grey);
+  return new Color(x, y, z);
+}
+

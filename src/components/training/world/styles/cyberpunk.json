@@ -1,0 +1,120 @@
+{
+  "id": "cyberpunk",
+  "daytime": "night",
+  "glow": 1.8,
+  "sky": { "horizon": "#5b4a78", "zenith": "#1c1a3a" },
+  "light": {
+    "sky": "#8f84c8",
+    "ground": "#2a2240",
+    "ambient": 0.9,
+    "sun": "#ff9ad5",
+    "sunStrength": 1.2,
+    "sunFrom": [-0.55, 0.64, 0.54]
+  },
+  "times": {
+    "low": {
+      "sky": { "horizon": "#c2477f", "zenith": "#231a47", "glow": "#ff5aa8" },
+      "light": {
+        "sky": "#8a6fc0",
+        "ground": "#2a1e3c",
+        "ambient": 0.7,
+        "sun": "#ff7ab0",
+        "sunStrength": 1.1
+      },
+      "exposure": 1
+    },
+    "night": {
+      "sky": { "horizon": "#3a1658", "zenith": "#06040f", "glow": "#3a1658" },
+      "light": {
+        "sky": "#5a48c8",
+        "ground": "#140e24",
+        "ambient": 0.6,
+        "sun": "#7f8cff",
+        "sunStrength": 0.25
+      },
+      "exposure": 1.2
+    }
+  },
+  "lamps": { "light": "#ff4fd8" },
+  "fog": { "near": 250, "far": 9000 },
+  "sea": "#0c2a3c",
+  "post": { "tone": "neutral", "exposure": 1 },
+  "road": { "asphalt": "#0b0c12", "line": "#36e6ff", "glow": 1.6 },
+  "trees": {
+    "tint": [
+      [0.1, 0.95, 1.0],
+      [1.0, 0.25, 0.85]
+    ]
+  },
+  "ground": {
+    "grassA": [0.04, 0.055, 0.1],
+    "grassB": [0.055, 0.06, 0.125],
+    "dry": [0.09, 0.07, 0.125],
+    "rock": [0.11, 0.11, 0.15],
+    "snow": [0.25, 0.3, 0.45],
+    "verge": [0.065, 0.065, 0.095],
+    "sand": [0.13, 0.11, 0.15],
+    "forest": [0.025, 0.04, 0.075],
+    "fieldA": [0.055, 0.08, 0.11],
+    "fieldB": [0.075, 0.055, 0.125],
+    "lawn": [0.04, 0.08, 0.09],
+    "yard": [0.09, 0.09, 0.12],
+    "marsh": [0.04, 0.065, 0.085],
+    "water": [0.02, 0.08, 0.12]
+  },
+  "buildings": {
+    "walls": [
+      [0.035, 0.04, 0.065],
+      [0.05, 0.045, 0.07],
+      [0.03, 0.05, 0.06]
+    ],
+    "roofLow": [0.02, 0.02, 0.035],
+    "roofHigh": [0.03, 0.03, 0.05],
+    "tints": [
+      [0.1, 0.9, 1.0],
+      [1.0, 0.2, 0.8],
+      [1.0, 0.75, 0.2],
+      [0.45, 0.4, 1.0],
+      [0.2, 1.0, 0.6]
+    ]
+  },
+  "weather": {
+    "cloudy": { "clouds": 0.55, "grey": 0.25, "dark": 0.15, "sun": 0.7, "air": 1.05 },
+    "fog": {
+      "clouds": 1,
+      "grey": 0.5,
+      "dark": 0.1,
+      "sun": 0.12,
+      "air": 1.25,
+      "veil": 1,
+      "fog": { "near": 15, "far": 380 }
+    },
+    "rain": {
+      "clouds": 1,
+      "grey": 0.5,
+      "dark": 0.7,
+      "sun": 0.08,
+      "air": 0.95,
+      "fog": { "near": 60, "far": 3200 },
+      "wet": 1,
+      "fall": { "kind": "rain", "count": 5000, "color": "#9fd8ff", "opacity": 0.32 }
+    },
+    "snow": {
+      "clouds": 1,
+      "grey": 0.5,
+      "dark": 0.3,
+      "sun": 0.12,
+      "air": 1.15,
+      "fog": { "near": 40, "far": 1800 },
+      "wet": 0.35,
+      "fall": { "kind": "snow", "count": 4500, "color": "#e8dcff", "opacity": 0.9 }
+    }
+  },
+  "models": {
+    "file": "cyberpunk.glb",
+    "conifer": ["pole_a", "pole_b", "pole_c"],
+    "broadleaf": ["holo_a", "holo_b", "holo_c"],
+    "houses": ["neon_one", "neon_two", "neon_long", "neon_three", "neon_hall"],
+    "town": { "from": 9, "houses": ["neon_block_three", "neon_block_four", "neon_block_five"] }
+  }
+}

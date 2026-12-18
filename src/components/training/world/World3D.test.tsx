@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   ACESFilmicToneMapping,
+  Color,
   DirectionalLight,
   Group,
   HemisphereLight,
@@ -18,7 +19,6 @@ import {
   PointLight,
   ShaderMaterial,
   type Camera,
-  type Color,
   type Fog,
   type MeshLambertMaterial,
   type Object3D,
@@ -31,7 +31,8 @@ import { frameAt, toLat, toLon } from "./geo";
 import { builtModels } from "../../../test/glb";
 import type { Models } from "./models";
 import { layRoad } from "./road";
-import { NATURAL, type Style } from "./style";
+import { NATURAL, STYLES, type Style } from "./style";
+import { toned } from "./daylight";
 
 const h = vi.hoisted(() => ({
   noWebGL: false,
@@ -644,6 +645,9 @@ it("credits the map once the world is placed from it, and the terrain always", a
 });
 
 /** What the view's scene is made of, once a frame is drawn. */
+/** A colour as the picture's tone leaves it: the fog's, for the fog to be the sky's own colour as seen (#440). */
+const seen = (color: string, exposure = 1, tone: Style["post"]["tone"] = "neutral") => `#${toned(new Color(color), tone, exposure).getHexString()}`;
+
 function look() {
   const scene = renderer().scene as Scene;
   const fog = scene.fog as Fog;
@@ -676,7 +680,7 @@ it("draws the world in the natural style unless told another: sky, light, fog, s
   await step(16);
   expect(look()).toEqual({
     background: "#c3d6e6",
-    fog: ["#c3d6e6", 1500, 30_000],
+    fog: [seen("#c3d6e6"), 1500, 30_000],
     sky: ["#dfeaff", "#5a6440", 1.25],
     sun: ["#fff0d8", 2.6],
     // 600 m from the rider, toward (−0.55, 0.64, 0.54), whatever its length.
@@ -704,7 +708,7 @@ it("draws the world in the natural style unless told another: sky, light, fog, s
   await step(16);
   expect(look()).toEqual({
     background: "#102030",
-    fog: ["#102030", 200, 9000],
+    fog: [seen("#102030", 0.8, "aces"), 200, 9000],
     sky: ["#112233", "#332211", 0.5],
     sun: ["#ff8800", 1.5],
     sunFrom: [0, 360, -480],
@@ -834,7 +838,7 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   await settle();
   await step(16);
   // Noon at 45° north in June: the style's full day, the sun 68° up in the south.
-  expect(look()).toMatchObject({ background: "#c3d6e6", fog: ["#c3d6e6", 1500, 30_000], sky: ["#dfeaff", "#5a6440", 1.25], sun: ["#fff0d8", 2.6], dome: ["#c3d6e6", "#4f86c6"], exposure: 1 });
+  expect(look()).toMatchObject({ background: "#c3d6e6", fog: [seen("#c3d6e6"), 1500, 30_000], sky: ["#dfeaff", "#5a6440", 1.25], sun: ["#fff0d8", 2.6], dome: ["#c3d6e6", "#4f86c6"], exposure: 1 });
   const [east, up, south] = look().sunFrom;
   expect(Math.abs(east)).toBeLessThan(4);
   expect(Math.abs(up - 558)).toBeLessThan(2);
@@ -850,7 +854,7 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   const night = NATURAL.times.night;
   expect(look()).toMatchObject({
     background: night.sky.horizon,
-    fog: [night.sky.horizon, 1500, 30_000],
+    fog: [seen(night.sky.horizon, night.exposure), 1500, 30_000],
     sky: [night.light.sky, night.light.ground, night.light.ambient],
     sun: [night.light.sun, night.light.sunStrength],
     dome: [night.sky.horizon, night.sky.zenith],
@@ -1052,7 +1056,7 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   // Clear: the day as it is, no clouds, nothing falling, the sun casting shadows.
   expect(sunLight().castShadow).toBe(true);
   const clear = look();
-  expect(clear).toMatchObject({ background: "#c3d6e6", fog: ["#c3d6e6", 1500, 30_000], sun: ["#fff0d8", 2.6] });
+  expect(clear).toMatchObject({ background: "#c3d6e6", fog: [seen("#c3d6e6"), 1500, 30_000], sun: ["#fff0d8", 2.6] });
   expect(dome().uniforms.clouds.value).toBe(0);
   expect(fallen()).toEqual([]);
   // And the road dry.
@@ -1067,7 +1071,10 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   const wet = look();
   // Greyer, the fog near, the sun all but gone and the sky's light a little less; the sun stands where it stood.
   expect(wet.fog.slice(1)).toEqual([rain.fog!.near, rain.fog!.far]);
-  expect(wet.fog[0]).toBe(wet.background);
+  // The fog is the sky's edge as the picture's tone shows it (to a step of the hex it is read back through), not as it is said.
+  const steps = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  steps(wet.fog[0] as string).forEach((part, i) => expect(Math.abs(part - steps(seen(wet.background, wet.exposure))[i])).toBeLessThanOrEqual(1));
+  expect(wet.fog[0]).not.toBe(wet.background);
   expect(wet.background).not.toBe(clear.background);
   expect(wet.dome[0]).toBe(wet.background);
   expect(wet.sun[1]).toBeCloseTo(2.6 * rain.sun, 9);
@@ -1211,4 +1218,44 @@ it("shows no rain while the world is built: nothing lets it fall yet (#439)", as
   // The rain's light and sky are there, the rain itself is not seen.
   expect(dome().uniforms.clouds.value).toBe(1);
   expect(fallen().map((f) => f.visible)).toEqual([false]);
+});
+
+it("draws the world in the style of a name, in that style's own time of day until told another (#440)", async () => {
+  const asked = vi.fn((...args: unknown[]) => {
+    (args[4] as (w: World) => void)(fakeWorld());
+    return new Promise(() => {});
+  });
+  h.build = asked;
+  const cyber = STYLES.cyberpunk;
+  const styled = () => (asked.mock.calls[asked.mock.calls.length - 1][6] as { style: Style }).style;
+  const at = (props: Partial<Parameters<typeof World3D>[0]>) => <World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} {...props} />;
+  const view = render(at({ look: "cyberpunk" }));
+  await step(16);
+  expect(styled()).toBe(cyber);
+  // A city of neon is a night's: not told the time, and told to take the clock's, it is night there.
+  expect(look().background).toBe(cyber.times.night.sky.horizon);
+  view.rerender(at({ look: "cyberpunk", daytime: "now" }));
+  await step(16);
+  expect(look().background).toBe(cyber.times.night.sky.horizon);
+  expect(asked).toHaveBeenCalledTimes(1);
+  // The rider's pick is over the style's.
+  view.rerender(at({ look: "cyberpunk", daytime: "noon" }));
+  await step(16);
+  expect(look().background).toBe(cyber.sky.horizon);
+  // The natural style has no time of its own: the clock's, as ever.
+  view.rerender(at({ look: "natural", daytime: "now", clock: () => new Date(2026, 5, 21, 12, 0) }));
+  await step(16);
+  expect(styled()).toBe(NATURAL);
+  expect(look().background).toBe(NATURAL.sky.horizon);
+  expect(asked).toHaveBeenCalledTimes(2);
+  // A name that is no style's: the natural one, and no new world for it.
+  view.rerender(at({ look: "steampunk", daytime: "now", clock: () => new Date(2026, 5, 21, 12, 0) }));
+  await step(16);
+  expect(styled()).toBe(NATURAL);
+  expect(asked).toHaveBeenCalledTimes(2);
+  // A style given itself is over a name.
+  view.rerender(at({ look: "natural", style: cyber }));
+  await step(16);
+  expect(styled()).toBe(cyber);
+  expect(look().background).toBe(cyber.times.night.sky.horizon);
 });

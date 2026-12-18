@@ -11,7 +11,7 @@ import { builtModels } from "../../../test/glb";
 import { readModels } from "./models";
 import { bared } from "./seasons";
 import { SNOW } from "./ground";
-import { NATURAL, type Rgb, type Style } from "./style";
+import { NATURAL, STYLES, type Rgb, type Style } from "./style";
 
 // A world is a second of work here and four on the CI's machine, and some
 // tests build two or three to compare them.
@@ -926,4 +926,36 @@ it("draws the houses with a material of their own: a house's tint is all of it, 
   tree.addEventListener("dispose", gone);
   world.dispose();
   expect(gone).toHaveBeenCalledTimes(2);
+});
+
+it("builds a style that glows with materials that glow, and a road whose lines are alight (#440)", async () => {
+  const cyber = STYLES.cyberpunk;
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const built = async (style: Style) => {
+    const models = await readModels(await builtModels(style.models!.file), style.models!);
+    return (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style, models: Promise.resolve(models) }))!;
+  };
+  type Glowing = { userData: { glowing?: { value: number } }; customProgramCacheKey: () => string };
+  const materials = (world: World) => [...new Set(instanced(world).map((m) => m.material as unknown as Glowing))];
+  const road = (world: World) => world.group.children.map((c) => (c as Mesh).material as { map?: unknown; emissiveMap?: { addEventListener: (type: string, f: () => void) => void } | null; emissiveIntensity?: number }).find((m) => m?.map)!;
+
+  const neon = await built(cyber);
+  expect(neon.stats.houses).toBe(6);
+  // Two materials, the trees' and the houses': both glow, by the style's own measure.
+  expect(materials(neon).map((m) => m.customProgramCacheKey()).sort()).toEqual(["glow", "tree-glow"]);
+  expect(materials(neon).map((m) => m.userData.glowing)).toEqual([{ value: cyber.glow }, { value: cyber.glow }]);
+  expect(road(neon).emissiveIntensity).toBe(cyber.road.glow);
+  // The lines' own picture goes with the world.
+  const gone = vi.fn();
+  road(neon).emissiveMap!.addEventListener("dispose", gone);
+  neon.dispose();
+  expect(gone).toHaveBeenCalledTimes(1);
+
+  // The natural style: nothing glows, the road has no light of its own.
+  const plain = await built(NATURAL);
+  expect(materials(plain).length).toBe(2);
+  expect(materials(plain).map((m) => m.userData.glowing)).toEqual([undefined, undefined]);
+  expect(materials(plain).map((m) => m.customProgramCacheKey()).filter((key) => key.includes("glow"))).toEqual([]);
+  expect(road(plain).emissiveMap).toBeNull();
+  plain.dispose();
 });

@@ -48,17 +48,22 @@ function taken(model: BufferGeometry) {
   const count = flat.getAttribute("position").count;
   // A model that says nothing of leaves has none.
   const leaf = flat.getAttribute("leaf") ? read("leaf") : new Float32Array(count);
-  const parts = { count, position: read("position"), normal: read("normal"), color: read("color"), leaf };
+  // Nor of what glows (#440). What glows is marked a leaf, for the tint's sake, and is none to a season:
+  // it does not fall, turn or take snow.
+  const glow = flat.getAttribute("glow") ? read("glow") : new Float32Array(count);
+  const leafy = (i: number) => leaf[i] > LEAF && glow[i] === 0;
+  const parts = { count, position: read("position"), normal: read("normal"), color: read("color"), leaf, glow, leafy };
   flat.dispose();
   return parts;
 }
 
-function made(parts: { position: Float32Array; normal: Float32Array; color: Float32Array; leaf: Float32Array }): BufferGeometry {
+function made(parts: { position: Float32Array; normal: Float32Array; color: Float32Array; leaf: Float32Array; glow: Float32Array }): BufferGeometry {
   const out = new BufferGeometry();
   out.setAttribute("position", new BufferAttribute(parts.position, 3));
   out.setAttribute("normal", new BufferAttribute(parts.normal, 3));
   out.setAttribute("color", new BufferAttribute(parts.color, 3));
   out.setAttribute("leaf", new BufferAttribute(parts.leaf, 1));
+  out.setAttribute("glow", new BufferAttribute(parts.glow, 1));
   return out;
 }
 
@@ -67,11 +72,11 @@ function made(parts: { position: Float32Array; normal: Float32Array; color: Floa
  * season's colours for leaves, every tree is of one of them (the tint is
  * the leaves' alone: the trees' material sees to that). */
 export function recoloured(model: BufferGeometry): BufferGeometry {
-  const { count, position, normal, color, leaf } = taken(model);
+  const { count, position, normal, color, leaf, glow, leafy } = taken(model);
   let sum = 0;
   let n = 0;
   for (let i = 0; i < count; i++) {
-    if (leaf[i] <= LEAF) continue;
+    if (!leafy(i)) continue;
     sum += brightness(color[i * 3], color[i * 3 + 1], color[i * 3 + 2]);
     n++;
   }
@@ -79,9 +84,9 @@ export function recoloured(model: BufferGeometry): BufferGeometry {
   for (let i = 0; i < count; i++) {
     const at = i * 3;
     // A model with no leaves has none to divide by.
-    if (leaf[i] > LEAF) out.fill((brightness(color[at], color[at + 1], color[at + 2]) * n) / sum, at, at + 3);
+    if (leafy(i)) out.fill((brightness(color[at], color[at + 1], color[at + 2]) * n) / sum, at, at + 3);
   }
-  return made({ position, normal, color: out, leaf });
+  return made({ position, normal, color: out, leaf, glow });
 }
 
 /** A tree with no leaves: its wood stands, trunk and boughs. It is what the
@@ -90,25 +95,25 @@ export function recoloured(model: BufferGeometry): BufferGeometry {
  * leaves as the rider came near (#461). The wood alone is hardly more to
  * draw than a far model is. */
 export function bared(model: BufferGeometry): BufferGeometry {
-  const { count, position, normal, color, leaf } = taken(model);
+  const { count, position, normal, color, leaf, glow, leafy } = taken(model);
   const kept: number[] = [];
-  for (let i = 0; i < count; i += 3) if (leaf[i] <= LEAF) kept.push(i, i + 1, i + 2);
+  for (let i = 0; i < count; i += 3) if (!leafy(i)) kept.push(i, i + 1, i + 2);
   const pick = (from: Float32Array, size: number) => {
     const out = new Float32Array(kept.length * size);
     kept.forEach((i, k) => out.set(from.subarray(i * size, i * size + size), k * size));
     return out;
   };
-  return made({ position: pick(position, 3), normal: pick(normal, 3), color: pick(color, 3), leaf: pick(leaf, 1) });
+  return made({ position: pick(position, 3), normal: pick(normal, 3), color: pick(color, 3), leaf: pick(leaf, 1), glow: pick(glow, 1) });
 }
 
 /** A tree with snow on its needles: the more of it on a face, the more the face is turned up. */
 export function frosted(model: BufferGeometry, snow: Rgb): BufferGeometry {
-  const { count, position, normal, color, leaf } = taken(model);
+  const { count, position, normal, color, leaf, glow, leafy } = taken(model);
   const out = color.slice();
   for (let i = 0; i < count; i++) {
-    if (leaf[i] <= LEAF) continue;
+    if (!leafy(i)) continue;
     const share = Math.min(1, Math.max(0, (normal[i * 3 + 1] - FROST_NONE) / (FROST_FULL - FROST_NONE))) * FROST_MOST;
     for (let k = 0; k < 3; k++) out[i * 3 + k] += (snow[k] - out[i * 3 + k]) * share;
   }
-  return made({ position, normal, color: out, leaf });
+  return made({ position, normal, color: out, leaf, glow });
 }

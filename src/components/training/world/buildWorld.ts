@@ -184,8 +184,8 @@ export async function buildWorld(
   const groundMat = new MeshLambertMaterial({ vertexColors: true, clippingPlanes: [new Plane(new Vector3(0, 1, 0), -(ground.sea + SEA_SHEET))] });
   const roadMat = roadMaterial(anisotropy, style.road);
   // The models' material: colours in the corners, every face lit flat; a tree's tint is its leaves' alone.
-  const treeMat = treeMaterial();
-  const houseMat = modelMaterial();
+  const treeMat = treeMaterial(style.glow);
+  const houseMat = modelMaterial(style.glow);
   // A kind of tree the style has no model of: the spike's own, in one detail.
   const geometries: BufferGeometry[] = [];
   let ruled: ReturnType<typeof treeModels> | null = null;
@@ -269,6 +269,7 @@ export async function buildWorld(
       models?.dispose();
       lamps.dispose();
       roadMat.map?.dispose();
+      roadMat.emissiveMap?.dispose();
       for (const m of [groundMat, roadMat, treeMat, houseMat]) m.dispose();
     },
   };

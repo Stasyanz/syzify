@@ -31,13 +31,15 @@ export interface Models {
 /** A corner whose colour's fourth part is under this is a leaf's or a needle's:
  * the asset build marks them so, and a season repaints them (#438). */
 const LEAF_UNDER = 0.75;
+/** And one under this glows (#440): as bright in the dark as in the light. It is tinted as a leaf is. */
+const GLOW_UNDER = 0.4;
 
 /** After a model's name: the same thing for far away. */
 const FAR = "_far";
 
 /** A mesh's shape as the world draws it: where it stands in its file, with
- * a normal, a colour of three parts and whether it is a leaf at every
- * corner, and nothing else. */
+ * a normal, a colour of three parts and whether it is a leaf, and whether
+ * it glows, at every corner, and nothing else. */
 function shapeOf(mesh: Mesh): BufferGeometry {
   mesh.updateWorldMatrix(true, false);
   const g = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
@@ -45,10 +47,12 @@ function shapeOf(mesh: Mesh): BufferGeometry {
   const from = g.getAttribute("color");
   const color = new Float32Array(count * 3).fill(1);
   const leaf = new Float32Array(count);
+  const glow = new Float32Array(count);
   if (from) {
     for (let i = 0; i < count; i++) {
       color.set([from.getX(i), from.getY(i), from.getZ(i)], i * 3);
       if (from.itemSize > 3 && from.getW(i) < LEAF_UNDER) leaf[i] = 1;
+      if (from.itemSize > 3 && from.getW(i) < GLOW_UNDER) glow[i] = 1;
     }
   }
   const out = new BufferGeometry();
@@ -57,6 +61,7 @@ function shapeOf(mesh: Mesh): BufferGeometry {
   out.setAttribute("normal", g.getAttribute("normal"));
   out.setAttribute("color", new BufferAttribute(color, 3));
   out.setAttribute("leaf", new BufferAttribute(leaf, 1));
+  out.setAttribute("glow", new BufferAttribute(glow, 1));
   out.setIndex(g.index);
   return out;
 }

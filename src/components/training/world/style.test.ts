@@ -1,6 +1,9 @@
 import { Color } from "three";
 import { expect, it } from "vitest";
-import { NATURAL, STYLES, modelsUrl, styleFaults, type Style, housesAt } from "./style";
+import { NATURAL, STYLES, modelsUrl, styleFaults, styleOf, type Style, housesAt } from "./style";
+import { en } from "../../../locales/en";
+import { it as italian } from "../../../locales/it";
+import { ru } from "../../../locales/ru";
 
 /** The names of all that a style says, down to its leaves. */
 function shape(value: unknown, at = ""): string[] {
@@ -18,8 +21,9 @@ it("has every style whole: all that the natural one says, colours that are colou
   for (const [id, style] of Object.entries(STYLES)) {
     expect(style.id).toBe(id);
     expect(styleFaults(style)).toEqual([]);
-    // Its models aside, which a style may do without.
-    const said = (s: Style) => shape({ ...s, models: null }).sort();
+    // Its models and its seasons aside, which a style may do without, and what only some styles say:
+    // a time of day of their own, and what glows.
+    const said = (s: Style) => shape({ ...s, models: null, seasons: null, daytime: null, glow: null, road: { asphalt: s.road.asphalt, line: s.road.line } }).sort();
     expect(said(style)).toEqual(said(NATURAL));
     for (const hex of [style.sky.horizon, style.sky.zenith, style.light.sky, style.light.ground, style.light.sun, style.sea]) {
       expect(hex).toMatch(/^#[0-9a-f]{6}$/);
@@ -257,4 +261,53 @@ it("says what is wrong with a style's weather (#439)", () => {
   for (const none of [5, [], null, "wet"]) expect(styleFaults(with_("weather", none))).toEqual(["weather"]);
   expect(styleFaults(with_("weather", { clear: rain, hail: rain, rain: null, snow: 4, fog: { ...rain, sun: "none" } }))).toEqual(["weather.clear", "weather.hail", "weather.rain", "weather.snow", "weather.fog.sun"]);
   expect(styleFaults(NATURAL)).toEqual([]);
+});
+
+it("has a cyberpunk style (#440): a night's by itself, its models' neon and its road's lines alight", () => {
+  const cyber = STYLES.cyberpunk;
+  expect(Object.keys(STYLES).sort()).toEqual(["cyberpunk", "natural"]);
+  expect([cyber.daytime, cyber.glow, cyber.road.glow]).toEqual(["night", 1.8, 1.6]);
+  // The natural one has none of these: the clock's time, nothing glows.
+  expect([NATURAL.daytime, NATURAL.glow, NATURAL.road.glow]).toEqual([undefined, undefined, undefined]);
+  // Its own models, of the kinds there are, and a town's blocks from three floors up as the natural one has them.
+  expect(cyber.models!.file).toBe("cyberpunk.glb");
+  expect([cyber.models!.conifer.length, cyber.models!.broadleaf.length, cyber.models!.houses.length]).toEqual([3, 3, 5]);
+  expect(cyber.models!.town).toEqual({ from: NATURAL.models!.town!.from, houses: ["neon_block_three", "neon_block_four", "neon_block_five"] });
+  // The same weathers, the road as wet in them.
+  expect(Object.keys(cyber.weather!)).toEqual(Object.keys(NATURAL.weather!));
+  expect([cyber.weather!.rain!.wet, cyber.weather!.snow!.wet]).toEqual([1, 0.35]);
+  // No seasons of its own: a city of light is the same all the year.
+  expect(cyber.seasons).toBeUndefined();
+});
+
+it("finds a style by its name, and the natural one for a name that is none (#440)", () => {
+  expect(styleOf("cyberpunk")).toBe(STYLES.cyberpunk);
+  expect(styleOf("natural")).toBe(NATURAL);
+  for (const name of [undefined, "", "steampunk", "toString", "constructor", "__proto__"]) expect(styleOf(name)).toBe(NATURAL);
+});
+
+it("says what is wrong with a style's time of day and with what glows (#440)", () => {
+  for (const [path, value] of [
+    ["daytime", "now"],
+    ["daytime", "dusk"],
+    ["daytime", 3],
+    ["glow", -0.1],
+    ["glow", "bright"],
+    ["glow", Number.NaN],
+    ["road.glow", -1],
+    ["road.glow", "on"],
+  ] as [string, unknown][]) {
+    expect(styleFaults(with_(path, value)), `${path} = ${JSON.stringify(value)}`).toEqual([path]);
+  }
+  for (const time of ["morning", "noon", "sunset", "night"]) expect(styleFaults(with_("daytime", time))).toEqual([]);
+  for (const [path, value] of [["glow", 0], ["glow", 5], ["road.glow", 0], ["road.glow", 2.5]] as [string, number][]) expect(styleFaults(with_(path, value))).toEqual([]);
+});
+
+it("has a name in every language for every style there is, and for no other: the ones the rider picks from (#440)", () => {
+  // RideMap goes through the styles by these names (its list is held to the dictionary's keys by the compiler),
+  // and a name that is no style's is drawn as the natural one without a word: so the two lists are one.
+  for (const words of [en, ru, italian] as Record<string, unknown>[]) {
+    const named = Object.keys(words).filter((key) => key.startsWith("training.world.style.")).map((key) => key.slice("training.world.style.".length));
+    expect(named.sort()).toEqual(Object.keys(STYLES).sort());
+  }
 });

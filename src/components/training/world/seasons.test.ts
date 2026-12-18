@@ -119,3 +119,39 @@ it("takes a model that says nothing of leaves for one that has none", () => {
   expect(corner(frosted(plain, [1, 1, 1]), "color", 3)).toEqual([0.1, 0.2, 0.1]);
   expect(corner(bared(plain), "leaf", 5)).toEqual([0]);
 });
+
+it("leaves what glows alight in every season: a light is marked a leaf for its tint, and is none (#440)", () => {
+  // The tree, and a fifth face that glows, turned up: marked a leaf as the models' reader marks it.
+  const lit = () => {
+    const g = tree();
+    const more = (name: string, size: number, values: number[]) => {
+      const had = g.getAttribute(name).array as Float32Array;
+      g.setAttribute(name, new BufferAttribute(new Float32Array([...had, ...values, ...values, ...values]), size));
+    };
+    more("position", 3, [4, 0, 40]);
+    more("normal", 3, [0, 1, 0]);
+    more("color", 3, [1, 1, 1]);
+    more("leaf", 1, [1]);
+    g.setAttribute("glow", new BufferAttribute(new Float32Array([...new Array(12).fill(0), 1, 1, 1]), 1));
+    return g;
+  };
+  // Bare: the leaves go, the wood and the light stand.
+  const bare = bared(lit());
+  expect(bare.getAttribute("position").count).toBe(6);
+  expect(Array.from(bare.getAttribute("glow").array)).toEqual([0, 0, 0, 1, 1, 1]);
+  expect(Array.from(bare.getAttribute("leaf").array)).toEqual([0, 0, 0, 1, 1, 1]);
+  expect(corner(bare, "color", 3)).toEqual([1, 1, 1]);
+  // Recoloured: the light keeps its white, and the leaves' brightness is counted without it — as the tree's with no light.
+  const turned = recoloured(lit());
+  const plain = recoloured(tree());
+  expect(corner(turned, "color", 12)).toEqual([1, 1, 1]);
+  for (const i of [0, 3, 6, 9]) expect(corner(turned, "color", i)).toEqual(corner(plain, "color", i));
+  expect(Array.from(turned.getAttribute("glow").array)).toEqual([...new Array(12).fill(0), 1, 1, 1]);
+  // Frosted: no snow on a light, though it is turned up; snow on the leaf turned up.
+  const snowy = frosted(lit(), [0.9, 0.9, 0.95]);
+  expect(corner(snowy, "color", 12)).toEqual([1, 1, 1]);
+  expect(corner(snowy, "color", 3)).not.toEqual([0.1, 0.2, 0.1]);
+  expect(Array.from(snowy.getAttribute("glow").array)).toEqual([...new Array(12).fill(0), 1, 1, 1]);
+  // A model that says nothing of what glows: nothing of it does.
+  for (const worn of [bared(tree()), recoloured(tree()), frosted(tree(), [1, 1, 1])]) expect(Array.from(worn.getAttribute("glow").array).every((g) => g === 0)).toBe(true);
+});

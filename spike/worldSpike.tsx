@@ -249,7 +249,7 @@ function Spike() {
         {failed && <span style={{ color: "#f88" }}>{failed}</span>}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
-        {points && <World3D points={points} window={window} rider={rider} fill onFail={setFailed} fetchTile={fetchTile} fetchPlaces={params.get("places") ? fetchPlaces : null} fly={fly > 0 ? fly : undefined} onFlown={setReport} daytime={(params.get("time") as Daytime | null) ?? undefined} season={(params.get("season") as SeasonPick | null) ?? undefined} weather={(params.get("weather") as Weather | null) ?? undefined} clock={params.get("date") ? () => new Date(params.get("date")!) : undefined} />}
+        {points && <World3D points={points} window={window} rider={rider} fill onFail={setFailed} fetchTile={fetchTile} fetchPlaces={params.get("places") ? fetchPlaces : null} fly={fly > 0 ? fly : undefined} onFlown={setReport} daytime={(params.get("time") as Daytime | null) ?? undefined} season={(params.get("season") as SeasonPick | null) ?? undefined} weather={(params.get("weather") as Weather | null) ?? undefined} look={params.get("style") ?? undefined} clock={params.get("date") ? () => new Date(params.get("date")!) : undefined} />}
       </div>
     </div>
   );

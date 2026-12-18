@@ -13,8 +13,9 @@ npm run build:assets
 
 It needs Blender 4.2 or later (it was written against 5.2 and tried on no other): on `PATH`, at the
 usual place on macOS, or named by `BLENDER=/path/to/blender`. The same script
-gives the same file byte for byte; a diff in `natural.glb` after a rebuild
-means the script or Blender's exporter changed.
+gives the same files byte for byte; a diff in a `.glb` after a rebuild means
+the script or Blender's exporter changed. A file is a style's: `build.py` is
+run once a style, and builds the models of the style its file is named for.
 
 ## What a model must be
 
@@ -32,16 +33,26 @@ means the script or Blender's exporter changed.
   0.5 a leaf or a needle (`leaf=True` in `build.py`). The app repaints the
   leaves by the season, takes them off the broadleaves in winter and lays
   snow on the conifers' (#438). A model with no such mark has no leaves.
+  0.25 is a face that glows (`glow=True`, #440): in a style that has a `glow`
+  the app draws it in its own colour whatever the light, and tints it as it
+  tints a leaf, so what glows is white and its tint is the neon's colour.
 - No compression (Draco, meshopt): their decoders are WebAssembly, which the
-  app's content security policy does not let run. At 140 kB there is nothing
-  to gain by it.
+  app's content security policy does not let run. At under 400 kB a file there
+  is little to gain by it.
 
 ## A style
 
 A style is a file in `src/components/training/world/styles/`: the sky, the
 light, the fog, the palette, and the names of its models in its `.glb`. A new
 style is a new JSON file there, and a new function in `build.py` if it has
-models of its own. No other code changes.
+models of its own (and its name in `STYLES` there and in `build.sh`). No other
+code changes, but for the rider to pick it: its name in `LOOKS` in
+`RideMap.tsx` and in the dictionaries.
+
+A style's models stand where the natural ones stand: the placement is not a
+style's. So a style's houses are of the natural houses' sizes and floors (the
+cyberpunk style's neon blocks are), and what it has for a conifer and for a
+broadleaf is about as tall as those.
 
 A style's houses may be others by region (`models.regions`): each region is a
 name, the boxes it lies in (south, north, west, east, degrees), how high a

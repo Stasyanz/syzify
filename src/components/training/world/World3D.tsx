@@ -25,7 +25,7 @@ import { protocolBase } from "../../../lib/protocolUrl";
 import type { CourseSample } from "../../../lib/types";
 import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
-import { daylight, type Daylight } from "./daylight";
+import { daylight, toned, type Daylight } from "./daylight";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
@@ -36,7 +36,7 @@ import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
-import { NATURAL, housesAt, modelsUrl, type Style } from "./style";
+import { housesAt, modelsUrl, styleOf, type Style } from "./style";
 import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
 
 /** The chase camera: this far behind the rider and above the road, metres,
@@ -144,6 +144,8 @@ export interface World3DProps {
   fetchPlaces?: PlacesFetch | null;
   /** How the world looks (#437): the natural style unless told another. */
   style?: Style;
+  /** Or the name of a style (#440), for one who has none of the styles themselves: the natural one if there is none of it. */
+  look?: string;
   /** The bytes of a style's file of models (left out: the app's own bundle);
    * null for trees and buildings by rule. */
   fetchModels?: ((url: string) => Promise<ArrayBuffer>) | null;
@@ -165,11 +167,14 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, season, weather, clock, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style: given, look, fetchModels = appModels, daytime: told, season, weather, clock, fly, onFlown }: World3DProps) {
   // Whose data the world shows: the map's is credited once it is drawn from.
   const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const note = useRef<HTMLPreElement>(null);
+  const style = given ?? styleOf(look);
+  // A style may have a time of its own: the world's, until the rider picks another.
+  const daytime = told === undefined || told === "now" ? (style.daytime ?? told) : told;
   const fail = useRef(onFail);
   fail.current = onFail;
   const flown = useRef(onFlown);
@@ -214,7 +219,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const scene = new Scene();
     const horizon = new Color(style.sky.horizon);
     scene.background = horizon;
-    const fog = new Fog(horizon, style.fog.near, style.fog.far);
+    const fog = new Fog(toned(horizon, style.post.tone, style.post.exposure), style.fog.near, style.fog.far);
     scene.fog = fog;
     const skyLight = new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient);
     scene.add(skyLight);
@@ -261,9 +266,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const day = air.day;
       fog.near = air.fog.near;
       fog.far = air.fog.far;
-      // The horizon's colour is the background's and the sky's; the fog keeps its own copy.
+      // The horizon's colour is the background's and the sky's. The fog's is that colour as the
+      // sky is seen in it, through the picture's tone: the fog itself is mixed in after the tone.
       horizon.copy(day.sky.horizon);
-      scene.fog!.color.copy(horizon);
+      scene.fog!.color.copy(toned(horizon, style.post.tone, day.exposure));
       const uniforms = (sky.material as ShaderMaterial).uniforms;
       uniforms.zenith.value.copy(day.sky.zenith);
       uniforms.glow.value.copy(day.sky.glow);

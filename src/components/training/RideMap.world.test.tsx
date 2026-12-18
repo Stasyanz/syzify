@@ -3,14 +3,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SimLive } from "../../lib/types";
+import { useLanguageStore } from "../../lib/i18n";
 import { useRideViewStore } from "../../stores/rideViewStore";
 
 vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null), satelliteKeyKnown: vi.fn().mockResolvedValue(false) } }));
 vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
 vi.mock("./Course3D", () => ({ default: () => <div data-testid="course-3d" /> }));
 vi.mock("./world/World3D", () => ({
-  default: ({ rider, fill, onFail, daytime, season, weather }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string; season?: string; weather?: string }) => (
-    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} data-season={season} data-weather={weather} onClick={() => onFail("no WebGL")} />
+  default: ({ rider, fill, onFail, daytime, season, weather, look }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string; season?: string; weather?: string; look?: string }) => (
+    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} data-season={season} data-weather={weather} data-look={look} onClick={() => onFail("no WebGL")} />
   ),
 }));
 
@@ -19,6 +20,7 @@ import { RideMap } from "./RideMap";
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  useLanguageStore.setState({ language: "en" });
   localStorage.clear();
 });
 
@@ -252,3 +254,60 @@ it("opens the world in the season picked before, and in the date's when what was
   show();
   expect((await screen.findByTestId("world")).dataset.season).toBe("now");
 });
+
+it("I picks the world's style, round and round, names the pick and keeps it (#440)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  show();
+  press("i");
+  expect(localStorage.getItem("syzify.world.style")).toBeNull();
+  press("w");
+  // The natural one unless picked.
+  expect((await screen.findByTestId("world")).dataset.look).toBe("natural");
+  vi.useFakeTimers();
+  press("i", { repeat: true });
+  press("i", { metaKey: true });
+  expect(screen.getByTestId("world").dataset.look).toBe("natural");
+  const seen: (string | undefined)[] = [];
+  const said: (string | null)[] = [];
+  for (let i = 0; i < 3; i++) {
+    press(i % 2 ? "I" : "i");
+    seen.push(screen.getByTestId("world").dataset.look);
+    said.push(screen.getByRole("status").textContent);
+  }
+  expect(seen).toEqual(["cyberpunk", "natural", "cyberpunk"]);
+  expect(said).toEqual(["cyberpunk", "natural", "cyberpunk"].map((which) => `Style: ${which}. I changes it.`));
+  expect(localStorage.getItem("syzify.world.style")).toBe("cyberpunk");
+  // The time of day, the season and the weather are not touched by it: a style's own night is the world's to know.
+  const world = screen.getByTestId("world").dataset;
+  expect([world.daytime, world.season, world.weather]).toEqual(["now", "now", "clear"]);
+  press("u");
+  expect(screen.getByRole("status").textContent).toBe("Weather: cloudy. U changes it.");
+  expect(screen.getByTestId("world").dataset.look).toBe("cyberpunk");
+  act(() => void vi.advanceTimersByTime(3000));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("opens the world in the style picked before, and in the natural one when what was kept is no style (#440)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  localStorage.setItem("syzify.world.style", "cyberpunk");
+  const view = show();
+  press("w");
+  expect((await screen.findByTestId("world")).dataset.look).toBe("cyberpunk");
+  view.unmount();
+  localStorage.setItem("syzify.world.style", "steampunk");
+  show();
+  expect((await screen.findByTestId("world")).dataset.look).toBe("natural");
+});
+
+it("names the style picked in the rider's language, by its name there and not by what the code calls it (#440)", async () => {
+  useLanguageStore.setState({ language: "ru" });
+  useRideViewStore.setState({ view3d: true });
+  show();
+  press("w");
+  await screen.findByTestId("world");
+  press("i");
+  expect(screen.getByRole("status").textContent).toBe("Стиль: киберпанк. Клавиша I меняет его.");
+  press("i");
+  expect(screen.getByRole("status").textContent).toBe("Стиль: природный. Клавиша I меняет его.");
+});
+

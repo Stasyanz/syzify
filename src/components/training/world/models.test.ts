@@ -21,7 +21,9 @@ it("reads the natural style's models as built: every one it names, in two detail
       expect(shape.getAttribute("normal").count).toBe(shape.getAttribute("position").count);
       expect(shape.getAttribute("color").itemSize).toBe(3);
       expect(shape.getAttribute("color").count).toBe(shape.getAttribute("position").count);
-      expect(Object.keys(shape.attributes).sort()).toEqual(["color", "leaf", "normal", "position"]);
+      expect(Object.keys(shape.attributes).sort()).toEqual(["color", "glow", "leaf", "normal", "position"]);
+      // Nothing of the natural style glows.
+      expect(Array.from(shape.getAttribute("glow").array).every((g) => g === 0)).toBe(true);
       expect(shape.getAttribute("leaf").count).toBe(shape.getAttribute("position").count);
       // It stands on the ground at its origin, a metre a unit: no higher than a block of five floors.
       shape.computeBoundingBox();
@@ -137,9 +139,15 @@ it("reads which corners of a model are leaves: the build marks them in the colou
   expect(leaves(read.conifer[0].near)).toEqual([0, 0, 0]);
   expect(leaves(read.broadleaf[0].near)).toEqual([1, 0, 1]);
   expect(leaves(read.broadleaf[1].near)).toEqual([0, 0, 1]);
+  // And which glow (#440): by the fourth part under 0.4. What glows is tinted as a leaf is.
+  const glows = (shape: { getAttribute: (name: string) => { array: ArrayLike<number> } }) => Array.from(shape.getAttribute("glow").array);
+  expect([glows(read.conifer[0].near), glows(read.broadleaf[0].near), glows(read.broadleaf[1].near)]).toEqual([[0, 0, 0], [0, 0, 0], [0, 0, 1]]);
+  const neon = await readModels(glb([{ name: "sign", position: TRIANGLE, color: [1, 1, 1, 0.25, 1, 1, 1, 0.39, 1, 1, 1, 0.4] }]), { file: "t.glb", conifer: ["sign"], broadleaf: [], houses: [] });
+  expect([glows(neon.conifer[0].near), leaves(neon.conifer[0].near)]).toEqual([[1, 1, 0], [1, 1, 1]]);
   // A colour of three parts has no fourth to read: the next corner's first part is not it.
   const three = await readModels(glb([{ name: "ash", position: TRIANGLE, color3: [0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9] }]), { file: "t.glb", conifer: [], broadleaf: ["ash"], houses: [] });
   expect(leaves(three.broadleaf[0].near)).toEqual([0, 0, 0]);
+  expect(Array.from(three.broadleaf[0].near.getAttribute("glow").array)).toEqual([0, 0, 0]);
   expect([...three.broadleaf[0].near.getAttribute("color").array].map((c) => Math.round(c * 10) / 10)).toEqual([0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9]);
 });
 
@@ -265,4 +273,54 @@ it("builds every house the way it is seen: its roof's kind and pitch, what is on
   let ridge = 0;
   for (let i = 0; i < p.count; i++) if (p.getY(i) > top) ridge = Math.max(ridge, Math.abs(p.getX(i)));
   expect(ridge).toBeCloseTo(5 - 3, 3);
+});
+
+it("reads the cyberpunk style's models as built: poles and holograms for the trees, blocks of the houses' own sizes, all alight (#440)", async () => {
+  const names = STYLES.cyberpunk.models!;
+  const models = await readModels(await builtModels(names.file), names);
+  const natural = await readModels(await builtModels(NATURAL.models!.file), { ...NATURAL.models!, regions: undefined });
+  expect([models.conifer.length, models.broadleaf.length, models.houses.length]).toEqual([3, 3, 8]);
+  const glows = (shape: BufferGeometry) => Array.from(shape.getAttribute("glow").array);
+  const leaves = (shape: BufferGeometry) => Array.from(shape.getAttribute("leaf").array);
+  for (const model of [...models.conifer, ...models.broadleaf, ...models.houses]) {
+    expect(model.far).not.toBe(model.near);
+    expect(model.far.getAttribute("position").count).toBeLessThan(model.near.getAttribute("position").count);
+    for (const shape of [model.near, model.far]) {
+      // Some of it glows and some is dark; what glows is tinted as a leaf is, and nothing else is.
+      expect(new Set(glows(shape))).toEqual(new Set([0, 1]));
+      expect(leaves(shape)).toEqual(glows(shape));
+      // What glows is white, for a thing's tint to be its neon's colour; what does not is dark.
+      const color = shape.getAttribute("color");
+      glows(shape).forEach((glow, i) => {
+        const bright = Math.max(color.getX(i), color.getY(i), color.getZ(i));
+        if (glow) expect([color.getX(i), color.getY(i)]).toEqual([color.getZ(i), color.getZ(i)]);
+        else expect(bright).toBeLessThan(0.12);
+      });
+      shape.computeBoundingBox();
+      expect(shape.boundingBox!.min.y).toBeLessThanOrEqual(0);
+    }
+  }
+  // Every face outward: none is seen from inside the thing.
+  for (const house of models.houses) {
+    // From afar every face is outward. Near, the only ones that are not are a roof's own: the
+    // parapet's inner side and the mast, over the deck 0.3 m under the top; and a sign's side, off the wall.
+    expect(unseen(house.far)).toBe(0);
+    const inward = faces(house.near).filter((f) => f.n[1] < -0.01 || f.n[0] * f.c[0] + f.n[2] * f.c[2] < -0.01);
+    expect(inward.length).toBeGreaterThan(0);
+    for (const f of inward) expect(f.c[1] > house.height - 0.3 || Math.abs(f.c[2]) > house.width / 2 - 0.001).toBe(true);
+  }
+  // A block is the natural house it stands for: as long, as wide, of the same floors, its plinth as deep.
+  const size = (h: { length: number; width: number; plinth: number; from?: number }) => [h.length, h.width, h.plinth, h.from].map((n) => (n === undefined ? n : Math.round(n * 100) / 100));
+  expect(models.houses.map(size)).toEqual(natural.houses.map(size));
+  // A flat roof behind a parapet: 0.9 m over its floors of 2.9 m.
+  expect(models.houses.map((h) => Math.round(h.height * 100) / 100)).toEqual([1, 2, 1, 3, 1, 3, 4, 5].map((floors) => Math.round((0.9 + floors * 2.9) * 100) / 100));
+  // A tree's stand-in is no taller than the tree: a pole as a conifer, a hologram as a broadleaf.
+  const high = (m: { near: BufferGeometry }) => {
+    m.near.computeBoundingBox();
+    return m.near.boundingBox!.max.y;
+  };
+  models.conifer.forEach((pole, i) => expect(Math.abs(high(pole) - high(natural.conifer[i]))).toBeLessThan(1.5));
+  models.broadleaf.forEach((holo, i) => expect(Math.abs(high(holo) - high(natural.broadleaf[i]))).toBeLessThan(1.5));
+  models.dispose();
+  natural.dispose();
 });

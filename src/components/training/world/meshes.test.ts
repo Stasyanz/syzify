@@ -695,3 +695,74 @@ it("gives a tree's tint to its leaves alone, in the trees' material; a house's m
   (house.onBeforeCompile as unknown as (s: typeof plain) => void)(plain);
   expect(plain.vertexShader).toBe("#include <color_vertex>");
 });
+
+it("draws what glows of a model in its own colour whatever the light, when the style has a glow (#440)", () => {
+  const dark = modelMaterial();
+  const neon = modelMaterial(1.8);
+  expect([neon.vertexColors, neon.flatShading]).toEqual([true, true]);
+  expect(dark.userData.glowing).toBeUndefined();
+  expect(neon.userData.glowing).toEqual({ value: 1.8 });
+  // What three.js draws a lit thing with: the lines the material writes at are there.
+  expect(ShaderChunk.meshlambert_vert).toContain("#include <begin_vertex>");
+  expect(ShaderChunk.meshlambert_frag).toContain("#include <opaque_fragment>");
+  const shader = () => ({ uniforms: {} as Record<string, unknown>, vertexShader: "void main() {\n#include <color_vertex>\n#include <begin_vertex>\n}", fragmentShader: "void main() {\n#include <opaque_fragment>\n}" });
+  const lit = shader();
+  (neon.onBeforeCompile as unknown as (s: typeof lit) => void)(lit);
+  expect(lit.uniforms.glowing).toBe(neon.userData.glowing);
+  expect(lit.vertexShader).toBe("attribute float glow; varying float vGlow;\nvoid main() {\n#include <color_vertex>\n#include <begin_vertex>\nvGlow = glow;\n}");
+  // Over the light's own work and before the colour is written out: the fog still takes it far away.
+  expect(lit.fragmentShader).toBe("uniform float glowing; varying float vGlow;\nvoid main() {\noutgoingLight = mix(outgoingLight, vColor.rgb * glowing, vGlow);\n#include <opaque_fragment>\n}");
+  // A material with no glow is three.js's own, untouched.
+  const plain = shader();
+  (dark.onBeforeCompile as unknown as (s: typeof plain) => void)(plain);
+  expect(plain).toEqual(shader());
+  // A tree that glows: both, the glow and the tint that is its leaves' alone. What glows is marked a leaf, so tinted.
+  const tree = treeMaterial(1.8);
+  const both = shader();
+  (tree.onBeforeCompile as unknown as (s: typeof both) => void)(both);
+  expect(both.uniforms.glowing).toEqual({ value: 1.8 });
+  expect(both.vertexShader.startsWith("attribute float leaf;\nattribute float glow; varying float vGlow;\n")).toBe(true);
+  expect(both.vertexShader).toContain("vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, leaf );");
+  expect(both.vertexShader).toContain("vGlow = glow;");
+  expect(both.fragmentShader).toContain("vColor.rgb * glowing");
+  // Four programs, each its own.
+  const keys = [dark, neon, treeMaterial(), tree].map((m) => m.customProgramCacheKey());
+  expect(new Set(keys).size).toBe(4);
+  expect(keys.slice(1)).toEqual(["glow", "tree", "tree-glow"]);
+  // A glow of nothing is no glow.
+  expect(modelMaterial(0).userData.glowing).toBeUndefined();
+  expect(treeMaterial(0).customProgramCacheKey()).toBe("tree");
+});
+
+it("sets the road's lines alight when the style says so: the same lines on nothing, as the road's own light (#440)", () => {
+  const drawn: { fillStyle: string; fillRect: ReturnType<typeof vi.fn>; filled: string[] }[] = [];
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => {
+    const ctx = { fillStyle: "", filled: [] as string[], fillRect: vi.fn(() => void ctx.filled.push(ctx.fillStyle)) };
+    drawn.push(ctx);
+    return ctx as unknown as CanvasRenderingContext2D;
+  });
+  const dark = roadMaterial(4, { asphalt: "#0b0c12", line: "#36e6ff" });
+  expect(drawn.length).toBe(1);
+  expect(dark.emissiveMap).toBeNull();
+  expect(dark.emissive.getHexString()).toBe("000000");
+  expect(roadMaterial(4, { asphalt: "#0b0c12", line: "#36e6ff", glow: 0 }).emissiveMap).toBeNull();
+  drawn.length = 0;
+  const neon = roadMaterial(4, { asphalt: "#0b0c12", line: "#36e6ff", glow: 1.6 });
+  getContext.mockRestore();
+  expect(drawn.length).toBe(2);
+  // The road as ever, then black and the three lines alone, where the road has them.
+  expect(drawn[0].fillRect).toHaveBeenCalledTimes(1 + 5000 + 3);
+  expect(drawn[1].fillRect.mock.calls).toEqual([[0, 0, 128, 512], ...drawn[0].fillRect.mock.calls.slice(-3)]);
+  // Black all over, then the lines in their colour: nothing but the lines is alight.
+  expect(drawn[1].filled).toEqual(["#000000", "#36e6ff", "#36e6ff", "#36e6ff"]);
+  expect(drawn[0].filled.slice(-3)).toEqual(["#36e6ff", "#36e6ff", "#36e6ff"]);
+  expect(neon.emissiveMap).not.toBeNull();
+  expect(neon.emissiveMap).not.toBe(neon.map);
+  // A picture of its own, not the asphalt's.
+  expect(neon.emissiveMap!.image).not.toBe(neon.map!.image);
+  expect([(neon.emissiveMap!.image as HTMLCanvasElement).width, (neon.emissiveMap!.image as HTMLCanvasElement).height]).toEqual([128, 512]);
+  expect([neon.emissiveMap!.wrapT, neon.emissiveMap!.anisotropy, neon.emissiveMap!.colorSpace]).toEqual([RepeatWrapping, 4, neon.map!.colorSpace]);
+  expect([neon.emissive.getHexString(), neon.emissiveIntensity]).toEqual(["ffffff", 1.6]);
+  // A wet road it can be still.
+  expect(neon.userData.wet).toBeDefined();
+});

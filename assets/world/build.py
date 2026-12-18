@@ -21,6 +21,8 @@ Rgb = tuple[float, float, float]
 
 # The fourth part of the colour of a leaf's or a needle's corner; the app takes under 0.75 for one.
 LEAF = 0.5
+# And of a corner that glows (#440): the app takes under 0.4 for one. What glows is tinted as a leaf is.
+GLOW = 0.25
 
 
 class Shape:
@@ -32,15 +34,18 @@ class Shape:
         self.colors: list[Rgb] = []
         # Which faces are leaves or needles: the app repaints them by the season, and takes them off in winter.
         self.leaves: list[bool] = []
+        # Which faces glow: the app draws them as bright in the dark as in the light.
+        self.glows: list[bool] = []
 
-    def face(self, points: list[tuple[float, float, float]], color: Rgb, leaf: bool = False) -> None:
+    def face(self, points: list[tuple[float, float, float]], color: Rgb, leaf: bool = False, glow: bool = False) -> None:
         at = len(self.verts)
         self.verts.extend(points)
         self.faces.append(list(range(at, at + len(points))))
         self.colors.append(color)
         self.leaves.append(leaf)
+        self.glows.append(glow)
 
-    def frustum(self, sides: int, r0: float, r1: float, z0: float, z1: float, color: Rgb, cx: float = 0.0, cy: float = 0.0, turn: float = 0.0, closed: bool = False, lean: tuple[float, float] = (0.0, 0.0), leaf: bool = False) -> None:
+    def frustum(self, sides: int, r0: float, r1: float, z0: float, z1: float, color: Rgb, cx: float = 0.0, cy: float = 0.0, turn: float = 0.0, closed: bool = False, lean: tuple[float, float] = (0.0, 0.0), leaf: bool = False, glow: bool = False) -> None:
         """A ring of faces from radius `r0` at `z0` to `r1` at `z1`; a cone where `r1` is 0.
         Its top stands `lean` aside of its foot: a branch, not a post."""
         tx, ty = cx + lean[0], cy + lean[1]
@@ -49,11 +54,11 @@ class Shape:
             (ax, ay), (bx, by) = ring[i], ring[(i + 1) % sides]
             low = [(cx + ax * r0, cy + ay * r0, z0), (cx + bx * r0, cy + by * r0, z0)]
             if r1 == 0:
-                self.face([*low, (tx, ty, z1)], color, leaf)
+                self.face([*low, (tx, ty, z1)], color, leaf, glow)
             else:
-                self.face([*low, (tx + bx * r1, ty + by * r1, z1), (tx + ax * r1, ty + ay * r1, z1)], color, leaf)
+                self.face([*low, (tx + bx * r1, ty + by * r1, z1), (tx + ax * r1, ty + ay * r1, z1)], color, leaf, glow)
         if closed:
-            self.face([(cx + x * r0, cy + y * r0, z0) for x, y in reversed(ring)], color, leaf)
+            self.face([(cx + x * r0, cy + y * r0, z0) for x, y in reversed(ring)], color, leaf, glow)
 
     def blob(self, radius: float, center: tuple[float, float, float], color: Rgb, rng: random.Random, rough: float, fine: bool, squash: float = 0.85) -> None:
         """A crown: an icosahedron (cut once finer when `fine`), its corners pushed in and out."""
@@ -98,10 +103,10 @@ class Shape:
         mesh.from_pydata(self.verts, [], self.faces)
         paint = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
         at = 0
-        for face, color, leaf in zip(self.faces, self.colors, self.leaves):
+        for face, color, leaf, glow in zip(self.faces, self.colors, self.leaves, self.glows):
             for _ in face:
-                # The colour's fourth part says what the face is: 1 is solid, LEAF a leaf.
-                paint.data[at].color = (*color, LEAF if leaf else 1.0)
+                # The colour's fourth part says what the face is: 1 is solid, LEAF a leaf, GLOW one that glows.
+                paint.data[at].color = (*color, GLOW if glow else LEAF if leaf else 1.0)
                 at += 1
         mesh.color_attributes.active_color = paint
         mesh.update()
@@ -375,10 +380,154 @@ def regional(tail: str, far: bool) -> None:
     house("block_five" + tail, 22.0, 13.0, 5, 0.25, (0.36, 0.36, 0.4), (0.8, 0.76, 0.66), chimney=False, far=far, kind="hip", over=0.3, shop=True)
 
 
-def build(out: str) -> None:
-    # The exporter's options below are of this Blender and later.
-    assert bpy.app.version >= (4, 2), f"Blender 4.2 or later is needed, this is {bpy.app.version_string}"
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+# The cyberpunk style's models (#440): the same kinds of thing, standing where the natural ones stand.
+# What glows is white: a thing's own tint, given by the app, is its neon's colour.
+NIGHT: Rgb = (0.035, 0.04, 0.065)
+STEEL: Rgb = (0.07, 0.08, 0.11)
+PANE: Rgb = (0.02, 0.03, 0.05)
+NEON: Rgb = (1.0, 1.0, 1.0)
+
+
+def light_pole(name: str, seed: int, height: float, rings: int, far: bool) -> None:
+    """Where a conifer stands: a dark pole with rings of light up it and a light at its top."""
+    rng = random.Random(seed)
+    shape = Shape()
+    sides = 3 if far else 6
+    shape.frustum(sides, 0.16, 0.1, 0, height, STEEL)
+    if far:
+        # Far away: the upper third alight, and no more.
+        shape.frustum(4, 0.34, 0.2, height * 0.66, height, NEON, glow=True)
+    else:
+        for ring in range(rings):
+            z = height * (0.35 + 0.5 * ring / max(1, rings - 1)) + (rng.random() - 0.5) * 0.3
+            shape.frustum(8, 0.5, 0.42, z, z + 0.16, NEON, glow=True)
+            shape.frustum(8, 0.42, 0.5, z - 0.16, z, shade(NEON, 0.7), glow=True)
+        shape.frustum(6, 0.3, 0, height - 0.1, height + 0.9, NEON, glow=True)
+    shape.add(name)
+
+
+def hologram(name: str, seed: int, height: float, width: float, far: bool) -> None:
+    """Where a broadleaf stands: a tree that is not there, drawn in rings of light over a projector."""
+    rng = random.Random(seed)
+    shape = Shape()
+    stem = height * 0.3
+    # The projector: a low dark drum, and the beam's foot alight on it.
+    shape.frustum(3 if far else 6, 0.45, 0.3, 0, 0.35, STEEL, closed=False)
+    shape.frustum(3 if far else 6, 0.22, 0.0, 0.35, 0.6, shade(NEON, 0.8), glow=True)
+    rings = 3 if far else 7
+    sides = 5 if far else 10
+    thick = 0.3 if far else 0.14
+    for ring in range(rings):
+        part = (ring + 0.5) / rings
+        z = stem + (height - stem) * part
+        # A crown's outline: widest a little under its middle.
+        radius = width * math.sin(math.pi * (0.12 + 0.88 * part)) ** 0.8 * (1 if far else 0.94 + rng.random() * 0.12)
+        shape.frustum(sides, radius, radius * 0.9, z, z + thick, shade(NEON, 0.75 + 0.25 * part), turn=rng.random(), glow=True)
+        if not far:
+            shape.frustum(sides, radius * 0.9, radius, z - thick, z, shade(NEON, 0.55 + 0.2 * part), turn=rng.random(), glow=True)
+    shape.add(name)
+
+
+def neon_block(name: str, length: float, width: float, floors: int, far: bool, seed: int, sign: bool = False) -> None:
+    """A house as a block of the night: dark walls of the house's own floors, a strip of lit
+    windows along each, a line of light round its roof. Its long side along X."""
+    rng = random.Random(seed)
+    shape = Shape()
+    hx, hy = length / 2, width / 2
+    storey = 2.9
+    eaves = 0.5 + floors * storey
+    top = eaves + 0.4
+    shape.box(-hx, -hy, -1.5, hx, hy, 0.5, STEEL)
+
+    def band(z0: float, z1: float, color: Rgb, glow: bool = False) -> None:
+        for y, flip in ((-hy, False), (hy, True)):
+            face = [(-hx, y, z0), (hx, y, z0), (hx, y, z1), (-hx, y, z1)]
+            shape.face(face[::-1] if flip else face, color, glow=glow)
+        for x, flip in ((hx, False), (-hx, True)):
+            face = [(x, -hy, z0), (x, hy, z0), (x, hy, z1), (x, -hy, z1)]
+            shape.face(face[::-1] if flip else face, shade(color, 0.9), glow=glow)
+
+    def panes(z0: float, z1: float) -> None:
+        """A strip of windows round the block: some lit, some dark, a dark post between two."""
+        for y, flip, a, b in ((-hy, False, -hx, hx), (hy, True, -hx, hx)):
+            bays = max(2, round((b - a) / 2.4))
+            for bay in range(bays):
+                x0 = a + (b - a) * bay / bays
+                x1 = a + (b - a) * (bay + 1) / bays
+                lit = rng.random() < 0.62
+                post = [(x0, y, z0), (x0 + 0.22, y, z0), (x0 + 0.22, y, z1), (x0, y, z1)]
+                shape.face(post[::-1] if flip else post, NIGHT)
+                pane = [(x0 + 0.22, y, z0), (x1, y, z0), (x1, y, z1), (x0 + 0.22, y, z1)]
+                shape.face(pane[::-1] if flip else pane, shade(NEON, 0.55 + rng.random() * 0.45) if lit else PANE, glow=lit)
+        for x, flip in ((hx, False), (-hx, True)):
+            bays = max(2, round(width / 2.4))
+            for bay in range(bays):
+                y0 = -hy + width * bay / bays
+                y1 = -hy + width * (bay + 1) / bays
+                lit = rng.random() < 0.62
+                post = [(x, y0, z0), (x, y0 + 0.22, z0), (x, y0 + 0.22, z1), (x, y0, z1)]
+                shape.face(post[::-1] if flip else post, NIGHT)
+                pane = [(x, y0 + 0.22, z0), (x, y1, z0), (x, y1, z1), (x, y0 + 0.22, z1)]
+                shape.face(pane[::-1] if flip else pane, shade(NEON, 0.5 + rng.random() * 0.4) if lit else PANE, glow=lit)
+
+    for floor in range(floors):
+        z = 0.5 + floor * storey
+        band(z, z + 1.0, NIGHT)
+        if far:
+            # Far away the strip is one light, dimmer by the dark windows in it.
+            band(z + 1.0, z + 2.2, shade(NEON, 0.45), glow=True)
+        else:
+            panes(z + 1.0, z + 2.2)
+        band(z + 2.2, z + storey, NIGHT)
+    # The parapet, and the line of light round its top.
+    band(eaves, top - 0.14, NIGHT)
+    band(top - 0.14, top, NEON, glow=True)
+    deck = eaves + 0.1
+    shape.face([(-hx, -hy, deck), (hx, -hy, deck), (hx, hy, deck), (-hx, hy, deck)], PANE)
+    if not far:
+        for y, flip in ((-hy, True), (hy, False)):
+            face = [(-hx, y, deck), (hx, y, deck), (hx, y, top), (-hx, y, top)]
+            shape.face(face[::-1] if flip else face, PANE)
+        for x, flip in ((hx, True), (-hx, False)):
+            face = [(x, -hy, deck), (x, hy, deck), (x, hy, top), (x, -hy, top)]
+            shape.face(face[::-1] if flip else face, PANE)
+        # A door alight on the front, and on the roof a mast with a light at its top.
+        door = [(-0.6, -hy - 0.03, 0.5), (0.6, -hy - 0.03, 0.5), (0.6, -hy - 0.03, 2.6), (-0.6, -hy - 0.03, 2.6)]
+        shape.face(door, shade(NEON, 0.8), glow=True)
+        mx, my = hx * 0.5, hy * 0.3
+        shape.frustum(4, 0.08, 0.04, deck, top + 2.2 + floors * 0.4, STEEL, cx=mx, cy=my)
+        shape.frustum(4, 0.16, 0.0, top + 2.2 + floors * 0.4, top + 2.6 + floors * 0.4, NEON, cx=mx, cy=my, glow=True)
+        if sign:
+            # A sign down the front's corner, the height of the upper floors.
+            x0, x1 = -hx + 0.5, -hx + 1.3
+            y = -hy - 0.35
+            shape.box(x0, y, 0.5 + storey, x1, -hy, eaves - 0.3, STEEL, bottom=True)
+            plate = [(x0 + 0.08, y - 0.02, 0.5 + storey + 0.15), (x1 - 0.08, y - 0.02, 0.5 + storey + 0.15), (x1 - 0.08, y - 0.02, eaves - 0.45), (x0 + 0.08, y - 0.02, eaves - 0.45)]
+            shape.face(plate, NEON, glow=True)
+    shape.add(name)
+
+
+def cyberpunk() -> None:
+    for far in (False, True):
+        tail = "_far" if far else ""
+        light_pole("pole_a" + tail, 41, 9.5, 3, far)
+        light_pole("pole_b" + tail, 42, 12.5, 4, far)
+        light_pole("pole_c" + tail, 43, 7.0, 2, far)
+        hologram("holo_a" + tail, 51, 7.6, 3.0, far)
+        hologram("holo_b" + tail, 52, 9.4, 3.6, far)
+        hologram("holo_c" + tail, 53, 6.0, 2.6, far)
+        # Of the natural houses' sizes and floors, so a building is the model it would be there.
+        neon_block("neon_one" + tail, 9.0, 7.0, 1, far, 61)
+        neon_block("neon_two" + tail, 10.5, 8.0, 2, far, 62, sign=True)
+        neon_block("neon_long" + tail, 15.0, 7.5, 1, far, 63)
+        neon_block("neon_three" + tail, 12.0, 9.5, 3, far, 64, sign=True)
+        neon_block("neon_hall" + tail, 17.0, 9.0, 1, far, 65)
+        neon_block("neon_block_three" + tail, 14.0, 11.0, 3, far, 66, sign=True)
+        neon_block("neon_block_four" + tail, 18.0, 12.0, 4, far, 67, sign=True)
+        neon_block("neon_block_five" + tail, 22.0, 13.0, 5, far, 68, sign=True)
+
+
+def natural() -> None:
     for far in (False, True):
         tail = "_far" if far else ""
         conifer("conifer_a" + tail, 11, 9.6, 2.3, 4, far)
@@ -393,6 +542,19 @@ def build(out: str) -> None:
         house("house_three" + tail, 12.0, 9.5, 3, 0.55, shade(TILES, 0.85), far=far)
         house("house_barn" + tail, 17.0, 9.0, 1, 0.5, (0.42, 0.36, 0.33), wall=(0.74, 0.62, 0.48), chimney=False, barn=True, far=far)
         regional(tail, far)
+
+
+# A style's models are those of the function of its name: the file is `<style>.glb`.
+STYLES = {"natural": natural, "cyberpunk": cyberpunk}
+
+
+def build(out: str) -> None:
+    # The exporter's options below are of this Blender and later.
+    assert bpy.app.version >= (4, 2), f"Blender 4.2 or later is needed, this is {bpy.app.version_string}"
+    style = out.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    assert style in STYLES, f"no style \"{style}\": one of {sorted(STYLES)}"
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    STYLES[style]()
     bpy.ops.export_scene.gltf(
         filepath=out,
         export_format="GLB",
