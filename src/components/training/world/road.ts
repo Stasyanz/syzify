@@ -1,6 +1,7 @@
 import type { CourseSample } from "../../../lib/types";
 import { pointAt } from "../courseCamera";
 import { toX, toZ, type Frame } from "./geo";
+import { untie } from "./knots";
 
 /** A station of the road every this many metres of the course. */
 export const STEP = 5;
@@ -75,6 +76,8 @@ export function layRoad(points: CourseSample[], frame: Frame): Road {
     road.z[i] = toZ(frame, p.lat);
     road.elevation[i] = p.elevation_m;
   }
+  // Where the rider stopped the track is a knot: the road goes straight across it (#471).
+  untie(road.x, road.z);
   const tx = road.x.slice();
   const tz = road.z.slice();
   smooth(road.x, 6);

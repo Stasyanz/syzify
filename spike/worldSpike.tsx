@@ -119,6 +119,19 @@ function straight(lat0: number, lon0: number, lat1: number, lon1: number): { lat
   return Array.from({ length: n + 1 }, (_, i) => ({ lat: lat0 + ((lat1 - lat0) * i) / n, lon: lon0 + ((lon1 - lon0) * i) / n }));
 }
 
+/** A road east with a rider's stop 800 m along it (#471): aside 40 m, a turn about there, back by nearly
+ * the same way and on. A recorded ride has such knots; the road is laid straight across them. */
+function stopped(lat0: number, lon0: number): { lat: number; lon: number }[] {
+  const at = (x: number, z: number) => ({ lat: lat0 - z / 111_000, lon: lon0 + x / (111_000 * Math.cos((lat0 * Math.PI) / 180)) });
+  const out: { lat: number; lon: number }[] = [];
+  for (let x = 0; x <= 800; x += 10) out.push(at(x, 0));
+  for (const [x, z] of [[802, 12], [804, 26], [804, 38]]) out.push(at(x, z));
+  for (let i = 1; i < 24; i++) out.push(at(804 + 8 * Math.sin((i * Math.PI) / 12), 46 - 8 * Math.cos((i * Math.PI) / 12)));
+  for (const [x, z] of [[804, 38], [807, 26], [806, 12], [803, 2], [806, 0]]) out.push(at(x, z));
+  for (let x = 816; x <= 2500; x += 10) out.push(at(x, 0));
+  return out;
+}
+
 const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: number }[] | Promise<{ lat: number; lon: number }[]> }> = {
   climb: { name: "Mountain road (made up, 14 km at 6 %)", line: () => climb(46.2, 10.9, 14, 0.5, () => 0.06) },
   hills: { name: "Rolling hills (made up, 12 km)", line: () => wander(43.47, 11.28, 12, 0.6) },
@@ -127,6 +140,7 @@ const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: nu
   north: { name: "Northern hills (made up, 12 km)", line: () => wander(59.95, 10.9, 12, 0.8) },
   shore: { name: "Along a sea shore (made up, straight, 9 km)", line: () => straight(36.541, 32.01, 36.495, 32.09) },
   quay: { name: "On the land by a sea shore (made up, straight, 9 km)", line: () => straight(36.5455, 32.0156, 36.4995, 32.0956) },
+  stop: { name: "A road with a rider's stop in it (made up, 2.5 km)", line: () => stopped(43.47, 11.28) },
   long: { name: "Long mountain road (made up, 60 km)", line: () => climb(46.2, 10.9, 60, 0.5, (s) => 0.055 * Math.sin(s / 2600), 11) },
 };
 
