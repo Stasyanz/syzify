@@ -241,8 +241,49 @@ export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
   return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2) });
 }
 
+/** Soft noise for a shader, 0…1 at a place: `<name>Noise(vec2)`, and the
+ * dice it is thrown with, `<name>Hash`. One text for all that use it, the
+ * clouds and the wet road: the dice are thrown without a sine, for a sine
+ * of a large number is not the same on every graphics card and gives
+ * stripes on some. */
+function softNoise(name: string): string {
+  return (
+    `float ${name}Hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n` +
+    `float ${name}Noise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(${name}Hash(i), ${name}Hash(i + vec2(1.0, 0.0)), f.x), mix(${name}Hash(i + vec2(0.0, 1.0)), ${name}Hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n`
+  );
+}
+
+/** A wet road (#439), in the road's shader: `wet` of it is wet, 0…1. Wet
+ * asphalt is darker, and it mirrors the sky: hardly when looked down at,
+ * wholly along it, so the road ahead shines and the road underfoot is
+ * dark. Water stands in pools, soft noise over the road's own metres: a
+ * pool mirrors a good part of the sky from above too, and between the
+ * pools the road is only damp. */
+const WET_PARS =
+  "uniform float wet; uniform vec3 wetSky;\n" +
+  softNoise("wet");
+const WET =
+  "if (wet > 0.0) {\n" +
+  `  vec2 metres = vMapUv * vec2(${(2 * HALF_WIDTH).toFixed(1)}, ${ROAD_TILE.toFixed(1)});\n` +
+  "  float pool = smoothstep(0.42, 0.62, 0.65 * wetNoise(metres * 0.45) + 0.35 * wetNoise(metres * 1.7 + 31.0));\n" +
+  // Far away a pool is smaller than a pixel: there the road is the mean of its pools, and does not glitter.
+  "  pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));\n" +
+  "  float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);\n" +
+  // A pool looked down at is water still: it mirrors a good part of the sky from above too, or it is a dark stain.
+  "  float mirror = mix(0.04, 0.3, pool);\n" +
+  "  outgoingLight *= 1.0 - wet * mix(0.3, 0.36, pool);\n" +
+  "  outgoingLight = mix(outgoingLight, wetSky, wet * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));\n" +
+  "}\n";
+
+/** How wet a road's material is, and the sky it mirrors: the uniforms of its shader. */
+export interface Wet {
+  wet: { value: number };
+  wetSky: { value: Color };
+}
+
 /** Asphalt with its lines, drawn once in the style's colours: solid edges,
- * a broken middle (3 m of line in 13 m of road). */
+ * a broken middle (3 m of line in 13 m of road). Dry until its `userData.wet`
+ * is told otherwise. */
 export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.road): MeshLambertMaterial {
   const w = 128;
   const h = 512;
@@ -268,7 +309,17 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
   map.colorSpace = SRGBColorSpace;
   map.wrapT = RepeatWrapping;
   map.anisotropy = anisotropy;
-  return new MeshLambertMaterial({ map });
+  const material = new MeshLambertMaterial({ map });
+  const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) } };
+  material.userData.wet = wet;
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, wet);
+    shader.fragmentShader = WET_PARS + shader.fragmentShader.replace("#include <opaque_fragment>", `${WET}#include <opaque_fragment>`);
+  };
+  // A program of its own: not the one a plain material of the same kind has. Every road shares it, each with its
+  // own uniforms: nothing of a style may be written into the shader's text unless it is written into this key too.
+  material.customProgramCacheKey = () => "road";
+  return material;
 }
 
 /** Which of the far grid's cells the corridor's own ground covers. */
@@ -492,12 +543,9 @@ export function plant(model: BufferGeometry, material: Material, trees: Tree[], 
 }
 
 /** Clouds as the sky's shader draws them: four layers of soft noise over
- * the plane the sky is taken for, 0…1 at a place of it. The noise's dice
- * are thrown without a sine: a sine of a large number is not the same on
- * every graphics card, and after hours of drifting gives stripes on some. */
+ * the plane the sky is taken for, 0…1 at a place of it. */
 const CLOUDS =
-  "float cloudHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n" +
-  "float cloudNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(cloudHash(i), cloudHash(i + vec2(1.0, 0.0)), f.x), mix(cloudHash(i + vec2(0.0, 1.0)), cloudHash(i + vec2(1.0, 1.0)), f.x), f.y); }\n" +
+  softNoise("cloud") +
   "float cloudy(vec2 p) { float v = 0.0; float a = 0.5; for (int k = 0; k < 4; k++) { v += a * cloudNoise(p); p = p * 2.03 + 17.0; a *= 0.5; } return v / 0.9375; }\n";
 
 /** The sky: a dome, pale at the horizon (the fog's color) and blue above,

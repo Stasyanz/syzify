@@ -271,6 +271,52 @@ it("paints the asphalt once, with its lines, to repeat along the road", () => {
   expect(ctx.fillRect).toHaveBeenLastCalledWith(128 / 2 - 1.5, 0, 3, (512 * 3) / 13);
 });
 
+it("makes a road that can be wet: darker, and a mirror of the sky along it (#439)", () => {
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillStyle: "", fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const material = roadMaterial(1);
+  const other = roadMaterial(1);
+  getContext.mockRestore();
+  // Dry until told, and one road's wet is not another's.
+  const wet = material.userData.wet as { wet: { value: number }; wetSky: { value: Color } };
+  expect([wet.wet.value, wet.wetSky.value.getHexString()]).toEqual([0, "000000"]);
+  expect(other.userData.wet).not.toBe(wet);
+  // What three.js draws a lit thing with: the line the road's material writes before is there.
+  expect(ShaderChunk.meshlambert_frag).toContain("#include <opaque_fragment>");
+  expect(ShaderChunk.meshlambert_frag.indexOf("#include <opaque_fragment>")).toBeLessThan(ShaderChunk.meshlambert_frag.indexOf("#include <fog_fragment>"));
+  const shader = { uniforms: { diffuse: { value: 1 } } as Record<string, unknown>, fragmentShader: "void main() {\n#include <opaque_fragment>\n#include <fog_fragment>\n}" };
+  (material.onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  // The shader is told through the very things the material keeps, and keeps what it had.
+  expect(shader.uniforms.wet).toBe(wet.wet);
+  expect(shader.uniforms.wetSky).toBe(wet.wetSky);
+  expect(shader.uniforms.diffuse).toEqual({ value: 1 });
+  const drawn = shader.fragmentShader;
+  expect(drawn.startsWith("uniform float wet; uniform vec3 wetSky;\n")).toBe(true);
+  // Before the colour is written out, and so before the fog: a wet road far away is lost in the fog as a dry one.
+  expect(drawn.indexOf("if (wet > 0.0) {")).toBeGreaterThan(drawn.indexOf("void main()"));
+  expect(drawn.indexOf("if (wet > 0.0) {")).toBeLessThan(drawn.indexOf("#include <opaque_fragment>"));
+  expect(drawn.match(/#include <opaque_fragment>/g)!.length).toBe(1);
+  expect(drawn).toContain("#include <fog_fragment>");
+  // Pools over the road's own metres, 6 m across and 13 m a tile; far away, their mean.
+  expect(drawn).toContain("vec2 metres = vMapUv * vec2(6.0, 13.0);");
+  expect(drawn).toContain("float pool = smoothstep(0.42, 0.62, 0.65 * wetNoise(metres * 0.45) + 0.35 * wetNoise(metres * 1.7 + 31.0));");
+  expect(drawn).toContain("pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));");
+  // Darker where wet, a little more so in a pool; between the pools the sky's mirror hardly from above, wholly along the road.
+  expect(drawn).toContain("float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);");
+  expect(drawn).toContain("outgoingLight *= 1.0 - wet * mix(0.3, 0.36, pool);");
+  // A pool looked down at is water still, not a stain: it mirrors a good part of the sky from above too.
+  expect(drawn).toContain("float mirror = mix(0.04, 0.3, pool);");
+  expect(drawn).toContain("outgoingLight = mix(outgoingLight, wetSky, wet * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));");
+  expect(drawn).not.toMatch(/\bsin\(/);
+  // The pools' noise is the clouds' own, under its own name: one text, mended once for both.
+  const named = (text: string, name: string) => text.split("\n").filter((l) => l.startsWith(`float ${name}Hash(`) || l.startsWith(`float ${name}Noise(`)).join("\n").split(name).join("#");
+  const clouds = (skyDome(new Color(0), new Color(0)).material as unknown as { fragmentShader: string }).fragmentShader;
+  expect(named(drawn, "wet").split("\n").length).toBe(2);
+  expect(named(drawn, "wet")).toBe(named(clouds, "cloud"));
+  // A program of its own: not a plain lit material's, nor a tree's.
+  expect(material.customProgramCacheKey()).toBe("road");
+  expect(material.customProgramCacheKey()).not.toBe(treeMaterial().customProgramCacheKey());
+});
+
 it("turns the verge's triangles up where its rows cross inside a tight bend", () => {
   const { road, ground } = twoLegs();
   // Round the turn, 8 m in radius: the rings 10 m and more inside it lie past its middle.

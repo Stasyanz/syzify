@@ -230,6 +230,9 @@ it("says what is wrong with a style's weather (#439)", () => {
     ["weather.rain.air", undefined],
     ["weather.fog.veil", 2],
     ["weather.fog.veil", "thick"],
+    ["weather.rain.wet", 1.1],
+    ["weather.rain.wet", -0.1],
+    ["weather.snow.wet", "very"],
     ["weather.fog.fog", { near: 100, far: 100 }],
     ["weather.fog.fog", { near: 100 }],
     ["weather.fog.fog", null],
@@ -247,6 +250,7 @@ it("says what is wrong with a style's weather (#439)", () => {
   expect(styleFaults(with_("weather.rain.fall", { ...rain.fall, count: 20_000 }))).toEqual([]);
   expect(styleFaults(with_("weather.cloudy", { clouds: 0, grey: 1, dark: 0, sun: 3, air: 0, veil: 0 }))).toEqual([]);
   expect(styleFaults(with_("weather.cloudy.veil", 1))).toEqual([]);
+  for (const wet of [0, 1, undefined]) expect(styleFaults(with_("weather.rain.wet", wet))).toEqual([]);
   // A style with no weather is clear always; one with a weather of no name the world knows, or that is nothing, is refused.
   expect(styleFaults(with_("weather", undefined))).toEqual([]);
   expect(styleFaults(with_("weather", {}))).toEqual([]);

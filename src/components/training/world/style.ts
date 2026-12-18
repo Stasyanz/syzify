@@ -86,6 +86,8 @@ export interface WeatherLook {
   sun: number;
   air: number;
   veil?: number;
+  /** How wet the road is in it, 0…1 (#439): none unless said. */
+  wet?: number;
   fog?: { near: number; far: number };
   fall?: Fall;
 }
@@ -244,6 +246,7 @@ export function styleFaults(style: Style): string[] {
     for (const key of ["clouds", "grey", "dark"]) need(isShare(look[key]), `${at}.${key}`);
     for (const key of ["sun", "air"]) need(isNumber(look[key]) && (look[key] as number) >= 0, `${at}.${key}`);
     need(look.veil === undefined || isShare(look.veil), `${at}.veil`);
+    need(look.wet === undefined || isShare(look.wet), `${at}.wet`);
     const fog = look.fog as Part | undefined;
     need(fog === undefined || (!!fog && isNumber(fog.near) && isNumber(fog.far) && (fog.far as number) > (fog.near as number)), `${at}.fog`);
     const fall = look.fall as Part | undefined;

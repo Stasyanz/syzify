@@ -242,6 +242,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let lit: { daytime: Daytime | undefined; weather: Weather | undefined; at: number } | null = null;
     let falls: (Falling & { of: Weather | undefined }) | null = null;
     const blown = [0, 0];
+    /** How wet the road is, by the weather. */
+    let damp = 0;
     /** The style's own light, the same always: what the world is lit by when it is not told the time. */
     const still = (): Daylight => ({
       sky: { horizon: new Color(style.sky.horizon), zenith: new Color(style.sky.zenith), glow: new Color(0, 0, 0), glowing: 0 },
@@ -293,6 +295,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         }
       }
       falls?.light(air.fallLight);
+      damp = air.wet;
       sun.castShadow = air.shadows;
     };
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
@@ -391,6 +394,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       if (!flying) shown = Math.min(window.finish, followDistance(shown, riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish), report.current.speed, dt));
       const d = flying ? Math.min(window.start + flight, window.finish) : shown!;
       const { road, ground } = world;
+      // The road mirrors the sky at its edge: the colour the fog has.
+      world.wet(damp, horizon);
       const here = placeAt(road, d);
       const ahead = placeAt(road, d + AIM_AHEAD);
       let ax = ahead.x - here.x;

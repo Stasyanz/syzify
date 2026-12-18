@@ -125,6 +125,7 @@ function fakeWorld() {
     stats: { tiles: 3, tilesMs: 12, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
     look: vi.fn(),
+    wet: vi.fn(),
     dispose: vi.fn(),
   };
   return world as unknown as World & { look: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; lamps: { lit: ReturnType<typeof vi.fn> } };
@@ -1036,7 +1037,9 @@ const sunLight = () => (renderer().scene as Scene).children.find((c) => c instan
 const fallen = () => (renderer().scene as Scene).children.filter((c): c is LineSegments | Points => c instanceof LineSegments || c instanceof Points);
 
 it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and what falls about the eye (#439)", async () => {
-  builds(fakeWorld());
+  const world = fakeWorld();
+  const damp = (world as unknown as { wet: ReturnType<typeof vi.fn> }).wet;
+  builds(world);
   const built = vi.fn(h.build);
   h.build = built;
   const at = () => new Date("2026-06-21T03:00:00Z");
@@ -1052,9 +1055,14 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   expect(clear).toMatchObject({ background: "#c3d6e6", fog: ["#c3d6e6", 1500, 30_000], sun: ["#fff0d8", 2.6] });
   expect(dome().uniforms.clouds.value).toBe(0);
   expect(fallen()).toEqual([]);
+  // And the road dry.
+  expect(damp.mock.lastCall![0]).toBe(0);
 
   view.rerender(show("rain"));
   await step(16);
+  // The road wet, a mirror of the sky's edge as the rain has it.
+  expect(damp.mock.lastCall![0]).toBe(1);
+  expect(`#${(damp.mock.lastCall![1] as Color).getHexString()}`).toBe(look().background);
   const rain = NATURAL.weather!.rain!;
   const wet = look();
   // Greyer, the fog near, the sun all but gone and the sky's light a little less; the sun stands where it stood.
@@ -1102,6 +1110,7 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   expect(fallen()[0]).toBeInstanceOf(Points);
   expect(fallen()[0].geometry.getAttribute("position").count).toBe(NATURAL.weather!.snow!.fall!.count);
   expect(look().fog.slice(1)).toEqual([40, 1800]);
+  expect(damp.mock.lastCall![0]).toBe(0.35);
   // The same weather at the next frames, and at the light's next setting, keeps its snow.
   const flakes = fallen()[0];
   await step(21_000);
@@ -1140,6 +1149,7 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   expect(look()).toEqual(clear);
   expect(dome().uniforms.clouds.value).toBe(0);
   expect(fallen()).toEqual([]);
+  expect(damp.mock.lastCall![0]).toBe(0);
   expect(built).toHaveBeenCalledTimes(1);
 });
 

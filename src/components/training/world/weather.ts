@@ -14,6 +14,8 @@ export interface Air {
   fog: { near: number; far: number };
   shadows: boolean;
   fallLight: number;
+  /** How wet the road is, 0…1. */
+  wet: number;
 }
 
 /** Under this much of the sun's light left nothing casts a shadow: a fog, a
@@ -40,7 +42,7 @@ function greyed(color: Color, share: number): Color {
 export function weathered(style: Style, day: Daylight, weather: Weather | undefined): Air {
   const look = weather && weather !== "clear" ? style.weather?.[weather] : undefined;
   const fallLight = 1 - (1 - FALL_BY_NIGHT) * day.night;
-  if (!look) return { day, clouds: { cover: 0, lit: day.sky.horizon.clone(), shade: day.sky.horizon.clone() }, fog: style.fog, shadows: true, fallLight };
+  if (!look) return { day, clouds: { cover: 0, lit: day.sky.horizon.clone(), shade: day.sky.horizon.clone() }, fog: style.fog, shadows: true, fallLight, wet: 0 };
   const veil = look.veil ?? 0;
   const horizon = greyed(day.sky.horizon, look.grey);
   const zenith = greyed(day.sky.zenith, look.grey).lerp(horizon, veil);
@@ -60,6 +62,7 @@ export function weathered(style: Style, day: Daylight, weather: Weather | undefi
     fog: look.fog ?? style.fog,
     shadows: look.sun >= SHADOWS_FROM,
     fallLight,
+    wet: look.wet ?? 0,
   };
 }
 

@@ -23,7 +23,7 @@ it("leaves a clear day as it is, and so a weather the style has not (#439)", () 
     expect(air.day).toBe(noon);
     expect(air.clouds.cover).toBe(0);
     expect(air.fog).toBe(NATURAL.fog);
-    expect([air.shadows, air.fallLight]).toEqual([true, 1]);
+    expect([air.shadows, air.fallLight, air.wet]).toEqual([true, 1, 0]);
   }
   // The natural style has the four, and rain and snow fall in theirs alone.
   expect(Object.keys(NATURAL.weather!)).toEqual(["cloudy", "fog", "rain", "snow"]);
@@ -61,6 +61,10 @@ it("greys the day under clouds, takes the sun's light and brings the fog near", 
   expect(air.fallLight).toBe(1);
   const seen = (night: number, weather?: "rain") => weathered(NATURAL, day(night), weather).fallLight;
   expect([seen(1, "rain"), seen(0.5, "rain"), seen(1)].map((n) => Math.round(n * 1e6) / 1e6)).toEqual([0.12, 0.56, 0.12]);
+  // The road is as wet as the weather says, and dry in one that does not say.
+  expect(air.wet).toBe(0);
+  expect(weathered(styled({ clouds: 1, grey: 0, dark: 0, sun: 1, air: 1, wet: 0.6 }), day(), "rain").wet).toBe(0.6);
+  expect([NATURAL.weather!.cloudy!.wet, NATURAL.weather!.fog!.wet, NATURAL.weather!.rain!.wet, NATURAL.weather!.snow!.wet]).toEqual([undefined, undefined, 1, 0.35]);
   // What was given is not changed.
   expect(rgb(day().sky.horizon)).toEqual([0.8, 0.6, 0.4]);
 });

@@ -1,4 +1,4 @@
-import { Group, InstancedMesh, Mesh, MeshLambertMaterial, Plane, Vector3, type BufferGeometry, type Object3D } from "three";
+import { Group, InstancedMesh, Mesh, MeshLambertMaterial, Plane, Vector3, type BufferGeometry, type Color, type Object3D } from "three";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
@@ -11,7 +11,7 @@ import { fitHouse, houses, type Fit } from "./houses";
 import type { Model, Models } from "./models";
 import { bared, frosted, recoloured, type Season } from "./seasons";
 import { NATURAL, styleFaults, type Style } from "./style";
-import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, type Wet } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
@@ -60,6 +60,8 @@ export interface World {
   lamps: Lamps;
   /** Show the trees near the camera only, and what is near it in detail. */
   look(x: number, z: number): void;
+  /** How wet the road is, 0…1, and the sky it mirrors (#439). */
+  wet(share: number, sky: Color): void;
   dispose(): void;
 }
 
@@ -248,6 +250,11 @@ export async function buildWorld(
     places,
     stats,
     lamps,
+    wet(share, sky) {
+      const told = roadMat.userData.wet as Wet;
+      told.wet.value = share;
+      told.wetSky.value.copy(sky);
+    },
     look(x, z) {
       for (const piece of pieces) {
         const away = Math.hypot(piece.x - x, piece.z - z) - piece.radius;
