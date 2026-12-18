@@ -1,0 +1,545 @@
+"""The 3D world's rider and road bike (#470), built by Blender without its window:
+
+    blender -b --python-exit-code 1 -P assets/world/rider.py -- <out.glb>
+
+or `npm run build:assets`. Made here, by rule, from nothing, as the world's
+other models are (see build.py): the file is the repository's own.
+
+The rider is in parts, each an object whose origin is the joint it turns
+about, drawn as it hangs or lies at rest; the app puts each where the
+pedalling has it (src/components/training/world/riderParts.ts, which has the same
+measures as the ones below, and a test that holds the two together):
+
+    bike     the frame, the bars, the saddle, the chain: stands on the ground
+    wheel    one wheel, about its axle (the app draws it twice)
+    cranks   both arms and the ring, about the bracket, the right arm up
+    pedal    one pedal, about its axle, the right one
+    rider    the body over the saddle: hips, back, arms, head, helmet
+    thigh    the right thigh, hanging from the hip joint
+    shin     the right shin, hanging from the knee
+    foot     the right foot in its shoe, about the ankle, lying flat
+
+The left leg and pedal are the right ones mirrored. A metre is a unit; X is
+the rider's right, Y forward, Z up (the exporter turns it to three.js's).
+Faces are smooth; colours are in their corners. A colour's fourth part says
+whose the colour is: 1 the model's own, 0.5 the rider's kit, 0.25 the
+frame's paint (the app paints those two: the model has them white).
+
+With `--preview <out.png> [crank radians]` after the file's name the rider
+is also put together and a picture of it rendered, to look at.
+"""
+
+import math
+import sys
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+
+Rgba = tuple[float, float, float, float]
+Side = tuple[float, float]
+
+KIT: Rgba = (1.0, 1.0, 1.0, 0.5)
+# The kit's own colour, darker: a panel, a cuff.
+TRIM: Rgba = (0.42, 0.42, 0.42, 0.5)
+PAINT: Rgba = (1.0, 1.0, 1.0, 0.25)
+SKIN: Rgba = (0.62, 0.37, 0.24, 1.0)
+BIBS: Rgba = (0.012, 0.012, 0.016, 1.0)
+BLACK: Rgba = (0.012, 0.012, 0.014, 1.0)
+RUBBER: Rgba = (0.02, 0.02, 0.022, 1.0)
+CARBON: Rgba = (0.035, 0.036, 0.042, 1.0)
+METAL: Rgba = (0.42, 0.44, 0.47, 1.0)
+STEEL: Rgba = (0.16, 0.17, 0.19, 1.0)
+WHITE: Rgba = (0.86, 0.86, 0.84, 1.0)
+LENS: Rgba = (0.02, 0.03, 0.06, 1.0)
+
+# The measures the app's rider.ts has too: a point is metres forward of the bike's middle, and up.
+WHEEL = 0.34
+REAR: Side = (-0.5, WHEEL)
+FRONT: Side = (0.52, WHEEL)
+BRACKET: Side = (-0.06, 0.29)
+CLUSTER: Side = (-0.2, 0.8)
+SADDLE: Side = (-0.25, 1.01)
+HEAD_TOP: Side = (0.36, 0.87)
+HEAD_LOW: Side = (0.4, 0.74)
+CLAMP: Side = (0.47, 0.93)
+HOODS: Side = (0.58, 0.985)
+HIP: Side = (-0.23, 1.1)
+SHOULDER: Side = (0.2, 1.45)
+HEAD: Side = (0.33, 1.62)
+CRANK = 0.17
+THIGH = 0.44
+SHIN = 0.48
+PEDAL_OUT = 0.12
+HIP_OUT = 0.09
+HAND_OUT = 0.2
+SHOULDER_OUT = 0.17
+# The ankle from the pedal's axle when the foot lies flat, and the elbow's hang.
+ANKLE: Side = (-0.1, 0.1)
+ELBOW = 0.09
+CHAIN_OUT = 0.05
+
+
+def at(p: Side, out: float = 0.0) -> Vector:
+    """The side view's point, `out` metres to the rider's right."""
+    return Vector((out, p[0], p[1]))
+
+
+def lerp(a: Side, b: Side, share: float) -> Side:
+    return (a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share)
+
+
+class Part:
+    """Faces with a colour each, gathered before they become an object."""
+
+    def __init__(self) -> None:
+        self.verts: list[Vector] = []
+        self.faces: list[list[int]] = []
+        self.colors: list[Rgba] = []
+
+    def tube(self, path, radii, color, sides: int = 12, caps: str = "both", boxy: float = 1.0, first: Vector | None = None) -> None:
+        """A skin over rings along `path`: a ring is an ellipse across the path, `radii[i]` its two
+        halves (the first along `first`, which is the rider's right unless the path runs that way,
+        then up). `color` is one colour, one a stretch, or a function of (stretch, side, sides).
+        `caps` rounds the ends: "both", "start", "end", "none". `boxy` under 1 squares the half of
+        the ring on the second half-axis's side: a sole."""
+        path = [Vector(p) for p in path]
+        n = len(path)
+        radii = [(r, r) if isinstance(r, (int, float)) else r for r in (radii if isinstance(radii, list) else [radii] * n)]
+        tangents = []
+        for i in range(n):
+            t = path[min(n - 1, i + 1)] - path[max(0, i - 1)]
+            tangents.append(t.normalized())
+        ref = first or (Vector((1, 0, 0)) if abs(tangents[0].x) < 0.9 else Vector((0, 0, 1)))
+        frames = []
+        for t in tangents:
+            ref = (ref - t * ref.dot(t)).normalized()
+            frames.append((ref.copy(), t.cross(ref)))
+
+        def ring(center: Vector, frame, ra: float, rb: float) -> int:
+            start = len(self.verts)
+            for j in range(sides):
+                a = 2 * math.pi * j / sides
+                s = math.sin(a)
+                if boxy != 1.0 and s > 0:
+                    s = s**boxy
+                self.verts.append(center + frame[0] * (ra * math.cos(a)) + frame[1] * (rb * s))
+            return start
+
+        def paint(stretch: int, j: int) -> Rgba:
+            if callable(color):
+                return color(stretch, j, sides)
+            if isinstance(color, list):
+                return color[min(len(color) - 1, max(0, stretch))]
+            return color
+
+        def join(a: int, b: int, stretch: int) -> None:
+            for j in range(sides):
+                k = (j + 1) % sides
+                self.faces.append([a + j, a + k, b + k, b + j])
+                self.colors.append(paint(stretch, j))
+
+        def cap(i: int, way: int, base: int, stretch: int) -> None:
+            # Two rings drawn in toward a pole, as a ball's end is.
+            ra, rb = radii[i]
+            deep = min(ra, rb)
+            last = base
+            for step in (1, 2):
+                a = step * math.pi / 6
+                made = ring(path[i] + tangents[i] * (way * deep * math.sin(a)), frames[i], ra * math.cos(a), rb * math.cos(a))
+                join(last, made, stretch) if way > 0 else join(made, last, stretch)
+                last = made
+            pole = len(self.verts)
+            self.verts.append(path[i] + tangents[i] * (way * deep * 0.92))
+            for j in range(sides):
+                k = (j + 1) % sides
+                self.faces.append([last + j, last + k, pole] if way > 0 else [last + k, last + j, pole])
+                self.colors.append(paint(stretch, j))
+
+        rings = [ring(path[i], frames[i], *radii[i]) for i in range(n)]
+        for i in range(n - 1):
+            join(rings[i], rings[i + 1], i)
+        if caps in ("both", "start"):
+            cap(0, -1, rings[0], 0)
+        if caps in ("both", "end"):
+            cap(n - 1, 1, rings[-1], n - 2)
+
+    def ball(self, center: Vector, radii: tuple[float, float, float], color, around: int = 16, rings: int = 10, shape=None, along: bool = False) -> None:
+        """An ellipsoid; `shape` moves a point of it (given the point, returns one); `color` may be
+        a function of the point on the unit ball. Its poles are up and down, or with `along` fore
+        and aft: its faces then run in lanes down its length."""
+        start = len(self.verts)
+        units = []
+        for i in range(rings + 1):
+            lat = math.pi * i / rings - math.pi / 2
+            for j in range(around):
+                lon = 2 * math.pi * j / around
+                u = Vector((math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)))
+                units.append(Vector((u.x, u.z, u.y)) if along else u)
+        for u in units:
+            p = Vector(center) + Vector((u.x * radii[0], u.y * radii[1], u.z * radii[2]))
+            self.verts.append(shape(p) if shape else p)
+        for i in range(rings):
+            for j in range(around):
+                k = (j + 1) % around
+                a, b = start + i * around, start + (i + 1) * around
+                self.faces.append([a + j, a + k, b + k, b + j])
+                middle = (units[i * around + j] + units[(i + 1) * around + k]) / 2
+                self.colors.append(color(middle) if callable(color) else color)
+
+    def turned(self, profile: list[tuple[float, float]], color, center: Side = (0.0, 0.0), around: int = 40, closed: bool = True) -> None:
+        """A profile turned about the axle through `center` across the bike: its points are
+        (how far from the axle, how far to the right)."""
+        start = len(self.verts)
+        count = len(profile)
+        for i in range(around):
+            a = 2 * math.pi * i / around
+            for radius, right in profile:
+                self.verts.append(Vector((right, center[0] + radius * math.sin(a), center[1] + radius * math.cos(a))))
+        for i in range(around):
+            k = (i + 1) % around
+            for j in range(count if closed else count - 1):
+                m = (j + 1) % count
+                self.faces.append([start + i * count + j, start + i * count + m, start + k * count + m, start + k * count + j])
+                self.colors.append(color[j] if isinstance(color, list) else color)
+
+    def add(self, name: str, origin: Vector | None = None) -> bpy.types.Object:
+        """The object, its points counted from `origin`: the joint it turns about."""
+        origin = origin or Vector((0, 0, 0))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([tuple(v - origin) for v in self.verts], [], self.faces)
+        paint = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
+        corner = 0
+        for face, color in zip(self.faces, self.colors):
+            for _ in face:
+                paint.data[corner].color = color
+                corner += 1
+        mesh.color_attributes.active_color = paint
+        # Every face outward, whatever way it was wound, and smooth.
+        shaped = bmesh.new()
+        shaped.from_mesh(mesh)
+        bmesh.ops.recalc_face_normals(shaped, faces=shaped.faces)
+        shaped.to_mesh(mesh)
+        shaped.free()
+        for polygon in mesh.polygons:
+            polygon.use_smooth = True
+        mesh.update()
+        mesh.validate()
+        made = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(made)
+        return made
+
+
+def bike() -> None:
+    part = Part()
+    lean = (Vector(at(HEAD_TOP)) - Vector(at(HEAD_LOW))).normalized()
+    # The frame's two triangles, painted.
+    part.tube([at(BRACKET), at(lerp(BRACKET, HEAD_LOW, 0.5)), at(HEAD_LOW)], [(0.026, 0.032), (0.024, 0.03), (0.024, 0.028)], PAINT, caps="none")
+    part.tube([at(BRACKET), at(CLUSTER)], [(0.02, 0.022), (0.018, 0.02)], PAINT, caps="none")
+    part.tube([at(CLUSTER), at(lerp(CLUSTER, HEAD_TOP, 0.5)), at(HEAD_TOP)], [(0.016, 0.02), (0.016, 0.019), (0.018, 0.022)], PAINT, caps="none")
+    part.tube([at(HEAD_LOW) - lean * 0.012, at(HEAD_TOP) + lean * 0.012], [(0.03, 0.03), (0.024, 0.024)], PAINT)
+    part.tube([at((BRACKET[0], BRACKET[1]), -0.036), at(BRACKET, 0.036)], 0.026, PAINT)
+    for side in (-1, 1):
+        part.tube([at(BRACKET, side * 0.03), at(lerp(BRACKET, REAR, 0.5), side * 0.052), at(REAR, side * 0.066)], [(0.009, 0.014), (0.008, 0.012), (0.007, 0.009)], PAINT, sides=8)
+        part.tube([at(CLUSTER, side * 0.016), at(lerp(CLUSTER, REAR, 0.45), side * 0.045), at(REAR, side * 0.066)], [0.008, 0.0075, 0.006], PAINT, sides=8)
+        # A fork's blade: straight down the head tube's line, then forward to the axle.
+        crown = at(HEAD_LOW, side * 0.04) - lean * 0.02
+        part.tube([crown, at(lerp(HEAD_LOW, FRONT, 0.5), side * 0.047) - Vector((0, 0.012, 0)), at(FRONT, side * 0.052)], [(0.012, 0.018), (0.01, 0.014), (0.007, 0.008)], PAINT, sides=8)
+    part.tube([at(HEAD_LOW, -0.044) - lean * 0.02, at(HEAD_LOW, 0.044) - lean * 0.02], (0.016, 0.02), PAINT, sides=8)
+    # The seatpost and the saddle: wide behind, a nose ahead.
+    part.tube([at(CLUSTER), at((SADDLE[0], SADDLE[1] - 0.01))], 0.0136, CARBON, sides=8)
+    top = SADDLE[1] + 0.012
+    part.tube([at((-0.385, top + 0.008)), at((-0.34, top + 0.006)), at((-0.27, top)), at((-0.19, top - 0.002)), at((-0.115, top))], [(0.03, 0.01), (0.072, 0.014), (0.062, 0.013), (0.028, 0.012), (0.018, 0.01)], BLACK)
+    # The stem, and the bars: across, forward, down round the bend and back.
+    part.tube([at(HEAD_TOP) + lean * 0.03, at(CLAMP)], (0.016, 0.018), CARBON, sides=8)
+    part.tube([at(HEAD_TOP) + lean * 0.005, at(HEAD_TOP) + lean * 0.045], 0.019, CARBON, sides=8)
+    f, u = CLAMP
+    for side in (-1, 1):
+        o = side * HAND_OUT
+        bar = [at(CLAMP, 0), at(CLAMP, o * 0.8), at((f + 0.008, u), o * 0.95), at((f + 0.035, u + 0.002), o), at((f + 0.08, u + 0.004), o), at((f + 0.105, u - 0.02), o), at((f + 0.112, u - 0.07), o * 1.02), at((f + 0.09, u - 0.115), o * 1.04), at((f + 0.04, u - 0.138), o * 1.05), at((f - 0.03, u - 0.14), o * 1.05)]
+        part.tube(bar, 0.0125, BLACK, sides=8, caps="end")
+        # The hood, a hand's rest, and the lever under it.
+        part.tube([at((f + 0.07, u + 0.012), o), at((f + 0.1, u + 0.03), o), at((HOODS[0] + 0.012, HOODS[1] + 0.012), o), at((HOODS[0] + 0.02, HOODS[1] + 0.03), o)], [(0.016, 0.018), (0.016, 0.022), (0.015, 0.02), (0.012, 0.013)], RUBBER, sides=10)
+        part.tube([at((HOODS[0] + 0.022, HOODS[1] + 0.005), o), at((HOODS[0] + 0.03, HOODS[1] - 0.06), o), at((HOODS[0] + 0.015, HOODS[1] - 0.125), o)], [(0.005, 0.009), (0.004, 0.008), (0.004, 0.006)], STEEL, sides=6)
+    # A bottle in its cage on the down tube.
+    along = (Vector(at(HEAD_LOW)) - Vector(at(BRACKET))).normalized()
+    inside = Vector((0, -along.z, along.y))
+    foot = at(lerp(BRACKET, HEAD_LOW, 0.3)) + inside * 0.062
+    part.tube([foot, foot + along * 0.14, foot + along * 0.165, foot + along * 0.2], [0.036, 0.036, 0.026, 0.02], [KIT, KIT, BLACK], sides=12)
+    # The chain's side: the cogs at the wheel, the mech under them, the chain's two runs.
+    part.turned([(0.012, CHAIN_OUT - 0.014), (0.054, CHAIN_OUT - 0.014), (0.034, CHAIN_OUT + 0.012), (0.012, CHAIN_OUT + 0.012)], STEEL, REAR, around=20)
+    high: Side = (REAR[0] + 0.012, REAR[1] - 0.085)
+    low: Side = (REAR[0] + 0.03, REAR[1] - 0.15)
+    for wheel in (high, low):
+        part.turned([(0.004, CHAIN_OUT - 0.004), (0.024, CHAIN_OUT - 0.004), (0.024, CHAIN_OUT + 0.004), (0.004, CHAIN_OUT + 0.004)], BLACK, wheel, around=10)
+    part.tube([at(REAR, CHAIN_OUT + 0.016), at(high, CHAIN_OUT + 0.012), at(low, CHAIN_OUT + 0.012)], [(0.008, 0.014), (0.006, 0.01), (0.005, 0.008)], STEEL, sides=6)
+    ring = 0.098
+    chain = [at((BRACKET[0], BRACKET[1] + ring), CHAIN_OUT), at((REAR[0], REAR[1] + 0.05), CHAIN_OUT)]
+    part.tube(chain, (0.003, 0.006), STEEL, sides=4, caps="none")
+    part.tube([at((BRACKET[0], BRACKET[1] - ring), CHAIN_OUT), at((low[0], low[1] - 0.024), CHAIN_OUT)], (0.003, 0.006), STEEL, sides=4, caps="none")
+    part.add("bike")
+
+
+def wheel() -> None:
+    part = Part()
+    # The tyre, round; the rim, deep, coming to an edge inside.
+    tyre = [(WHEEL - 0.0125 + 0.0125 * math.cos(a), 0.0125 * math.sin(a)) for a in (2 * math.pi * k / 8 for k in range(8))]
+    part.turned(tyre, RUBBER)
+    part.turned([(WHEEL - 0.021, 0.0115), (WHEEL - 0.04, 0.012), (WHEEL - 0.058, 0.007), (WHEEL - 0.066, 0.0), (WHEEL - 0.058, -0.007), (WHEEL - 0.04, -0.012), (WHEEL - 0.021, -0.0115)], CARBON, closed=False)
+    part.tube([Vector((-0.05, 0, 0)), Vector((-0.032, 0, 0)), Vector((0, 0, 0)), Vector((0.032, 0, 0)), Vector((0.05, 0, 0))], [0.012, 0.024, 0.014, 0.024, 0.012], METAL, sides=10)
+    spokes = 20
+    for i in range(spokes):
+        a = 2 * math.pi * i / spokes
+        side = 1 if i % 2 else -1
+        # Laid a little aslant of the wheel's own spoke lines, as a laced wheel's are.
+        b = a + side * 0.22
+        hub = Vector((side * 0.032, 0.022 * math.sin(b), 0.022 * math.cos(b)))
+        rim = Vector((0, (WHEEL - 0.064) * math.sin(a), (WHEEL - 0.064) * math.cos(a)))
+        part.tube([hub, rim], 0.0016, METAL, sides=3, caps="none")
+    part.add("wheel")
+
+
+def cranks() -> None:
+    part = Part()
+    part.tube([Vector((-0.075, 0, 0)), Vector((0.075, 0, 0))], 0.013, STEEL, sides=10)
+    for side in (-1, 1):
+        # The right arm up, the left down: a flat arm, wider at the axle.
+        tip = Vector((side * 0.088, 0, side * CRANK))
+        part.tube([Vector((side * 0.066, 0, 0)), Vector((side * 0.076, 0, side * CRANK * 0.5)), tip], [(0.009, 0.02), (0.008, 0.015), (0.008, 0.013)], STEEL, sides=8)
+    # The ring, on the right, and its five arms.
+    part.turned([(0.098, CHAIN_OUT - 0.003), (0.098, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT - 0.003)], STEEL, around=32)
+    for i in range(5):
+        a = 2 * math.pi * i / 5 + 0.3
+        part.tube([Vector((CHAIN_OUT, 0.02 * math.sin(a), 0.02 * math.cos(a))), Vector((CHAIN_OUT, 0.082 * math.sin(a), 0.082 * math.cos(a)))], [(0.004, 0.012), (0.003, 0.008)], STEEL, sides=6, caps="none", first=Vector((1, 0, 0)))
+    part.add("cranks")
+
+
+def pedal() -> None:
+    part = Part()
+    part.tube([Vector((-0.036, 0, 0)), Vector((0, 0, 0))], 0.006, STEEL, sides=6)
+    part.tube([Vector((0, -0.04, 0)), Vector((0, -0.02, 0)), Vector((0, 0.025, 0)), Vector((0, 0.045, 0))], [(0.016, 0.006), (0.026, 0.008), (0.028, 0.008), (0.018, 0.006)], BLACK, sides=8)
+    part.add("pedal")
+
+
+def elbow_at(shoulder: Side, hand: Side) -> Side:
+    dx, dy = hand[0] - shoulder[0], hand[1] - shoulder[1]
+    far = math.hypot(dx, dy)
+    return ((shoulder[0] + hand[0]) / 2 + dy / far * ELBOW, (shoulder[1] + hand[1]) / 2 - dx / far * ELBOW)
+
+
+def rider() -> None:
+    part = Part()
+    # The hips in bib shorts and the back in a jersey, bent over the bike: rings along the spine.
+    spine = [(-0.262, 1.065), (-0.225, 1.115), (-0.17, 1.175), (-0.1, 1.245), (-0.02, 1.32), (0.07, 1.39), (0.15, 1.445), (0.2, 1.482), (0.225, 1.502), (0.245, 1.52)]
+    girth = [(0.118, 0.085), (0.158, 0.118), (0.156, 0.118), (0.146, 0.108), (0.15, 0.11), (0.166, 0.116), (0.186, 0.112), (0.172, 0.09), (0.095, 0.066), (0.064, 0.062)]
+
+    def jersey(stretch: int, j: int, sides: int) -> Rgba:
+        if stretch < 2:
+            return BIBS
+        # The collar is darker.
+        return TRIM if stretch > 7 else KIT
+
+    part.tube([at(p) for p in spine], girth, jersey, sides=20)
+    # The neck, and the head: a skull with a jaw under its front.
+    part.tube([at((0.225, 1.5)), at((0.275, 1.548)), at((0.31, 1.588))], [(0.05, 0.052), (0.045, 0.047), (0.045, 0.05)], SKIN, sides=10, caps="none")
+
+    def jaw(p: Vector) -> Vector:
+        # Under the eyes the head draws in to a chin, ahead of its middle.
+        under = max(0.0, HEAD[1] - 0.01 - p.z)
+        return Vector((p.x * (1 - under * 3.2), p.y + under * 0.42, p.z))
+
+    part.ball(at(HEAD), (0.075, 0.092, 0.108), SKIN, around=16, rings=12, shape=jaw)
+    part.ball(at((HEAD[0] + 0.1, HEAD[1] - 0.03)), (0.01, 0.014, 0.02), SKIN, around=8, rings=6)
+    # The helmet: a shell longer than wide, cut level under, with vents down its length.
+    crown = at((HEAD[0] - 0.02, HEAD[1] + 0.05))
+    floor = HEAD[1] + 0.022
+
+    def cut(p: Vector) -> Vector:
+        # Level over the brow, a little lower behind.
+        level = floor - max(0.0, crown.y - p.y) * 0.22
+        return Vector((p.x, p.y, max(p.z, level)))
+
+    def vents(u: Vector) -> Rgba:
+        # Slots down the shell's length, two a side, the outer ones shorter.
+        lane = abs(math.atan2(u.x, u.z))
+        if 0.16 < lane < 0.42 and -0.62 < u.y < 0.7:
+            return BLACK
+        return BLACK if 0.68 < lane < 0.94 and -0.45 < u.y < 0.5 else WHITE
+
+    part.ball(crown, (0.098, 0.138, 0.088), vents, around=36, rings=14, shape=cut, along=True)
+    # Glasses: a band round the face from ear to ear.
+    eye = HEAD[1] + 0.004
+    band = [at((HEAD[0] - 0.01, eye + 0.004), -0.078), at((HEAD[0] + 0.05, eye), -0.07), at((HEAD[0] + 0.088, eye), -0.04), at((HEAD[0] + 0.1, eye), 0), at((HEAD[0] + 0.088, eye), 0.04), at((HEAD[0] + 0.05, eye), 0.07), at((HEAD[0] - 0.01, eye + 0.004), 0.078)]
+    part.tube(band, [(0.006, 0.005), (0.018, 0.006), (0.022, 0.006), (0.016, 0.006), (0.022, 0.006), (0.018, 0.006), (0.006, 0.005)], [BLACK, LENS, LENS, LENS, LENS, BLACK], sides=8, first=Vector((0, 0, 1)))
+    # The arms: a sleeve to past the upper arm's middle, the forearm, a glove on the hood.
+    joint: Side = (SHOULDER[0], SHOULDER[1] - 0.012)
+    hand: Side = (HOODS[0] - 0.012, HOODS[1] + 0.022)
+    bend = elbow_at(joint, hand)
+    for side in (-1, 1):
+        s, e, h = at(joint, side * SHOULDER_OUT * 0.9), at(bend, side * (HAND_OUT + 0.02)), at(hand, side * HAND_OUT)
+        hem = s.lerp(e, 0.62)
+        part.tube([s, s.lerp(e, 0.3), s.lerp(e, 0.54), hem], [(0.06, 0.064), (0.053, 0.056), (0.049, 0.051), (0.048, 0.05)], [KIT, KIT, TRIM], sides=12)
+        part.tube([hem, s.lerp(e, 0.85), e, e.lerp(h, 0.3), e.lerp(h, 0.75), h], [0.044, 0.041, 0.04, 0.043, 0.034, 0.029], SKIN, sides=12)
+        # The glove: the hand closed round the hood.
+        part.ball(at((hand[0] + 0.018, hand[1] - 0.012), side * HAND_OUT), (0.034, 0.048, 0.036), BLACK, around=12, rings=8)
+        part.tube([at((hand[0] + 0.02, hand[1] - 0.02), side * (HAND_OUT - 0.02)), at((hand[0] + 0.05, hand[1] - 0.045), side * (HAND_OUT - 0.012))], 0.013, BLACK, sides=6)
+    part.add("rider")
+
+
+def thigh() -> None:
+    part = Part()
+    # Hanging from the hip: fullest a quarter down, the muscle to the front; shorts to three quarters.
+    shares = [0.0, 0.12, 0.3, 0.5, 0.7, 0.745, 0.76, 0.88, 1.0]
+    fore = [0.0, 0.006, 0.012, 0.012, 0.008, 0.007, 0.006, 0.003, 0.0]
+    girth = [(0.082, 0.09), (0.084, 0.095), (0.08, 0.092), (0.071, 0.082), (0.062, 0.07), (0.061, 0.068), (0.057, 0.064), (0.052, 0.056), (0.05, 0.054)]
+    part.tube([Vector((0, y, -THIGH * t)) for t, y in zip(shares, fore)], girth, [BIBS, BIBS, BIBS, BIBS, TRIM, SKIN, SKIN, SKIN], sides=16)
+    part.add("thigh")
+
+
+def shin() -> None:
+    part = Part()
+    # Hanging from the knee: the calf behind and a third down, the sock over the ankle.
+    shares = [0.0, 0.1, 0.24, 0.38, 0.55, 0.69, 0.7, 0.85, 1.0]
+    back = [0.0, -0.004, -0.014, -0.017, -0.01, -0.004, -0.004, 0.0, 0.0]
+    girth = [(0.05, 0.054), (0.048, 0.052), (0.05, 0.058), (0.05, 0.06), (0.042, 0.048), (0.036, 0.04), (0.038, 0.042), (0.034, 0.038), (0.033, 0.037)]
+    part.tube([Vector((0, y, -SHIN * t)) for t, y in zip(shares, back)], girth, [SKIN, SKIN, SKIN, SKIN, SKIN, WHITE, WHITE, WHITE], sides=14)
+    part.add("shin")
+
+
+def foot() -> None:
+    part = Part()
+    # A shoe lying flat, the ankle at the origin and the pedal's axle under the ball of the foot:
+    # how far forward, how wide, the sole and the top.
+    sole = -ANKLE[1] + 0.012
+    rings = [(-0.075, 0.018, sole + 0.018, -0.03), (-0.055, 0.029, sole, 0.0), (-0.02, 0.033, sole, 0.022), (0.02, 0.035, sole, 0.012), (0.06, 0.04, sole, -0.022), (0.1, 0.044, sole, -0.04), (0.15, 0.04, sole + 0.002, -0.052), (0.19, 0.028, sole + 0.006, -0.058)]
+
+    def paint(stretch: int, j: int, sides: int) -> Rgba:
+        # The sole, the under side of the ring; a strap over the instep.
+        a = 2 * math.pi * (j + 0.5) / sides
+        if math.sin(a) > 0.62:
+            return BLACK
+        return KIT if stretch == 3 and math.sin(a) < -0.2 else WHITE
+
+    part.tube([Vector((0, y, (low + high) / 2)) for y, _, low, high in rings], [(wide, (high - low) / 2) for _, wide, low, high in rings], paint, sides=14, boxy=0.45)
+    # The sock's top in the shoe's mouth.
+    part.tube([Vector((0, -0.004, 0.03)), Vector((0, 0, -0.01))], [(0.033, 0.037), (0.03, 0.034)], WHITE, sides=12, caps="none")
+    part.add("foot")
+
+
+PARTS = [bike, wheel, cranks, pedal, rider, thigh, shin, foot]
+
+
+def knee_at(hip: Side, foot_at: Side) -> Side:
+    dx, dy = foot_at[0] - hip[0], foot_at[1] - hip[1]
+    far = math.hypot(dx, dy)
+    d = min(THIGH + SHIN, max(abs(THIGH - SHIN), far))
+    cos = min(1.0, max(-1.0, (THIGH * THIGH + d * d - SHIN * SHIN) / (2 * THIGH * d)))
+    sin = math.sqrt(1 - cos * cos)
+    ux, uy = dx / far, dy / far
+    return (hip[0] + THIGH * (ux * cos - uy * sin), hip[1] + THIGH * (uy * cos + ux * sin))
+
+
+def foot_pitch(crank: float) -> float:
+    """How far the toe points down, radians: most as the pedal comes up behind."""
+    return 0.3 + 0.17 * math.cos(crank - 3.9)
+
+
+def preview(out: str, crank: float) -> None:
+    """Put the rider together as the app does and render a picture of it."""
+    scene = bpy.context.scene
+    objects = {o.name: o for o in bpy.data.objects}
+
+    def copy(name: str) -> bpy.types.Object:
+        made = objects[name].copy()
+        scene.collection.objects.link(made)
+        return made
+
+    def aim(o: bpy.types.Object, start: Vector, end: Vector, mirror: bool) -> None:
+        turn = Vector((0, 0, -1)).rotation_difference((end - start).normalized()).to_matrix().to_4x4()
+        o.matrix_world = Matrix.Translation(start) @ turn @ Matrix.Diagonal((-1 if mirror else 1, 1, 1, 1))
+
+    objects["wheel"].location = at(REAR)
+    copy("wheel").location = at(FRONT)
+    objects["cranks"].matrix_world = Matrix.Translation(at(BRACKET)) @ Matrix.Rotation(-crank, 4, "X")
+    for side, name in ((1, None), (-1, "left")):
+        angle = crank if side > 0 else crank + math.pi
+        axle: Side = (BRACKET[0] + CRANK * math.sin(angle), BRACKET[1] + CRANK * math.cos(angle))
+        pitch = foot_pitch(angle)
+        ankle: Side = (axle[0] + ANKLE[0] * math.cos(pitch) + ANKLE[1] * math.sin(pitch), axle[1] - ANKLE[0] * math.sin(pitch) + ANKLE[1] * math.cos(pitch))
+        knee = knee_at(HIP, ankle)
+        mirror = side < 0
+        get = (lambda n: objects[n]) if name is None else copy
+        tilt = Matrix.Rotation(-pitch, 4, "X") @ Matrix.Diagonal((side, 1, 1, 1))
+        get("pedal").matrix_world = Matrix.Translation(at(axle, side * PEDAL_OUT)) @ tilt
+        aim(get("thigh"), at(HIP, side * HIP_OUT), at(knee, side * PEDAL_OUT), mirror)
+        aim(get("shin"), at(knee, side * PEDAL_OUT), at(ankle, side * PEDAL_OUT), mirror)
+        get("foot").matrix_world = Matrix.Translation(at(ankle, side * PEDAL_OUT)) @ tilt
+    # The kit and the paint, as the app would have them.
+    for o in list(scene.collection.objects):
+        if o.type != "MESH":
+            continue
+        o.data = o.data.copy()
+        for corner in o.data.color_attributes.active_color.data:
+            r, g, b, whose = corner.color
+            if whose < 0.4:
+                corner.color = (0.012 * r, 0.11 * g, 0.13 * b, 1)
+            elif whose < 0.75:
+                corner.color = (0.74 * r, 0.16 * g, 0.05 * b, 1)
+    ground = bpy.data.meshes.new("ground")
+    ground.from_pydata([(-6, -6, 0), (6, -6, 0), (6, 6, 0), (-6, 6, 0)], [], [[0, 1, 2, 3]])
+    floor = ground.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
+    for corner in floor.data:
+        corner.color = (0.05, 0.05, 0.06, 1)
+    scene.collection.objects.link(bpy.data.objects.new("ground", ground))
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.display.shading.light = "STUDIO"
+    scene.display.shading.color_type = "VERTEX"
+    scene.display.shading.show_shadows = False
+    scene.display.shading.show_cavity = True
+    scene.render.film_transparent = False
+    scene.world = bpy.data.worlds.new("sky")
+    scene.world.color = (0.5, 0.62, 0.78)
+    scene.render.resolution_x, scene.render.resolution_y = 1500, 1000
+    stem = out.rsplit(".", 1)[0]
+    for name, eye in (("side", (4.4, 0.05, 0.95)), ("behind", (1.3, -4.0, 2.2)), ("ahead", (2.3, 3.4, 1.5)), ("head", (0.9, 1.1, 1.82))):
+        camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+        camera.data.lens = 60
+        scene.collection.objects.link(camera)
+        camera.location = eye
+        look = (Vector((0, 0.3, 1.57)) if name == "head" else Vector((0, 0.02, 0.9))) - Vector(eye)
+        camera.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
+        scene.camera = camera
+        scene.render.filepath = f"{stem}-{name}.png"
+        bpy.ops.render.render(write_still=True)
+
+
+def build(out: str, shot: list[str]) -> None:
+    # The exporter's options below are of this Blender and later.
+    assert bpy.app.version >= (4, 2), f"Blender 4.2 or later is needed, this is {bpy.app.version_string}"
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    for part in PARTS:
+        part()
+    bpy.ops.export_scene.gltf(
+        filepath=out,
+        export_format="GLB",
+        export_yup=True,
+        export_apply=True,
+        export_normals=True,
+        export_texcoords=False,
+        export_materials="NONE",
+        export_vertex_color="ACTIVE",
+        export_active_vertex_color_when_no_material=True,
+        export_animations=False,
+        export_cameras=False,
+        export_lights=False,
+        export_extras=False,
+    )
+    triangles = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in bpy.data.objects)
+    print(f"world assets: {len(bpy.data.objects)} parts of a rider, {triangles} triangles -> {out}")
+    if shot:
+        preview(shot[0], float(shot[1]) if len(shot) > 1 else 0.9)
+
+
+if __name__ == "__main__":
+    args = sys.argv[sys.argv.index("--") + 1 :]
+    build(args[0], args[args.index("--preview") + 1 :] if "--preview" in args else [])

@@ -126,6 +126,8 @@ export function eased(value: number, target: number, rate: number, dt: number): 
 export interface RiderLook {
   /** The jersey's colour. */
   kit?: number;
+  /** The frame's colour, on the modelled rider (#470). */
+  frame?: number;
   /** A ghost of an earlier ride (#368): seen through, and casting no shadow. */
   ghost?: boolean;
 }

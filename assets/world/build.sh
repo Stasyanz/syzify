@@ -18,3 +18,5 @@ mkdir -p "$out"
 for style in natural cyberpunk; do
   "$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/$style.glb"
 done
+# The rider and the bike (#470): one for every style, in parts the app moves.
+"$blender" -b --factory-startup --python-exit-code 1 -P "$here/rider.py" -- "$out/rider.glb"

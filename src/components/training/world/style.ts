@@ -187,6 +187,12 @@ export function modelsUrl(style: Style): string | null {
   return found ? found[1] : null;
 }
 
+/** Where the rider's model is served from (#470), or null if the app has none. */
+export function riderUrl(): string | null {
+  const found = Object.entries(assets).find(([path]) => path.endsWith("/rider.glb"));
+  return found ? found[1] : null;
+}
+
 const GROUND = ["grassA", "grassB", "dry", "rock", "snow", "verge", "sand", "forest", "fieldA", "fieldB", "lawn", "yard", "marsh", "water"];
 const SEASONS = ["spring", "autumn", "winter"];
 const WEATHERS = ["cloudy", "fog", "rain", "snow"];

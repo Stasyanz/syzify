@@ -4,8 +4,9 @@
 | --------------- | ------------------------------------------------------ | ----------------------- | ------------------------------------- |
 | `natural.glb`   | `assets/world/build.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
 | `cyberpunk.glb` | `assets/world/build.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
+| `rider.glb`     | `assets/world/rider.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
 
-Both are built: change `assets/world/build.py` and build it again, do
+All are built: change the script and build it again, do
 not edit the files. No model, texture or other file of anyone else's goes into
 them.
 

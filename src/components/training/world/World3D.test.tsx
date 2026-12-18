@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   ACESFilmicToneMapping,
+  BufferGeometry,
   Color,
   DirectionalLight,
   Group,
@@ -44,6 +45,8 @@ const h = vi.hoisted(() => ({
   ridersFreed: 0,
   /** Where the style's models are served from; none unless a test says. */
   modelsUrl: null as string | null,
+  /** And the rider's model; none unless a test says. */
+  riderUrl: null as string | null,
 }));
 
 // No WebGL in a test: a renderer that counts its frames.
@@ -103,7 +106,7 @@ vi.mock("./rider", async (original) => {
   };
 });
 vi.mock("./buildWorld", () => ({ buildWorld: (...args: unknown[]) => h.build(...args) }));
-vi.mock("./style", async (original) => ({ ...(await original<typeof import("./style")>()), modelsUrl: () => h.modelsUrl }));
+vi.mock("./style", async (original) => ({ ...(await original<typeof import("./style")>()), modelsUrl: () => h.modelsUrl, riderUrl: () => h.riderUrl }));
 vi.mock("./dem", async (original) => ({ ...(await original<typeof import("./dem")>()), fetchTerrarium: (url: string) => h.fetchTerrarium(url) }));
 
 import World3D from "./World3D";
@@ -168,6 +171,7 @@ beforeEach(() => {
   h.poses.length = 0;
   h.ridersFreed = 0;
   h.modelsUrl = null;
+  h.riderUrl = null;
   h.build = () => new Promise(() => {});
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => {
@@ -1258,4 +1262,99 @@ it("draws the world in the style of a name, in that style's own time of day unti
   await step(16);
   expect(styled()).toBe(cyber);
   expect(look().background).toBe(cyber.times.night.sky.horizon);
+});
+
+it("takes the modelled rider once its file is read, and lets go of the figure that stood in (#470)", async () => {
+  const bytes = await builtModels("rider.glb");
+  h.riderUrl = "/assets/rider-9f8e.glb";
+  builds(fakeWorld());
+  let come = (_bytes: ArrayBuffer) => {};
+  const file = new Promise<ArrayBuffer>((done) => {
+    come = done;
+  });
+  const mine = vi.fn((_url: string) => file);
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchModels={mine} />);
+  expect(mine).toHaveBeenCalledWith("/assets/rider-9f8e.glb");
+  await settle();
+  await step(16);
+  // Until the file is read: the figure of a few shapes, on the road already.
+  const holder = bike();
+  expect(holder.children.length).toBe(1);
+  expect(holder.getObjectByName("thigh-left")).toBeUndefined();
+  expect(h.ridersFreed).toBe(0);
+  come(bytes);
+  await vi.waitFor(() => expect(holder.getObjectByName("thigh-left")).toBeDefined());
+  // One rider on the bike's place, not two; the figure's shapes are let go of.
+  expect(bike()).toBe(holder);
+  expect(holder.children.length).toBe(1);
+  expect(holder.children[0].children.length).toBe(13);
+  expect(h.ridersFreed).toBe(1);
+  // The file's own shapes are done with, the model's are drawn.
+  const drawn = (holder.getObjectByName("bike") as Mesh).geometry;
+  expect(drawn.getAttribute("color").itemSize).toBe(3);
+  // The view moves the model it has now: the frame's pose reaches the legs.
+  const foot = holder.getObjectByName("foot-right")!;
+  const before = foot.position.clone();
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 25, cadence_rpm: 90 }} onFail={() => {}} fetchModels={mine} />);
+  await step(100);
+  await step(100);
+  expect(foot.position.distanceTo(before)).toBeGreaterThan(0.01);
+  let freed = 0;
+  drawn.addEventListener("dispose", () => freed++);
+  view.unmount();
+  expect(freed).toBe(1);
+});
+
+it("keeps the figure of shapes where the rider's model does not come, and says why in development (#470)", async () => {
+  h.riderUrl = "/assets/rider.glb";
+  builds(fakeWorld());
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const at = async (fetchModels: ((url: string) => Promise<ArrayBuffer>) | null) => {
+    cleanup();
+    render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchModels={fetchModels} />);
+    await settle();
+    await new Promise((done) => setTimeout(done, 20));
+    await step(16);
+    return bike();
+  };
+  // A file that does not come, and one that is no model.
+  expect((await at(async () => Promise.reject(new Error("offline")))).getObjectByName("thigh-left")).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith("The rider's model is not read: offline");
+  expect((await at(async () => new Uint8Array([1, 2, 3]).buffer)).getObjectByName("thigh-left")).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(h.ridersFreed).toBe(1);
+  // A view told to draw by rule asks for nothing.
+  expect((await at(null)).children[0].children.length).toBeGreaterThan(13);
+  expect(warn).toHaveBeenCalledTimes(2);
+  // In a release there is no one to tell.
+  vi.stubEnv("DEV", false);
+  await at(async () => Promise.reject(new Error("again")));
+  vi.unstubAllEnvs();
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it("takes no model that comes after the view is closed, and lets go of what was read (#470)", async () => {
+  const bytes = await builtModels("rider.glb");
+  h.riderUrl = "/assets/rider.glb";
+  builds(fakeWorld());
+  let come = (_bytes: ArrayBuffer) => {};
+  const late = new Promise<ArrayBuffer>((done) => {
+    come = done;
+  });
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchModels={() => late} />);
+  await settle();
+  await step(16);
+  const holder = bike();
+  const figure = holder.children[0];
+  view.unmount();
+  expect(h.ridersFreed).toBe(1);
+  const freed = vi.spyOn(BufferGeometry.prototype, "dispose");
+  come(bytes);
+  await vi.waitFor(() => expect(freed.mock.calls.length).toBeGreaterThanOrEqual(8));
+  // The eight shapes read, and none drawn in their place.
+  expect(freed.mock.calls.length).toBe(8);
+  expect(holder.children).toEqual([figure]);
+  expect(h.ridersFreed).toBe(1);
+  freed.mockRestore();
 });

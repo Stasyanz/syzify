@@ -8,6 +8,7 @@ import {
   Color,
   DirectionalLight,
   Fog,
+  Group,
   HemisphereLight,
   Mesh,
   MeshLambertMaterial,
@@ -31,12 +32,13 @@ import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
+import { modelledRider, readRider } from "./riderParts";
 import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
-import { housesAt, modelsUrl, styleOf, type Style } from "./style";
+import { housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
 import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
 
 /** The chase camera: this far behind the rider and above the road, metres,
@@ -309,8 +311,11 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     sea.renderOrder = -0.5;
     sea.rotation.x = -Math.PI / 2;
     scene.add(sea);
-    const model = riderModel();
-    const bike = model.group;
+    // A figure of a few shapes, until the modelled rider is read (#470), and where it is not.
+    let model = riderModel();
+    const bike = new Group();
+    bike.name = "rider";
+    bike.add(model.group);
     // The heading, then the road's climb, then the lean into a turn.
     bike.rotation.order = "YXZ";
     scene.add(bike);
@@ -340,6 +345,25 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       return null;
     };
     const models = fetchModels && url && names ? fetchModels(url).then((bytes) => readModels(bytes, names)).catch(unread) : null;
+    const riderFile = riderUrl();
+    if (fetchModels && riderFile) {
+      fetchModels(riderFile)
+        .then(readRider)
+        .then((shapes) => {
+          if (!closed) {
+            const read = modelledRider(shapes);
+            bike.remove(model.group);
+            model.dispose();
+            model = read;
+            bike.add(model.group);
+          }
+          // The model drew its own shapes in its colours: the file's are done with.
+          for (const shape of Object.values(shapes)) shape.dispose();
+        })
+        .catch((e: unknown) => {
+          if (import.meta.env.DEV) console.warn(`The rider's model is not read: ${errorText(e)}`);
+        });
+    }
     buildWorld(
       points,
       fetchTile,

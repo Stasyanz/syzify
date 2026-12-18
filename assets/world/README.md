@@ -80,3 +80,25 @@ for is drawn by rule.
 `src/assets/world/LICENSES.md` has a row for every file: where it comes from
 and under what licence. Everything so far is made by `build.py` from nothing.
 A model taken from a pack goes in only with its row there.
+
+## The rider
+
+`rider.py` makes the rider and the road bike (#470), one for every style, into
+`src/assets/world/rider.glb`. It is in parts, each an object whose origin is
+the joint it turns about (the wheel, the cranks, a pedal, a thigh, a shin, a
+foot; the bike and the rider's body stand still), and the app puts them
+together and moves them (`src/components/training/world/riderParts.ts`). The
+measures of the bike and of the leg are in both, and a test holds them
+together: change one, change the other.
+
+A colour's fourth part says whose the colour is: 1 the model's own, 0.5 the
+rider's kit, 0.25 the frame's paint. Those two are white in the file (grey for
+a darker trim), and the app paints them.
+
+To look at it without the app:
+
+    blender -b --factory-startup -P assets/world/rider.py -- /tmp/rider.glb --preview /tmp/rider.png 0.9
+
+renders the rider put together, the cranks 0.9 radians on, from four sides:
+`/tmp/rider-side.png`, `-behind`, `-ahead` and `-head`.
+

@@ -1,6 +1,6 @@
 import { Color } from "three";
 import { expect, it } from "vitest";
-import { NATURAL, STYLES, modelsUrl, styleFaults, styleOf, type Style, housesAt } from "./style";
+import { NATURAL, STYLES, modelsUrl, riderUrl, styleFaults, styleOf, type Style, housesAt } from "./style";
 import { en } from "../../../locales/en";
 import { it as italian } from "../../../locales/it";
 import { ru } from "../../../locales/ru";
@@ -310,4 +310,9 @@ it("has a name in every language for every style there is, and for no other: the
     const named = Object.keys(words).filter((key) => key.startsWith("training.world.style.")).map((key) => key.slice("training.world.style.".length));
     expect(named.sort()).toEqual(Object.keys(STYLES).sort());
   }
+});
+
+it("says where the rider's model is served from: the app's own file (#470)", () => {
+  expect(riderUrl()).toMatch(/rider.*\.glb/);
+  expect(riderUrl()).not.toBe(modelsUrl(NATURAL));
 });
