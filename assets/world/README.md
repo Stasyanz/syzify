@@ -28,6 +28,10 @@ means the script or Blender's exporter changed.
   ground.
 - Colours are in the faces' corners (the `Color` attribute). No textures, no
   materials: the file stays small, and the app needs no decoder for it.
+- The fourth part of a corner's colour says what the face is: 1 is solid,
+  0.5 a leaf or a needle (`leaf=True` in `build.py`). The app repaints the
+  leaves by the season, takes them off the broadleaves in winter and lays
+  snow on the conifers' (#438). A model with no such mark has no leaves.
 - No compression (Draco, meshopt): their decoders are WebAssembly, which the
   app's content security policy does not let run. At 140 kB there is nothing
   to gain by it.

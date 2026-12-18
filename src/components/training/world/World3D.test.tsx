@@ -872,3 +872,99 @@ it("takes the sun over the middle of the course (#438)", async () => {
   // The full day of the middle; at the start the sun is 13° up, and the sky is half the low sun's.
   expect(look()).toMatchObject({ background: "#c3d6e6", sun: ["#fff0d8", 2.6] });
 });
+
+it("builds the world in the season told, or in the date's at the course's middle; a new season is a new world (#438)", async () => {
+  const asked = vi.fn((...args: unknown[]) => {
+    const world = fakeWorld();
+    (args[4] as (w: World) => void)(world);
+    return Promise.resolve(world);
+  });
+  h.build = asked;
+  const season = () => (asked.mock.calls[asked.mock.calls.length - 1][6] as { season?: string }).season;
+  // 45° south at the start, 45° north at the middle and the end.
+  const north: CourseSample[] = [-45, 45, 45].map((lat, i) => ({ distance_m: i * 100, lat, lon: 7, elevation_m: 100, grade_pct: 0 }));
+  let nowIs = "2026-01-15T12:00:00Z";
+  const show = (pick?: "now" | "spring" | "summer" | "autumn" | "winter") => <World3D points={north} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} season={pick} clock={() => new Date(nowIs)} />;
+  const view = render(show());
+  await settle();
+  // Not told: the style as it is.
+  expect(season()).toBeUndefined();
+  view.rerender(show("autumn"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(2);
+  expect(season()).toBe("autumn");
+  view.rerender(show("now"));
+  await settle();
+  expect(season()).toBe("winter");
+  expect(asked).toHaveBeenCalledTimes(3);
+  // A winter of the north has its snow.
+  expect((asked.mock.calls[2][6] as { mild?: boolean }).mild).toBe(false);
+  // The same pick is the same world; and so is the season it already is, picked by name.
+  view.rerender(show("now"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(3);
+  view.rerender(show("winter"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(3);
+  view.rerender(show("now"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(3);
+  // The real season is that of the day it was picked: it does not turn during a ride.
+  nowIs = "2026-07-15T12:00:00Z";
+  view.rerender(show("now"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(3);
+  expect(season()).toBe("winter");
+  view.unmount();
+  nowIs = "2026-07-15T12:00:00Z";
+  render(show("now"));
+  await settle();
+  expect(season()).toBe("summer");
+});
+
+it("takes the date from the clock for the season when given no other (#438)", async () => {
+  const asked = vi.fn((...args: unknown[]) => new Promise(() => void args));
+  h.build = asked;
+  const tropic: CourseSample[] = [0, 1].map((i) => ({ distance_m: i * 100, lat: 1.3, lon: 103.8, elevation_m: 10, grade_pct: 0 }));
+  render(<World3D points={tropic} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} season="now" />);
+  await settle();
+  // Whatever today is: between the tropics the year has no winter.
+  expect((asked.mock.calls[0][6] as { season?: string }).season).toBe("summer");
+});
+
+it("builds the real winter of the south without its snow, and a picked winter with it (#438)", async () => {
+  const asked = vi.fn((...args: unknown[]) => {
+    const world = fakeWorld();
+    (args[4] as (w: World) => void)(world);
+    return Promise.resolve(world);
+  });
+  h.build = asked;
+  const look = () => asked.mock.calls[asked.mock.calls.length - 1][6] as { season?: string; mild?: boolean };
+  // Mallorca in January.
+  const island: CourseSample[] = [0, 1].map((i) => ({ distance_m: i * 100, lat: 39.6, lon: 2.9, elevation_m: 100, grade_pct: 0 }));
+  const show = (pick: "now" | "winter" | "summer", when = "2026-01-15T12:00:00Z") => <World3D points={island} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} season={pick} clock={() => new Date(when)} />;
+  const view = render(show("now"));
+  await settle();
+  expect(look()).toMatchObject({ season: "winter", mild: true });
+  // The winter the rider picks is the one with snow: another world.
+  view.rerender(show("winter"));
+  await settle();
+  expect(asked).toHaveBeenCalledTimes(2);
+  expect(look()).toMatchObject({ season: "winter", mild: false });
+  view.rerender(show("summer"));
+  await settle();
+  expect(look()).toMatchObject({ season: "summer", mild: false });
+  view.unmount();
+  // Its real summer is no mild anything.
+  render(show("now", "2026-07-15T12:00:00Z"));
+  await settle();
+  expect(look()).toMatchObject({ season: "summer", mild: false });
+});
+
+it("asks for no season of a course with no points (#438)", async () => {
+  const asked = vi.fn();
+  h.build = asked;
+  render(<World3D points={[]} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} season="now" />);
+  await settle();
+  expect(asked).not.toHaveBeenCalled();
+});

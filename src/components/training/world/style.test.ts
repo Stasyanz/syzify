@@ -101,6 +101,18 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["times.night.light.sunStrength", "dim"],
     ["times.night.exposure", "1"],
     ["lamps.light", "warm"],
+    ["seasons.winter.ground.snow", [1, 1]],
+    ["seasons.winter.ground.ice", [1, 1, 1]],
+    ["seasons.winter.snow", { from: 0 }],
+    ["seasons.winter.snow", { from: "0", steep: 1 }],
+    ["seasons.winter.snow", 3],
+    ["seasons.winter.snow", { from: 0, steep: 1, shore: "30" }],
+    ["seasons.winter.snow", { from: 0, steep: 1, shore: 0 }],
+    ["seasons.winter.bare", "brown"],
+    ["seasons.winter.frost", [1, 1, 1, 1]],
+    ["seasons.autumn.leaves", []],
+    ["seasons.autumn.leaves", [[1, 1]]],
+    ["seasons.spring.leaves", "pink"],
     ["models.file", 7],
     ["models.conifer", "pine"],
     ["models.broadleaf", [1]],
@@ -127,6 +139,20 @@ it("says what a style lacks, by the names of its parts, before a world is built 
   expect(styleFaults(with_("trees", undefined))).toEqual(["trees.tint"]);
   expect(styleFaults(with_("ground", undefined))).toEqual(Object.keys(NATURAL.ground).map((key) => `ground.${key}`));
   expect(styleFaults(with_("buildings", undefined))).toEqual(["buildings.walls", "buildings.tints", "buildings.roofLow", "buildings.roofHigh"]);
+  // A style may have no seasons, or some, or a season that changes nothing; and more than one fault in one.
+  expect(styleFaults(with_("seasons", undefined))).toEqual([]);
+  expect(styleFaults(with_("seasons", {}))).toEqual([]);
+  expect(styleFaults(with_("seasons", { winter: {} }))).toEqual([]);
+  expect(styleFaults(with_("seasons.autumn", { ground: { grassA: [1, 1, 1], rock: 1 }, bare: 0 }))).toEqual(["seasons.autumn.ground.rock", "seasons.autumn.bare"]);
+  // A season of a name the world does not know, or one that is nothing, is a fault and not a crash.
+  expect(styleFaults(with_("seasons", { fall: {}, summer: {}, winter: null, spring: 3, autumn: { bare: 1 } }))).toEqual(["seasons.fall", "seasons.summer", "seasons.winter", "seasons.spring", "seasons.autumn.bare"]);
+  // The natural style has the three, each of its own kind.
+  expect(Object.keys(NATURAL.seasons!).sort()).toEqual(["autumn", "spring", "winter"]);
+  expect(NATURAL.seasons!.winter!.snow!.from).toBeLessThan(-1000);
+  expect(NATURAL.seasons!.winter!.snow!.shore).toBe(30);
+  expect(styleFaults(with_("seasons.winter.snow", { from: 0, steep: 1 }))).toEqual([]);
+  expect(NATURAL.seasons!.winter!.leaves).toBeUndefined();
+  expect(NATURAL.seasons!.autumn!.bare).toBeUndefined();
   // What a style may do: no models, a kind with no model, colours in capitals, more than one fault.
   expect(styleFaults(with_("models", undefined))).toEqual([]);
   expect(styleFaults(with_("models", null))).toEqual([]);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ACESFilmicToneMapping,
   LinearToneMapping,
@@ -32,6 +32,7 @@ import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
+import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { NATURAL, modelsUrl, type Style } from "./style";
 
@@ -125,6 +126,9 @@ export interface World3DProps {
   /** The time of day (#438): the real one over the course, or a picked one of
    * its day. Left out: the style's own light, the same always. */
   daytime?: Daytime;
+  /** The season (#438): the real one of the date at the course, or a picked
+   * one. Left out: summer, the style as it is. A new one is a new world. */
+  season?: SeasonPick;
   /** What time it is (left out: the clock's). */
   clock?: () => Date;
   /** Fly the course at this speed, m/s, in place of the ride, and measure. */
@@ -134,7 +138,7 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, clock, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, season, clock, fly, onFlown }: World3DProps) {
   // Whose data the world shows: the map's is credited once it is drawn from.
   const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -143,6 +147,16 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   fail.current = onFail;
   const flown = useRef(onFlown);
   flown.current = onFlown;
+  // The season the world is built in. The real one is that of the day it was picked, at the course's
+  // middle: it does not turn during a ride, and picking the season it already is builds nothing anew.
+  const dressed = useMemo(() => {
+    const lat = points[Math.floor(points.length / 2)]?.lat;
+    if (season !== "now" || lat === undefined) return { worn: season === "now" ? undefined : season, mild: false };
+    const real = seasonAt(clock?.() ?? new Date(), lat);
+    return { worn: real, mild: real === "winter" && mildAt(lat) };
+    // The clock is asked once: a new one given at a render is not a new day.
+  }, [season, points]);
+  const { worn, mild } = dressed;
   // The time of day changes the light and not the world: read every frame.
   const time = useRef({ daytime, clock });
   time.current = { daytime, clock };
@@ -265,7 +279,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         setFromMap(w.places.source === "osm");
       },
       fetchPlaces === undefined ? appPlaces() : fetchPlaces,
-      { style, models },
+      { style, models, season: worn, mild },
     )
       .then((w) => {
         built = w !== null;
@@ -436,7 +450,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       renderer.domElement.remove();
     };
     // A new course, style or flight rebuilds the world; the rider moves within it.
-  }, [points, window.start, window.finish, fetchTile, fetchPlaces, style, fetchModels, fly]);
+  }, [points, window.start, window.finish, fetchTile, fetchPlaces, style, fetchModels, worn, mild, fly]);
 
   return (
     <div className={`relative overflow-hidden isolate ${fill ? "" : "rounded-lg border border-border"}`} style={{ height: fill ? "100%" : 360 }} data-testid="world-3d">

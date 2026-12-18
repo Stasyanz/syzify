@@ -38,6 +38,31 @@ export interface Phase {
   exposure: number;
 }
 
+/** Where snow lies: from this height up, metres, on ground less steep than
+ * `steep` (rise over run); it thins out over the next 350 m and 0.5. And,
+ * if `shore` is given, none lower than that over the sea, metres, coming in
+ * over as much again: by the sea there is none as a rule. */
+export interface Snow {
+  from: number;
+  steep: number;
+  shore?: number;
+}
+
+/** What a season changes of a style (#438). Every part may be left out:
+ * that part is then as in summer. */
+export interface SeasonLook {
+  /** The colours of the ground that are other than summer's. */
+  ground?: Partial<GroundPalette>;
+  /** Where snow lies; left out, on the heights only. */
+  snow?: Snow;
+  /** The colours of the broadleaves' leaves: a tree is of one of them. */
+  leaves?: Rgb[];
+  /** The broadleaves stand bare; from afar their crowns are this colour. */
+  bare?: Rgb;
+  /** The colour of the snow on the conifers' needles. */
+  frost?: Rgb;
+}
+
 /** The models of a style: a file of them, and which of its models stand for
  * which kind of thing. A name with `_far` after it is the same model for
  * far away. A kind with no models is drawn by rule. */
@@ -75,6 +100,8 @@ export interface Style {
   trees: { tint: [Rgb, Rgb] };
   ground: GroundPalette;
   buildings: BuildingLook;
+  /** The seasons other than summer (#438); one left out is drawn as summer. */
+  seasons?: { spring?: SeasonLook; autumn?: SeasonLook; winter?: SeasonLook };
   /** Left out or null: trees and houses by rule, as the spike drew them. */
   models?: StyleModels | null;
 }
@@ -97,6 +124,7 @@ export function modelsUrl(style: Style): string | null {
 }
 
 const GROUND = ["grassA", "grassB", "dry", "rock", "snow", "verge", "sand", "forest", "fieldA", "fieldB", "lawn", "yard", "marsh", "water"];
+const SEASONS = ["spring", "autumn", "winter"];
 const TONES = ["neutral", "aces", "linear", "none"];
 const isNumber = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 const isRgb = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(isNumber);
@@ -136,6 +164,19 @@ export function styleFaults(style: Style): string[] {
   need(isRgbs(s.buildings?.walls, 1), "buildings.walls");
   need(isRgbs(s.buildings?.tints, 1), "buildings.tints");
   for (const key of ["roofLow", "roofHigh"]) need(isRgb(s.buildings?.[key]), `buildings.${key}`);
+  for (const [name, look] of Object.entries((style.seasons ?? {}) as Record<string, Part | null>)) {
+    const at = `seasons.${name}`;
+    // A season of no name the world knows would never be drawn; one that is nothing cannot be read.
+    if (!SEASONS.includes(name) || !look || typeof look !== "object") {
+      faults.push(at);
+      continue;
+    }
+    for (const [key, value] of Object.entries((look.ground ?? {}) as Part)) need(GROUND.includes(key) && isRgb(value), `${at}.ground.${key}`);
+    const snow = look.snow as Part | undefined;
+    need(snow === undefined || (isNumber(snow.from) && isNumber(snow.steep) && (snow.shore === undefined || (isNumber(snow.shore) && (snow.shore as number) > 0))), `${at}.snow`);
+    need(look.leaves === undefined || isRgbs(look.leaves, 1), `${at}.leaves`);
+    for (const key of ["bare", "frost"]) need(look[key] === undefined || isRgb(look[key]), `${at}.${key}`);
+  }
   if (style.models) {
     need(typeof s.models!.file === "string", "models.file");
     for (const key of ["conifer", "broadleaf", "houses"]) need(isNames(s.models![key]), `models.${key}`);

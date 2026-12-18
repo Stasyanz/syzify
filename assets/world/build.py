@@ -19,6 +19,9 @@ import bpy
 
 Rgb = tuple[float, float, float]
 
+# The fourth part of the colour of a leaf's or a needle's corner; the app takes under 0.75 for one.
+LEAF = 0.5
+
 
 class Shape:
     """Faces with a colour each, gathered before they become a mesh."""
@@ -27,14 +30,17 @@ class Shape:
         self.verts: list[tuple[float, float, float]] = []
         self.faces: list[list[int]] = []
         self.colors: list[Rgb] = []
+        # Which faces are leaves or needles: the app repaints them by the season, and takes them off in winter.
+        self.leaves: list[bool] = []
 
-    def face(self, points: list[tuple[float, float, float]], color: Rgb) -> None:
+    def face(self, points: list[tuple[float, float, float]], color: Rgb, leaf: bool = False) -> None:
         at = len(self.verts)
         self.verts.extend(points)
         self.faces.append(list(range(at, at + len(points))))
         self.colors.append(color)
+        self.leaves.append(leaf)
 
-    def frustum(self, sides: int, r0: float, r1: float, z0: float, z1: float, color: Rgb, cx: float = 0.0, cy: float = 0.0, turn: float = 0.0, closed: bool = False, lean: tuple[float, float] = (0.0, 0.0)) -> None:
+    def frustum(self, sides: int, r0: float, r1: float, z0: float, z1: float, color: Rgb, cx: float = 0.0, cy: float = 0.0, turn: float = 0.0, closed: bool = False, lean: tuple[float, float] = (0.0, 0.0), leaf: bool = False) -> None:
         """A ring of faces from radius `r0` at `z0` to `r1` at `z1`; a cone where `r1` is 0.
         Its top stands `lean` aside of its foot: a branch, not a post."""
         tx, ty = cx + lean[0], cy + lean[1]
@@ -43,11 +49,11 @@ class Shape:
             (ax, ay), (bx, by) = ring[i], ring[(i + 1) % sides]
             low = [(cx + ax * r0, cy + ay * r0, z0), (cx + bx * r0, cy + by * r0, z0)]
             if r1 == 0:
-                self.face([*low, (tx, ty, z1)], color)
+                self.face([*low, (tx, ty, z1)], color, leaf)
             else:
-                self.face([*low, (tx + bx * r1, ty + by * r1, z1), (tx + ax * r1, ty + ay * r1, z1)], color)
+                self.face([*low, (tx + bx * r1, ty + by * r1, z1), (tx + ax * r1, ty + ay * r1, z1)], color, leaf)
         if closed:
-            self.face([(cx + x * r0, cy + y * r0, z0) for x, y in reversed(ring)], color)
+            self.face([(cx + x * r0, cy + y * r0, z0) for x, y in reversed(ring)], color, leaf)
 
     def blob(self, radius: float, center: tuple[float, float, float], color: Rgb, rng: random.Random, rough: float, fine: bool, squash: float = 0.85) -> None:
         """A crown: an icosahedron (cut once finer when `fine`), its corners pushed in and out."""
@@ -76,7 +82,7 @@ class Shape:
         for a, b, c in tris:
             # Lighter above, darker below: the sun is not the only shading a crown has.
             lit = 0.86 + 0.22 * ((a[2] + b[2] + c[2]) / 3)
-            self.face([placed(a), placed(b), placed(c)], shade(color, lit))
+            self.face([placed(a), placed(b), placed(c)], shade(color, lit), True)
 
     def box(self, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float, color: Rgb, top: Rgb | None = None, bottom: bool = False) -> None:
         self.face([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], color)
@@ -92,9 +98,10 @@ class Shape:
         mesh.from_pydata(self.verts, [], self.faces)
         paint = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
         at = 0
-        for face, color in zip(self.faces, self.colors):
+        for face, color, leaf in zip(self.faces, self.colors, self.leaves):
             for _ in face:
-                paint.data[at].color = (*color, 1.0)
+                # The colour's fourth part says what the face is: 1 is solid, LEAF a leaf.
+                paint.data[at].color = (*color, LEAF if leaf else 1.0)
                 at += 1
         mesh.color_attributes.active_color = paint
         mesh.update()
@@ -128,8 +135,8 @@ def conifer(name: str, seed: int, height: float, width: float, tiers: int, far: 
     shape.frustum(3 if far else 5, width * 0.1, width * 0.07, 0, bare + 0.3, TRUNK)
     if far:
         # Far away: one cone and a second for the top's own slope.
-        shape.frustum(sides, width, 0, bare, height * 0.72, shade(NEEDLES, 0.95))
-        shape.frustum(sides, width * 0.62, 0, height * 0.45, height, shade(NEEDLES, 1.15))
+        shape.frustum(sides, width, 0, bare, height * 0.72, shade(NEEDLES, 0.95), leaf=True)
+        shape.frustum(sides, width * 0.62, 0, height * 0.45, height, shade(NEEDLES, 1.15), leaf=True)
     else:
         for tier in range(tiers):
             part = tier / tiers
@@ -137,8 +144,8 @@ def conifer(name: str, seed: int, height: float, width: float, tiers: int, far: 
             z1 = min(height, z0 + (height - bare) / tiers * 1.75)
             radius = width * (1 - part * 0.78) * (0.94 + rng.random() * 0.12)
             # A skirt that droops, then the cone over it.
-            shape.frustum(sides, radius, radius * 0.72, z0 - 0.18, z0 + 0.12, shade(NEEDLES, 0.82 + part * 0.25), turn=rng.random())
-            shape.frustum(sides, radius * 0.72, 0, z0 + 0.12, z1, shade(NEEDLES, 0.95 + part * 0.3), turn=rng.random())
+            shape.frustum(sides, radius, radius * 0.72, z0 - 0.18, z0 + 0.12, shade(NEEDLES, 0.82 + part * 0.25), turn=rng.random(), leaf=True)
+            shape.frustum(sides, radius * 0.72, 0, z0 + 0.12, z1, shade(NEEDLES, 0.95 + part * 0.3), turn=rng.random(), leaf=True)
     shape.add(name)
 
 

@@ -21,7 +21,8 @@ it("reads the natural style's models as built: every one it names, in two detail
       expect(shape.getAttribute("normal").count).toBe(shape.getAttribute("position").count);
       expect(shape.getAttribute("color").itemSize).toBe(3);
       expect(shape.getAttribute("color").count).toBe(shape.getAttribute("position").count);
-      expect(Object.keys(shape.attributes).sort()).toEqual(["color", "normal", "position"]);
+      expect(Object.keys(shape.attributes).sort()).toEqual(["color", "leaf", "normal", "position"]);
+      expect(shape.getAttribute("leaf").count).toBe(shape.getAttribute("position").count);
       // It stands on the ground at its origin, a metre a unit: no higher than a tall tree.
       shape.computeBoundingBox();
       expect(shape.boundingBox!.max.y).toBeGreaterThan(4);
@@ -106,4 +107,38 @@ it("refuses a file that lacks a model the style names, and one that is no file o
   const floating = await readModels(glb([{ name: "hut", position: [-4, 2, -3, 4, 5, -3, 4, 2, 3] }]), { file: "f.glb", conifer: [], broadleaf: [], houses: ["hut"] });
   expect(floating.houses[0].plinth).toBe(0);
   await expect(readModels(new TextEncoder().encode("not a model at all").buffer as ArrayBuffer, NATURAL.models!)).rejects.toThrow();
+});
+
+it("reads which corners of a model are leaves: the build marks them in the colour's fourth part (#438)", async () => {
+  const names = NATURAL.models!;
+  const models = await readModels(await builtModels(names.file), names);
+  const leaves = (shape: { getAttribute: (name: string) => { array: ArrayLike<number> } }) => Array.from(shape.getAttribute("leaf").array);
+  for (const tree of [...models.conifer, ...models.broadleaf]) {
+    for (const shape of [tree.near, tree.far]) {
+      // A tree is leaves and wood, and nothing between.
+      const marks = leaves(shape);
+      expect(new Set(marks)).toEqual(new Set([0, 1]));
+      // More of it is leaves than wood.
+      expect(marks.filter((m) => m === 1).length).toBeGreaterThan(marks.length / 2);
+    }
+  }
+  // A leaf is green and wood is not: the marks are on the right faces.
+  const oak = models.broadleaf[0].near;
+  const color = oak.getAttribute("color");
+  leaves(oak).forEach((mark, i) => expect([i, color.getY(i) > color.getX(i)]).toEqual([i, mark === 1]));
+  for (const house of models.houses) expect(new Set([...leaves(house.near), ...leaves(house.far)])).toEqual(new Set([0]));
+  // By the fourth part under 0.75; a colour of three parts, or none, marks nothing.
+  const file = glb([
+    { name: "pine", position: TRIANGLE },
+    { name: "oak", position: TRIANGLE, color: [0.1, 0.2, 0.3, 0.5, 0.4, 0.5, 0.6, 1, 0.7, 0.8, 0.9, 0.74] },
+    { name: "elm", position: TRIANGLE, color: [0.1, 0.2, 0.3, 0.76, 0.4, 0.5, 0.6, 0.75, 0.7, 0.8, 0.9, 0] },
+  ]);
+  const read = await readModels(file, { file: "t.glb", conifer: ["pine"], broadleaf: ["oak", "elm"], houses: [] });
+  expect(leaves(read.conifer[0].near)).toEqual([0, 0, 0]);
+  expect(leaves(read.broadleaf[0].near)).toEqual([1, 0, 1]);
+  expect(leaves(read.broadleaf[1].near)).toEqual([0, 0, 1]);
+  // A colour of three parts has no fourth to read: the next corner's first part is not it.
+  const three = await readModels(glb([{ name: "ash", position: TRIANGLE, color3: [0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9] }]), { file: "t.glb", conifer: [], broadleaf: ["ash"], houses: [] });
+  expect(leaves(three.broadleaf[0].near)).toEqual([0, 0, 0]);
+  expect([...three.broadleaf[0].near.getAttribute("color").array].map((c) => Math.round(c * 10) / 10)).toEqual([0.9, 0.9, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.9]);
 });

@@ -2,7 +2,7 @@ import type { HeightField } from "./dem";
 import { fbm, hash2, lerp, smoothstep } from "./geo";
 import { Cover, type Places } from "./places";
 import { SHOULDER, type Road, type RoadIndex } from "./road";
-import { NATURAL, type GroundPalette, type Rgb } from "./style";
+import { NATURAL, type GroundPalette, type Rgb, type Snow } from "./style";
 
 export { SHOULDER };
 /** Where the cut or the fill has met the natural slope. No more than a cell
@@ -59,6 +59,8 @@ export class Ground {
   places: Places | null = null;
   /** The colours the ground is drawn in: the style's. */
   palette: GroundPalette = NATURAL.ground;
+  /** Where snow lies: the season's. */
+  snow: Snow = SNOW;
 
   constructor(
     private near: HeightField,
@@ -175,9 +177,13 @@ function mix(out: Rgb, c: Rgb, t: number) {
   out[2] = lerp(out[2], c[2], t);
 }
 
+/** Where snow lies unless a season says another: on the heights. */
+export const SNOW: Snow = { from: 2800, steep: 0.9 };
+
 /** The ground's color at a place (linear RGB), of the style's palette `p`:
- * meadow in patches, rock where it is steep, snow up high, gravel by the road. */
-export function groundColor(x: number, z: number, spot: Spot, sea = 0, p: GroundPalette = NATURAL.ground): Rgb {
+ * meadow in patches, rock where it is steep, snow where `snow` says (up high,
+ * unless it is winter), gravel by the road. */
+export function groundColor(x: number, z: number, spot: Spot, sea = 0, p: GroundPalette = NATURAL.ground, snow: Snow = SNOW): Rgb {
   const out: Rgb = [...p.grassA];
   mix(out, p.grassB, fbm(x / 140, z / 140));
   mix(out, p.dry, smoothstep(0.5, 0.75, fbm(x / 520 + 40, z / 520 - 12)) * 0.7);
@@ -187,7 +193,8 @@ export function groundColor(x: number, z: number, spot: Spot, sea = 0, p: Ground
   mix(out, p.rock, smoothstep(2200, 2800, spot.y) * 0.6);
   mix(out, p.sand, 1 - smoothstep(0.5, 2.5, spot.y - sea));
   mix(out, p.rock, smoothstep(0.55, 0.95, spot.slope));
-  mix(out, p.snow, smoothstep(2800, 3150, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(0.9, 1.4, spot.slope)));
+  const inland = snow.shore === undefined ? 1 : smoothstep(snow.shore, snow.shore * 2, spot.y - sea);
+  mix(out, p.snow, smoothstep(snow.from, snow.from + 350, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(snow.steep, snow.steep + 0.5, spot.slope)) * inland);
   if (spot.cover === Cover.Water) mix(out, p.water, smoothstep(WATER_FROM, WATER_WHOLE, spot.road));
   mix(out, p.verge, 1 - smoothstep(SHOULDER - 0.5, SHOULDER + 2, spot.road));
   return out;

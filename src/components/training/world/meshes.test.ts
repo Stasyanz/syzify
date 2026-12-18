@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-import { BackSide, Color, RepeatWrapping, type BufferGeometry } from "three";
+import { BackSide, Color, RepeatWrapping, ShaderChunk, type BufferGeometry } from "three";
 import { expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
@@ -512,3 +512,72 @@ it("keeps the far sheet under the corridor's own ground on a plain by the sea, w
   expect(farthest).toBeGreaterThan(2500);
   expect(worst).toBeLessThan(0);
 }, 30_000);
+
+it("draws the ground, the verge and the far hills with the snow where the season has it (#438)", () => {
+  const { road, ground, index } = straight(300);
+  // A snow no ground has, to tell it by; everywhere, on any slope.
+  ground.palette = { ...ground.palette, snow: [1, 0, 1] };
+  const snowy = (g: BufferGeometry) => {
+    const color = g.getAttribute("color");
+    let n = 0;
+    for (let i = 0; i < color.count; i++) if (color.getX(i) > 0.95 && color.getY(i) < 0.05 && color.getZ(i) > 0.95) n++;
+    return n / color.count;
+  };
+  const shapes = () => [gridTile([{ x: 0, z: 1024, size: 512 }], ground, index), vergeChunk(road, ground, 20, 30), farHills(road, ground)];
+  for (const shape of shapes()) expect(snowy(shape)).toBe(0);
+  ground.snow = { from: -2000, steep: 50 };
+  const [tile, verge, hills] = shapes();
+  expect(snowy(tile)).toBe(1);
+  // The verge's gravel by the road is not the snow's; its outer rows are.
+  expect(snowy(verge)).toBeGreaterThan(0.3);
+  expect(snowy(verge)).toBeLessThan(1);
+  expect(snowy(hills)).toBeGreaterThan(0.9);
+});
+
+it("marks the leaves of the trees made by rule, and colours a tree whose leaves take the tint by one of the season's colours (#438)", () => {
+  const models = treeModels();
+  for (const model of [models.conifer, models.broadleaf]) {
+    const leaf = model.getAttribute("leaf");
+    const color = model.getAttribute("color");
+    expect(leaf.count).toBe(model.getAttribute("position").count);
+    // The trunk is brown and no leaf; the rest is green and a leaf.
+    for (let i = 0; i < leaf.count; i++) expect([i, leaf.getX(i)]).toEqual([i, color.getY(i) > color.getX(i) ? 1 : 0]);
+    expect(new Set(Array.from(leaf.array))).toEqual(new Set([0, 1]));
+  }
+  const tree = (shade: number) => ({ x: 0, y: 0, z: 0, scale: 1, turn: 0, shade, conifer: false });
+  const tint = new Color();
+  const of = (mesh: ReturnType<typeof plant>, i: number) => (mesh.getColorAt(i, tint), tint.toArray().map((c) => Math.round(c * 1000) / 1000));
+  const leaves: [number, number, number][] = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0.5, 0.5]];
+  // Which colour is by the tree's shade, the same tree the same one: 53 times the shade, its part after the point, of four.
+  const shades = [0, 0.01, 0.03, 0.5, 0.99];
+  const mesh = plant(models.broadleaf, treeMaterial(), shades.map(tree), [[1, 1, 1], [1, 1, 1]], leaves);
+  expect(shades.map((_, i) => of(mesh, i))).toEqual([[1, 0, 0], [0, 0, 1], [0, 0, 1], [0, 0, 1], [0, 1, 0]]);
+  // The tint is over it, as on any tree.
+  const tinted = plant(models.broadleaf, treeMaterial(), [tree(0), tree(0.99)], [[0.5, 1, 1], [1, 0.4, 1]], leaves);
+  expect(of(tinted, 0)).toEqual([0.5, 0, 0]);
+  expect(of(tinted, 1)).toEqual([0, 0.406, 0]);
+  // No colours given: the tint alone.
+  expect(of(plant(models.broadleaf, treeMaterial(), [tree(0)], [[0.5, 1, 1], [1, 0.4, 1]], null), 0)).toEqual([0.5, 1, 1]);
+});
+
+it("gives a tree's tint to its leaves alone, in the trees' material; a house's material tints all of it (#438)", () => {
+  const tree = treeMaterial();
+  const house = modelMaterial();
+  for (const material of [tree, house]) expect([material.vertexColors, material.flatShading]).toEqual([true, true]);
+  // What three.js tints a thing with: the line the trees' material changes is there to change.
+  expect(ShaderChunk.color_vertex).toContain("vColor.rgb *= instanceColor.rgb;");
+  const shader = { vertexShader: "void main() {\n#include <color_vertex>\n#include <begin_vertex>\n}" };
+  (tree.onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  expect(shader.vertexShader.startsWith("attribute float leaf;\n")).toBe(true);
+  expect(shader.vertexShader).not.toContain("#include <color_vertex>");
+  expect(shader.vertexShader).not.toContain("vColor.rgb *= instanceColor.rgb;");
+  expect(shader.vertexShader).toContain("vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, leaf );");
+  // The rest of what three.js does with colours is as it was, and the rest of the shader too.
+  expect(shader.vertexShader).toContain("vColor.rgb *= color;");
+  expect(shader.vertexShader).toContain("#include <begin_vertex>");
+  // Its program is its own: not the one a plain material of the same kind is drawn with.
+  expect(tree.customProgramCacheKey()).not.toBe(house.customProgramCacheKey());
+  const plain = { vertexShader: "#include <color_vertex>" };
+  (house.onBeforeCompile as unknown as (s: typeof plain) => void)(plain);
+  expect(plain.vertexShader).toBe("#include <color_vertex>");
+});

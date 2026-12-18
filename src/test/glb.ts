@@ -9,6 +9,8 @@ export interface MeshSpec {
   normal?: number[];
   /** A colour a corner, of four parts; left out, the file has none. */
   color?: number[];
+  /** A colour a corner, of three parts, in place of `color`. */
+  color3?: number[];
   /** Where the mesh's node stands. */
   at?: [number, number, number];
 }
@@ -40,6 +42,7 @@ export function glb(meshes: MeshSpec[]): ArrayBuffer {
       const attributes: Record<string, number> = { POSITION: put(mesh.position, "VEC3", true) };
       if (mesh.normal) attributes.NORMAL = put(mesh.normal, "VEC3", false);
       if (mesh.color) attributes.COLOR_0 = put(mesh.color, "VEC4", false);
+      if (mesh.color3) attributes.COLOR_0 = put(mesh.color3, "VEC3", false);
       return { name: mesh.name, primitives: [{ attributes }] };
     }),
     accessors,

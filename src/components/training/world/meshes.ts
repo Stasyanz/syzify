@@ -12,6 +12,7 @@ import {
   Mesh,
   MeshLambertMaterial,
   Quaternion,
+  ShaderChunk,
   RepeatWrapping,
   SRGBColorSpace,
   ShaderMaterial,
@@ -121,7 +122,7 @@ export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): 
       normal[k] = spot.gx / len;
       normal[k + 1] = 1 / len;
       normal[k + 2] = spot.gz / len;
-      color.set(groundColor(x, z, spot, ground.sea, ground.palette), k);
+      color.set(groundColor(x, z, spot, ground.sea, ground.palette, ground.snow), k);
       k += 3;
     }
   }
@@ -169,7 +170,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
         normal[v * 3] = gx / len;
         normal[v * 3 + 1] = 1 / len;
         normal[v * 3 + 2] = gz / len;
-        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT, cover: ground.cover(x, z) }, ground.sea, ground.palette), v * 3);
+        color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz), road: BLEND_OUT, cover: ground.cover(x, z) }, ground.sea, ground.palette, ground.snow), v * 3);
         v++;
       }
     }
@@ -372,7 +373,7 @@ export function farHills(road: Road, ground: Ground): BufferGeometry {
       normal[k + 1] = 1 / len;
       normal[k + 2] = gz / len;
       // Slopes look gentler on a coarse grid: count them steeper for rock.
-      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity, cover: ground.cover(x, z) }, ground.sea, ground.palette), k);
+      color.set(groundColor(x, z, { y, gx, gz, slope: Math.hypot(gx, gz) * 1.6, road: Infinity, cover: ground.cover(x, z) }, ground.sea, ground.palette, ground.snow), k);
       k += 3;
     }
   }
@@ -417,12 +418,14 @@ export function treesBeside(road: Road, ground: Ground, s0: number, s1: number, 
   return out;
 }
 
-function painted(g: BufferGeometry, rgb: [number, number, number]): BufferGeometry {
+function painted(g: BufferGeometry, rgb: [number, number, number], leaf = false): BufferGeometry {
   const flat = g.index ? g.toNonIndexed() : g;
   const n = flat.getAttribute("position").count;
   const color = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) color.set(rgb, i * 3);
   flat.setAttribute("color", new BufferAttribute(color, 3));
+  // What a season repaints, and takes off in winter.
+  flat.setAttribute("leaf", new BufferAttribute(new Float32Array(n).fill(leaf ? 1 : 0), 1));
   flat.deleteAttribute("uv");
   return flat;
 }
@@ -434,21 +437,42 @@ const TRUNK: [number, number, number] = [0.22, 0.15, 0.09];
 export function treeModels(): { conifer: BufferGeometry; broadleaf: BufferGeometry } {
   const conifer = mergeGeometries([
     painted(new CylinderGeometry(0.16, 0.24, 2.2, 5, 1, true).translate(0, 1.1, 0), TRUNK),
-    painted(new ConeGeometry(2.3, 4.6, 7, 1, true).translate(0, 4, 0), [0.1, 0.26, 0.14]),
-    painted(new ConeGeometry(1.7, 4, 7, 1, true).translate(0, 6.4, 0), [0.12, 0.3, 0.16]),
-    painted(new ConeGeometry(1.05, 3, 7, 1, true).translate(0, 8.4, 0), [0.14, 0.33, 0.18]),
+    painted(new ConeGeometry(2.3, 4.6, 7, 1, true).translate(0, 4, 0), [0.1, 0.26, 0.14], true),
+    painted(new ConeGeometry(1.7, 4, 7, 1, true).translate(0, 6.4, 0), [0.12, 0.3, 0.16], true),
+    painted(new ConeGeometry(1.05, 3, 7, 1, true).translate(0, 8.4, 0), [0.14, 0.33, 0.18], true),
   ]);
   const broadleaf = mergeGeometries([
     painted(new CylinderGeometry(0.2, 0.3, 3.4, 5, 1, true).translate(0, 1.7, 0), TRUNK),
-    painted(new IcosahedronGeometry(2.7, 0).scale(1, 0.85, 1).translate(0, 5.2, 0), [0.2, 0.38, 0.12]),
-    painted(new IcosahedronGeometry(1.8, 0).translate(1.5, 4.3, 0.6), [0.24, 0.42, 0.14]),
+    painted(new IcosahedronGeometry(2.7, 0).scale(1, 0.85, 1).translate(0, 5.2, 0), [0.2, 0.38, 0.12], true),
+    painted(new IcosahedronGeometry(1.8, 0).translate(1.5, 4.3, 0.6), [0.24, 0.42, 0.14], true),
   ]);
   return { conifer, broadleaf };
 }
 
-export function treeMaterial(): MeshLambertMaterial {
+/** The models' material: colours in the corners, every face lit flat. A
+ * house's; a tree's is `treeMaterial`. */
+export function modelMaterial(): MeshLambertMaterial {
   return new MeshLambertMaterial({ vertexColors: true, flatShading: true });
 }
+
+/** What three.js does with a thing's own tint, and what a tree does with it. */
+const TINT_ALL = "vColor.rgb *= instanceColor.rgb;";
+const TINT_LEAVES = "vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, leaf );";
+
+/** The trees' material: a tree's tint colours its leaves and not its wood
+ * (#438), by the `leaf` of every corner: an autumn's red is the crown's,
+ * and the trunk under it stays a trunk. */
+export function treeMaterial(): MeshLambertMaterial {
+  const material = modelMaterial();
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = `attribute float leaf;\n${shader.vertexShader.replace("#include <color_vertex>", ShaderChunk.color_vertex.replace(TINT_ALL, TINT_LEAVES))}`;
+  };
+  // A program of its own: not the one a plain material of the same kind has.
+  material.customProgramCacheKey = () => "tree";
+  return material;
+}
+
+const WHITE: Rgb = [1, 1, 1];
 
 /** Which of a kind's `n` models a tree is: the same tree, the same model. */
 export function variantOf(tree: Tree, n: number): number {
@@ -456,8 +480,10 @@ export function variantOf(tree: Tree, n: number): number {
 }
 
 /** One draw call for all of `trees` of one kind, each tinted between the
- * two colours of `tints` by its shade. */
-export function plant(model: BufferGeometry, material: Material, trees: Tree[], tints: [Rgb, Rgb] = NATURAL.trees.tint): InstancedMesh {
+ * two colours of `tints` by its shade; and, given `leaves` (for a model
+ * whose leaves take their colour from the tint), by one of those colours,
+ * the same tree the same one. Under `treeMaterial` the tint is the leaves'. */
+export function plant(model: BufferGeometry, material: Material, trees: Tree[], tints: [Rgb, Rgb] = NATURAL.trees.tint, leaves: Rgb[] | null = null): InstancedMesh {
   const mesh = new InstancedMesh(model, material, trees.length);
   const m = new Matrix4();
   const q = new Quaternion();
@@ -468,7 +494,8 @@ export function plant(model: BufferGeometry, material: Material, trees: Tree[], 
     q.setFromAxisAngle(up, t.turn);
     m.compose(new Vector3(t.x, t.y, t.z), q, new Vector3(t.scale, t.scale * (0.9 + t.shade * 0.3), t.scale));
     mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, tint.setRGB(lerp(from[0], to[0], t.shade), lerp(from[1], to[1], t.shade), lerp(from[2], to[2], t.shade)));
+    const leaf = leaves ? leaves[Math.floor(((t.shade * 53) % 1) * leaves.length)] : WHITE;
+    mesh.setColorAt(i, tint.setRGB(lerp(from[0], to[0], t.shade) * leaf[0], lerp(from[1], to[1], t.shade) * leaf[1], lerp(from[2], to[2], t.shade) * leaf[2]));
   });
   mesh.instanceMatrix.needsUpdate = true;
   mesh.computeBoundingSphere();

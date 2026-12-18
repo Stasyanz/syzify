@@ -9,8 +9,8 @@ vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolve
 vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
 vi.mock("./Course3D", () => ({ default: () => <div data-testid="course-3d" /> }));
 vi.mock("./world/World3D", () => ({
-  default: ({ rider, fill, onFail, daytime }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string }) => (
-    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} onClick={() => onFail("no WebGL")} />
+  default: ({ rider, fill, onFail, daytime, season }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string; season?: string }) => (
+    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} data-season={season} onClick={() => onFail("no WebGL")} />
   ),
 }));
 
@@ -158,4 +158,52 @@ it("opens the world at the time of day picked before, and at the real time when 
   localStorage.setItem("syzify.world.daytime", "dusk");
   show();
   expect((await screen.findByTestId("world")).dataset.daytime).toBe("now");
+});
+
+it("Y picks the world's season, round and round, names the pick and keeps it; the name is of the pick made last (#438)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  show();
+  press("y");
+  expect(localStorage.getItem("syzify.world.season")).toBeNull();
+  press("w");
+  const world = await screen.findByTestId("world");
+  // The season of the date unless picked.
+  expect(world.dataset.season).toBe("now");
+  vi.useFakeTimers();
+  press("y", { repeat: true });
+  press("y", { ctrlKey: true });
+  expect(screen.getByTestId("world").dataset.season).toBe("now");
+  const seen: (string | undefined)[] = [];
+  for (let i = 0; i < 5; i++) {
+    press(i % 2 ? "Y" : "y");
+    seen.push(screen.getByTestId("world").dataset.season);
+  }
+  expect(seen).toEqual(["spring", "summer", "autumn", "winter", "now"]);
+  expect(screen.getByRole("status").textContent).toBe("Season: as the date has it. Y changes it.");
+  expect(localStorage.getItem("syzify.world.season")).toBe("now");
+  press("y");
+  expect(screen.getByRole("status").textContent).toBe("Season: spring. Y changes it.");
+  expect(localStorage.getItem("syzify.world.season")).toBe("spring");
+  // The time of day is not touched by it, and its own pick is the one named after.
+  expect(screen.getByTestId("world").dataset.daytime).toBe("now");
+  act(() => void vi.advanceTimersByTime(2000));
+  press("t");
+  expect(screen.getByRole("status").textContent).toBe("Time of day: morning. T changes it.");
+  expect(screen.getByTestId("world").dataset.season).toBe("spring");
+  act(() => void vi.advanceTimersByTime(2999));
+  expect(screen.queryByRole("status")).not.toBeNull();
+  act(() => void vi.advanceTimersByTime(1));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("opens the world in the season picked before, and in the date's when what was kept is no season", async () => {
+  useRideViewStore.setState({ view3d: true });
+  localStorage.setItem("syzify.spike.world", "1");
+  localStorage.setItem("syzify.world.season", "winter");
+  const first = show();
+  expect((await screen.findByTestId("world")).dataset.season).toBe("winter");
+  first.unmount();
+  localStorage.setItem("syzify.world.season", "monsoon");
+  show();
+  expect((await screen.findByTestId("world")).dataset.season).toBe("now");
 });

@@ -12,6 +12,7 @@ import { isLetterKey, isRideKey } from "./gearKeys";
 import { satelliteRefusalText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
 import type { World3DProps } from "./world/World3D";
+import type { SeasonPick } from "./world/seasons";
 import type { Daytime } from "./world/sun";
 
 // MapLibre is big, and most rides never open it.
@@ -59,42 +60,59 @@ function useWorldSpike(view3d: boolean): boolean {
 }
 
 const DAYTIME_KEY = "syzify.world.daytime";
+const SEASON_KEY = "syzify.world.season";
 /** The times of day T goes through, in turn. Listed here and not with the
  * sun's own code: that is the world's, and a release build has none of it. */
 const DAYTIMES: Daytime[] = ["now", "morning", "noon", "sunset", "night"];
-/** How long a newly picked time of day is named, ms. */
-const SAY_DAYTIME_MS = 3000;
+/** The seasons Y goes through, in turn (#438). */
+const SEASONS: SeasonPick[] = ["now", "spring", "summer", "autumn", "winter"];
+/** How long a newly made pick is named, ms. */
+const SAY_PICK_MS = 3000;
 
-/** The world's time of day (#438): the real one unless the rider picked
- * another with T, and the pick is kept. `said` is true for a moment after
- * a pick, to name it. */
-function useDaytime(world: boolean): { daytime: Daytime; said: boolean } {
-  const [daytime, setDaytime] = useState<Daytime>(() => {
-    const kept = localStorage.getItem(DAYTIME_KEY) as Daytime | null;
-    return kept && DAYTIMES.includes(kept) ? kept : "now";
+/** What a rider picks of the world (#438), and the key and the place it is kept under. */
+const PICKS = {
+  daytime: { letter: "t", key: DAYTIME_KEY, all: DAYTIMES as string[] },
+  season: { letter: "y", key: SEASON_KEY, all: SEASONS as string[] },
+};
+type Picked = keyof typeof PICKS;
+const PICKED = Object.keys(PICKS) as Picked[];
+
+/** The world's time of day and its season (#438): the real ones unless the
+ * rider picked another, with T and with Y, and the picks are kept. `said`
+ * names the one picked last, for a moment after the pick. */
+function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; said: Picked | null } {
+  const [picks, setPicks] = useState(() => {
+    const kept = (what: Picked) => {
+      const was = localStorage.getItem(PICKS[what].key);
+      return was && PICKS[what].all.includes(was) ? was : PICKS[what].all[0];
+    };
+    return { daytime: kept("daytime") as Daytime, season: kept("season") as SeasonPick };
   });
-  const [said, setSaid] = useState(false);
+  // A new object at every pick: the moment is counted from the last one.
+  const [said, setSaid] = useState<{ what: Picked } | null>(null);
   useEffect(() => {
     if (!world) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!isLetterKey(e, "t") || e.repeat || !isRideKey(e)) return;
+      const what = PICKED.find((name) => isLetterKey(e, PICKS[name].letter));
+      if (!what || e.repeat || !isRideKey(e)) return;
       e.preventDefault();
-      setDaytime((was) => {
-        const next = DAYTIMES[(DAYTIMES.indexOf(was) + 1) % DAYTIMES.length];
-        localStorage.setItem(DAYTIME_KEY, next);
-        return next;
+      setPicks((was) => {
+        const { all, key } = PICKS[what];
+        const next = all[(all.indexOf(was[what]) + 1) % all.length];
+        localStorage.setItem(key, next);
+        return { ...was, [what]: next };
       });
-      setSaid(true);
+      setSaid({ what });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [world]);
   useEffect(() => {
     if (!said) return;
-    const id = setTimeout(() => setSaid(false), SAY_DAYTIME_MS);
+    const id = setTimeout(() => setSaid(null), SAY_PICK_MS);
     return () => clearTimeout(id);
-  }, [said, daytime]);
-  return { daytime, said: said && world };
+  }, [said]);
+  return { ...picks, said: world && said ? said.what : null };
 }
 
 /** How long a satellite key refused is said, ms: long enough to read between
@@ -141,7 +159,7 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const view3d = useRideViewStore((s) => s.view3d) && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
   const world = useWorldSpike(view3d && failed === null);
-  const { daytime, said } = useDaytime(world);
+  const { daytime, season, said } = useWorldPicks(world);
   const satellite = useSatellite(view3d && failed === null && !world);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
@@ -151,10 +169,10 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
     return (
       <div className="relative" style={{ height }}>
         <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
-          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} />
+          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} season={season} />
           {said && (
             <p className="pointer-events-none absolute left-1/2 top-3 z-10 m-0 -translate-x-1/2 rounded bg-black/55 px-3 py-1 text-sm text-white" role="status">
-              {t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
+              {said === "season" ? t("training.world.season", { which: t(`training.world.season.${season}`) }) : t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
             </p>
           )}
         </Suspense>

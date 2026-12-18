@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
-import { BLEND_OUT, Ground, SHOULDER, TREE_CELL, WARP_IN, WARP_OUT, groundColor, treeIn, type Spot } from "./ground";
+import { BLEND_OUT, Ground, SHOULDER, SNOW, TREE_CELL, WARP_IN, WARP_OUT, groundColor, treeIn, type Spot } from "./ground";
 import { NATURAL, type GroundPalette } from "./style";
 import { Cover, type Places } from "./places";
 import { RoadIndex, layRoad, settle } from "./road";
@@ -318,4 +318,55 @@ it("colours the ground from the style's palette: each of its colours where the n
     expect([key, seen]).toEqual([key, true]);
   }
   expect(Object.keys(where).sort()).toEqual(Object.keys(NATURAL.ground).sort());
+});
+
+it("lays the snow where a season says: from a height up, on ground no steeper than it says (#438)", () => {
+  const at = (y: number, slope: number, snow?: { from: number; steep: number }) => groundColor(10, 20, spot({ y, slope }), 0, NATURAL.ground, snow);
+  const white = (c: number[]) => Math.min(...c) > 0.85;
+  // Not told: on the heights, as ever.
+  expect(at(500, 0)).toEqual(groundColor(10, 20, spot({ y: 500, slope: 0 })));
+  expect(white(at(500, 0))).toBe(false);
+  expect(white(at(3600, 0))).toBe(true);
+  // A winter: everywhere but on the steep.
+  const winter = { from: -2000, steep: 0.42 };
+  expect(white(at(500, 0, winter))).toBe(true);
+  expect(white(at(5, 0.42, winter))).toBe(true);
+  expect(white(at(500, 0.92, winter))).toBe(false);
+  expect(at(500, 0.92, winter)).toEqual(at(500, 0.92));
+  // Half of it halfway up the steepness it thins out over, and halfway up the 350 m it comes in over.
+  const half = at(500, 0.67, winter);
+  const bare = at(500, 0.67);
+  half.forEach((c, k) => expect(c).toBeCloseTo((bare[k] + NATURAL.ground.snow[k]) / 2, 5));
+  expect(white(at(700, 0, { from: 1000, steep: 0.9 }))).toBe(false);
+  // It comes in over 350 m: that many heights, a metre apart, have some of it and not all.
+  let partly = 0;
+  const none = at(1000, 0, { from: 5000, steep: 0.9 });
+  const all = at(1000, 0, { from: -5000, steep: 0.9 });
+  for (let from = 400; from < 1400; from++) {
+    const some = at(1000, 0, { from, steep: 0.9 });
+    if (some[0] > none[0] + 1e-9 && some[0] < all[0] - 1e-9) partly++;
+  }
+  expect(partly).toBeGreaterThanOrEqual(348);
+  expect(partly).toBeLessThanOrEqual(350);
+  // By the sea there is none: under 30 m over it none, from 60 m all of it, half of it at 45 m.
+  const coast = { from: -2000, steep: 0.42, shore: 30 };
+  expect(at(30, 0, coast)).toEqual(at(30, 0));
+  expect(at(12, 0, coast)).toEqual(at(12, 0));
+  expect(at(60, 0, coast)).toEqual(at(60, 0, winter));
+  const some = at(45, 0, coast);
+  some.forEach((c, k) => expect(c).toBeCloseTo((at(45, 0)[k] + NATURAL.ground.snow[k]) / 2, 5));
+  // Whatever the height the style names: under it none, from twice it all; and it comes in eased, not straight:
+  // a quarter of the way up, 0.15625 of it.
+  const far = { from: -2000, steep: 0.42, shore: 100 };
+  expect(at(100, 0, far)).toEqual(at(100, 0));
+  expect(at(200, 0, far)).toEqual(at(200, 0, winter));
+  at(125, 0, far).forEach((c, k) => expect(c).toBeCloseTo(at(125, 0)[k] + (NATURAL.ground.snow[k] - at(125, 0)[k]) * 0.15625, 5));
+  // Over the sea as the world has it: a polder's sea is under its land.
+  const over = (y: number, sea: number) => groundColor(10, 20, spot({ y, slope: 0 }), sea, NATURAL.ground, coast);
+  expect(white(over(50, -12))).toBe(true);
+  expect(white(over(50, 0))).toBe(false);
+  expect(white(over(-3, -70))).toBe(true);
+  // Unless a season says another, on the heights: from 2800 m, on ground no steeper than 0.9.
+  expect(SNOW).toEqual({ from: 2800, steep: 0.9 });
+  expect(white(at(1600, 0, { from: 1000, steep: 0.9 }))).toBe(true);
 });

@@ -9,8 +9,9 @@ import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, ty
 import { buildingBlocks } from "./buildings";
 import { fitHouse, houses, type Fit } from "./houses";
 import type { Model, Models } from "./models";
+import { bared, frosted, recoloured, type Season } from "./seasons";
 import { NATURAL, styleFaults, type Style } from "./style";
-import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
@@ -66,6 +67,10 @@ export interface World {
  * (none, or none that could be read: trees and buildings by rule). */
 export interface WorldLook {
   style?: Style;
+  /** The season (#438); left out, summer: the style as it is. */
+  season?: Season;
+  /** The season without its snow, on the ground and on the trees: a winter of the south. */
+  mild?: boolean;
   models?: Promise<Models | null> | null;
 }
 
@@ -167,14 +172,18 @@ export async function buildWorld(
     return null;
   }
   ground.places = places;
-  ground.palette = style.ground;
+  // What the season changes of the style; summer, or a season the style has not, nothing.
+  const season = look.season && look.season !== "summer" ? (style.seasons?.[look.season] ?? null) : null;
+  ground.palette = season?.ground ? { ...style.ground, ...season.ground } : style.ground;
+  if (season?.snow && !look.mild) ground.snow = season.snow;
 
   const group = new Group();
   // The ground ends at the water: what is under its sheet is not drawn.
   const groundMat = new MeshLambertMaterial({ vertexColors: true, clippingPlanes: [new Plane(new Vector3(0, 1, 0), -(ground.sea + SEA_SHEET))] });
   const roadMat = roadMaterial(anisotropy, style.road);
-  // The models' material: colours in the corners, every face lit flat.
+  // The models' material: colours in the corners, every face lit flat; a tree's tint is its leaves' alone.
   const treeMat = treeMaterial();
+  const houseMat = modelMaterial();
   // A kind of tree the style has no model of: the spike's own, in one detail.
   const geometries: BufferGeometry[] = [];
   let ruled: ReturnType<typeof treeModels> | null = null;
@@ -185,8 +194,22 @@ export async function buildWorld(
     }
     return [{ near: ruled[kind], far: ruled[kind] }];
   };
-  const conifers: Model[] = models && models.conifer.length > 0 ? models.conifer : byRule("conifer");
-  const broadleaves: Model[] = models && models.broadleaf.length > 0 ? models.broadleaf : byRule("broadleaf");
+  /** A model as the season has it: a new shape, or the model's own where the season changes nothing of it. */
+  const worn = (model: Model, change: ((shape: BufferGeometry, far: boolean) => BufferGeometry) | null): Model => {
+    if (!change) return model;
+    const near = change(model.near, false);
+    const far = model.far === model.near ? near : change(model.far, true);
+    geometries.push(...new Set([near, far]));
+    return { near, far };
+  };
+  const frost = look.mild ? undefined : season?.frost;
+  const bare = season?.bare;
+  // Bare trees have no leaves to colour.
+  const leaves = !bare && season?.leaves ? season.leaves : null;
+  const conifers: Model[] = (models && models.conifer.length > 0 ? models.conifer : byRule("conifer")).map((m) => worn(m, frost ? (shape) => frosted(shape, frost) : null));
+  const broadleaves: Model[] = (models && models.broadleaf.length > 0 ? models.broadleaf : byRule("broadleaf")).map((m) =>
+    worn(m, bare ? (shape, far) => bared(shape, far ? bare : null) : leaves ? (shape) => recoloured(shape) : null),
+  );
   const instanced: InstancedMesh[] = [];
   const pieces: Piece[] = [];
   const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
@@ -238,7 +261,7 @@ export async function buildWorld(
       models?.dispose();
       lamps.dispose();
       roadMat.map?.dispose();
-      for (const m of [groundMat, roadMat, treeMat]) m.dispose();
+      for (const m of [groundMat, roadMat, treeMat, houseMat]) m.dispose();
     },
   };
   ready(world);
@@ -286,7 +309,7 @@ export async function buildWorld(
     fits.forEach((of, i) => {
       if (of.length === 0) return;
       const model = models!.houses[i];
-      stand(model, (shape) => houses(shape, model, treeMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
+      stand(model, (shape) => houses(shape, model, houseMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
       stats.houses += of.length;
     });
     if (plain.length > 0) add(buildingBlocks(plain, heightAt, style.buildings), groundMat).castShadow = true;
@@ -306,7 +329,7 @@ export async function buildWorld(
     for (const kinds of [conifers, broadleaves]) {
       kinds.forEach((model, variant) => {
         const kind = trees.filter((t) => t.conifer === (kinds === conifers) && variantOf(t, kinds.length) === variant);
-        if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint), DETAIL_TREES, TREE_VIEW);
+        if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint, kinds === broadleaves ? leaves : null), DETAIL_TREES, TREE_VIEW);
       });
     }
     stats.trees += trees.length;

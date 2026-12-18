@@ -9,6 +9,7 @@ import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Cover } from "./places";
 import { builtModels } from "../../../test/glb";
 import { readModels } from "./models";
+import { SNOW } from "./ground";
 import { NATURAL, type Rgb, type Style } from "./style";
 
 // A world is a second of work here and four on the CI's machine, and some
@@ -753,4 +754,160 @@ it("stands the lamps along the world's road, of the style's light, unlit until t
   world.lamps.group.children[0].addEventListener("dispose", gone);
   world.dispose();
   expect(gone).toHaveBeenCalledTimes(1);
+});
+
+it("dresses the world for the season: the ground's colours and snow, bare and snowy trees in winter, coloured leaves in autumn (#438)", async () => {
+  const build = async (season?: "spring" | "summer" | "autumn" | "winter", style: Style = NATURAL) => {
+    const models = await natural();
+    return { models, world: (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style, models: Promise.resolve(models), season }))! };
+  };
+  const leafShare = (mesh: InstancedMesh) => {
+    const leaf = Array.from(mesh.geometry.getAttribute("leaf").array);
+    return leaf.filter((l) => l === 1).length / leaf.length;
+  };
+  /** The corners of leaves by their colour: how many are grey, and the lightest of them. */
+  const leafColours = (mesh: InstancedMesh) => {
+    const leaf = mesh.geometry.getAttribute("leaf");
+    const color = mesh.geometry.getAttribute("color");
+    let grey = 0;
+    let n = 0;
+    let lightest = 0;
+    for (let i = 0; i < leaf.count; i++) {
+      if (leaf.getX(i) !== 1) continue;
+      n++;
+      if (color.getX(i) === color.getY(i) && color.getY(i) === color.getZ(i)) grey++;
+      lightest = Math.max(lightest, Math.min(color.getX(i), color.getY(i), color.getZ(i)));
+    }
+    return { grey: grey / n, lightest };
+  };
+  const tints = (mesh: InstancedMesh) => {
+    const c = new Color();
+    return Array.from({ length: mesh.count }, (_, i) => (mesh.getColorAt(i, c), c.toArray()));
+  };
+  const redder = (meshes: InstancedMesh[]) => meshes.flatMap(tints).filter(([r, g]) => r > 1.4 * g).length;
+
+  // Summer, told or not: the style as it is, the models' own shapes.
+  for (const season of [undefined, "summer"] as const) {
+    const { models, world } = await build(season);
+    const own = new Set([...models.conifer, ...models.broadleaf].flatMap((m) => [m.near, m.far]));
+    expect(world.stats.trees).toBeGreaterThan(20);
+    for (const mesh of instanced(world)) expect(own.has(mesh.geometry)).toBe(true);
+    expect(world.ground.palette).toBe(NATURAL.ground);
+    expect(world.ground.snow).toBe(SNOW);
+    expect(redder(instanced(world))).toBe(0);
+    world.dispose();
+  }
+
+  const winter = await build("winter");
+  const look = NATURAL.seasons!.winter!;
+  expect(winter.world.ground.snow).toEqual(look.snow);
+  expect(winter.world.ground.palette.snow).toEqual(look.ground!.snow);
+  expect(winter.world.ground.palette.sand).toEqual(NATURAL.ground.sand);
+  const own = new Set([...winter.models.conifer, ...winter.models.broadleaf].flatMap((m) => [m.near, m.far]));
+  const meshes = instanced(winter.world);
+  for (const mesh of meshes) expect(own.has(mesh.geometry)).toBe(false);
+  // The broadleaves near have no leaves; from afar their crowns are the colour of twigs; the conifers carry snow.
+  const bare = meshes.filter((mesh) => leafShare(mesh) === 0);
+  expect(bare.length).toBeGreaterThan(0);
+  const twigs = meshes.filter((mesh) => {
+    const color = mesh.geometry.getAttribute("color");
+    const leaf = mesh.geometry.getAttribute("leaf");
+    const at = Array.from(leaf.array).indexOf(1);
+    return at >= 0 && Math.abs(color.getX(at) - look.bare![0]) < 1e-6 && Math.abs(color.getZ(at) - look.bare![2]) < 1e-6;
+  });
+  expect(twigs.length).toBe(bare.length);
+  const snowy = meshes.filter((mesh) => leafShare(mesh) > 0 && !twigs.includes(mesh));
+  expect(snowy.length).toBeGreaterThan(0);
+  for (const mesh of snowy) expect(leafColours(mesh).lightest).toBeGreaterThan(0.5);
+  expect(bare.length + twigs.length + snowy.length).toBe(meshes.length);
+  expect(redder(meshes)).toBe(0);
+  // What was made for the season goes with the world.
+  const gone = vi.fn();
+  for (const mesh of meshes) mesh.geometry.addEventListener("dispose", gone);
+  winter.world.dispose();
+  expect(gone).toHaveBeenCalledTimes(new Set(meshes.map((mesh) => mesh.geometry)).size);
+
+  // Autumn: the broadleaves' leaves are grey under a tint of one of the season's colours; the conifers are as they were.
+  const autumn = await build("autumn");
+  const theirs = new Set(autumn.models.conifer.flatMap((m) => [m.near, m.far]));
+  const all = instanced(autumn.world);
+  const conifers = all.filter((mesh) => theirs.has(mesh.geometry));
+  const broadleaves = all.filter((mesh) => !theirs.has(mesh.geometry));
+  expect(conifers.length).toBeGreaterThan(0);
+  expect(broadleaves.length).toBeGreaterThan(0);
+  for (const mesh of broadleaves) expect(leafColours(mesh).grey).toBe(1);
+  expect(redder(conifers)).toBe(0);
+  expect(redder(broadleaves)).toBeGreaterThan(0);
+  expect(autumn.world.ground.snow).toBe(SNOW);
+  expect(autumn.world.ground.palette.forest).toEqual(NATURAL.seasons!.autumn!.ground!.forest);
+  autumn.world.dispose();
+
+  // A season the style has not is drawn as summer; and one that only bares the trees leaves the rest alone.
+  const plain: Style = { ...NATURAL, seasons: { winter: { bare: [0.3, 0.2, 0.1], leaves: [[1, 0, 0]] } } };
+  const none = await build("autumn", plain);
+  const kept = new Set([...none.models.conifer, ...none.models.broadleaf].flatMap((m) => [m.near, m.far]));
+  for (const mesh of instanced(none.world)) expect(kept.has(mesh.geometry)).toBe(true);
+  expect(none.world.ground.palette).toBe(NATURAL.ground);
+  none.world.dispose();
+  const bared = await build("winter", plain);
+  const pines = new Set(bared.models.conifer.flatMap((m) => [m.near, m.far]));
+  expect(instanced(bared.world).filter((mesh) => pines.has(mesh.geometry)).length).toBeGreaterThan(0);
+  expect(instanced(bared.world).filter((mesh) => leafShare(mesh) === 0).length).toBeGreaterThan(0);
+  // Bare trees have no leaves to colour: the season's colours for them are not used.
+  expect(redder(instanced(bared.world))).toBe(0);
+  expect(bared.world.ground.snow).toBe(SNOW);
+  expect(bared.world.ground.palette).toBe(NATURAL.ground);
+  bared.world.dispose();
+  // A winter of the south: the trees bare, and no snow on the ground or on the conifers.
+  const south = await (async () => {
+    const models = await natural();
+    return { models, world: (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: Promise.resolve(models), season: "winter", mild: true }))! };
+  })();
+  expect(south.world.ground.snow).toBe(SNOW);
+  expect(south.world.ground.palette.grassA).toEqual(look.ground!.grassA);
+  const firs = new Set(south.models.conifer.flatMap((m) => [m.near, m.far]));
+  const stood = instanced(south.world);
+  expect(stood.filter((mesh) => firs.has(mesh.geometry)).length).toBe(snowy.length);
+  expect(stood.filter((mesh) => leafShare(mesh) === 0).length).toBe(bare.length);
+  south.world.dispose();
+  const { seasons: _none, ...without } = NATURAL;
+  const never = await build("winter", without);
+  expect(never.world.ground.snow).toBe(SNOW);
+  never.world.dispose();
+});
+
+it("dresses the trees made by rule for the season too, one shape for near and far (#438)", async () => {
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: null, season: "winter" }))!;
+  const meshes = instanced(world);
+  expect(meshes.length).toBeGreaterThan(0);
+  // A trunk alone where a broadleaf stood: seen near, whatever the distance.
+  const leafless = meshes.filter((mesh) => Array.from(mesh.geometry.getAttribute("leaf").array).every((l) => l === 0));
+  expect(leafless.length).toBeGreaterThan(0);
+  expect(leafless.length).toBeLessThan(meshes.length);
+  // No second shape for far away where the model has one: as many meshes as in summer.
+  const summer = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: null }))!;
+  expect(meshes.length).toBe(instanced(summer).length);
+  summer.dispose();
+  world.dispose();
+});
+
+it("draws the houses with a material of their own: a house's tint is all of it, a tree's its leaves' (#438)", async () => {
+  const models = await natural();
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(models) }))!;
+  const houses = new Set(models.houses.flatMap((m) => [m.near, m.far]));
+  const all = instanced(world);
+  const ofHouses = new Set(all.filter((mesh) => houses.has(mesh.geometry)).map((mesh) => mesh.material));
+  const ofTrees = new Set(all.filter((mesh) => !houses.has(mesh.geometry)).map((mesh) => mesh.material));
+  expect([ofHouses.size, ofTrees.size]).toEqual([1, 1]);
+  const [house] = ofHouses as Set<{ customProgramCacheKey: () => string; addEventListener: (type: string, f: () => void) => void }>;
+  const [tree] = ofTrees as Set<{ customProgramCacheKey: () => string; addEventListener: (type: string, f: () => void) => void }>;
+  expect(tree).not.toBe(house);
+  expect(tree.customProgramCacheKey()).toBe("tree");
+  expect(house.customProgramCacheKey()).not.toBe("tree");
+  const gone = vi.fn();
+  house.addEventListener("dispose", gone);
+  tree.addEventListener("dispose", gone);
+  world.dispose();
+  expect(gone).toHaveBeenCalledTimes(2);
 });
