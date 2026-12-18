@@ -22,7 +22,7 @@ import {
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { hash2, lerp } from "./geo";
-import { BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn } from "./ground";
+import { BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn, QUAY, SEABED, SEA_FLAT, SHORE } from "./ground";
 import { CELLS, FINEST, type Leaf } from "./grid";
 import { HALF_WIDTH, STEP, type Road, type RoadIndex } from "./road";
 import { NATURAL, type Rgb, type Style } from "./style";
@@ -40,18 +40,11 @@ const UNDER_VERGE = 9;
  * be moved to it there (a square is not split when the road is half its
  * side away). */
 const WARPED = 256;
-/** Land lower than this over the sea's level is under the sea's sheet, metres, and is drawn
- * well under it: `SEABED` near the road, the far sheet's own drop far away.
- * Two sheets a few metres apart flicker in the distance, where the depth
- * buffer cannot tell them apart; the far sheet's land at the sea's level
- * lay 6 m under the water. */
-const SHORE = 0.6;
 /** The water's sheet lies this far over the sea's level, metres. The ground
  * is not drawn under it, and the water is drawn before all else and without
  * depths: where the two would be told apart by the depth buffer, far away,
  * it cannot, and a shore flickers between sand and water (#454). */
 export const SEA_SHEET = 0.3;
-const SEABED = 12;
 /** Ground that another sheet draws better sinks this much under it. */
 const SINK = 3;
 /** A point of the verge is left to another stretch of the road that is
@@ -165,7 +158,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
         const gz = -(h[at + wide] - h[at - wide]) / (2 * cell);
         const len = Math.hypot(gx, 1, gz);
         pos[v * 3] = x;
-        pos[v * 3 + 1] = y - (fine && index.within(x, z, UNDER_VERGE) ? SINK : y < ground.sea + SHORE ? SEABED : 0);
+        pos[v * 3 + 1] = y - (fine && index.within(x, z, UNDER_VERGE) ? SINK : ground.drowned(x, z, y) ? SEABED : 0);
         pos[v * 3 + 2] = z;
         normal[v * 3] = gx / len;
         normal[v * 3 + 1] = 1 / len;
@@ -313,15 +306,10 @@ const FAR_BESIDE = CORRIDOR + 1600 + FAR_STEP;
  * triangles in the middle of the plain. */
 const FAR_SEA = 1;
 const FAR_AROUND = 5;
-/** Under a road no lower than this under the sea's own level, 0, the sea is
- * still there, at 0, whatever level the water is drawn at (a quay); lower,
- * the land is a polder's and what lies at 0 is land. */
-const FAR_QUAY = 2;
-const FAR_LEVEL = 0.05;
 
 /** Whether the far sheet's corner at (`x`, `z`), `y` high, is the sea's. */
 function inSea(ground: Ground, x: number, z: number, y: number): boolean {
-  const shore = ground.sea > -FAR_QUAY ? Math.max(ground.sea + SHORE, FAR_LEVEL) : ground.sea + SHORE;
+  const shore = ground.sea > -QUAY ? Math.max(ground.sea + SHORE, SEA_FLAT) : ground.sea + SHORE;
   if (y >= shore) return false;
   if (y < ground.sea - FAR_SEA) return true;
   let around = 0;

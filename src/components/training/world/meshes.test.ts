@@ -314,10 +314,66 @@ it("keeps a quay's land dry: no pit beside the road, the verge over the water", 
     // 20 m from the road the land is at the road's height, not on the sea's bed.
     const near = gridTile([{ x: 0, z: 0, size: 64 }], ground, index);
     expect(at(near, 5 * 17 + 5).y).toBeCloseTo(y, 1);
-    expect(at(near, 15 * 17 + 5).y).toBeCloseTo(y, 1);
+    // …and 60 m from it too, unless the terrain there is flat at 0: that is the sea, and the ground its bed (#459).
+    expect(at(near, 15 * 17 + 5).y).toBeCloseTo(y === 0 ? -12 : y, 1);
     const verge = vergeChunk(road, ground, 10, 11);
     for (let i = 1; i <= 6; i++) expect(at(verge, i).y).toBeGreaterThan(water);
   }
+});
+
+it("by a quay keeps the terrain's sea, flat at 0, a sea: all but the strip the road lies on (#459)", () => {
+  /** The height drawn `z` metres from a road `y` high on terrain `terrain` high: a square of 64 m, a corner every 4 m. */
+  const drawn = (y: number, terrain: number, z: number) => {
+    const { ground, index } = straight(y, terrain);
+    const from = Math.floor(z / 64) * 64;
+    return at(gridTile([{ x: 0, z: from, size: 64 }], ground, index), ((z - from) / 4) * 17 + 5).y;
+  };
+  // A road 0.3 m up along a shore: the water is drawn under it, 0.7 m down, and the sea at 0 would be a plain of sand.
+  expect(straight(0.3, 0).ground.sea).toBeCloseTo(-0.7, 5);
+  expect(drawn(0.3, 0, 200)).toBeCloseTo(-12, 3);
+  expect(drawn(0.3, 0, 1024)).toBeCloseTo(-12, 3);
+  // The road's own strip is dry, 40 m either way: a track by a beach runs over the terrain's sea.
+  expect(drawn(0.3, 0, 20)).toBeGreaterThan(-0.1);
+  expect(drawn(0.3, 0, 36)).toBeGreaterThan(-0.1);
+  expect(drawn(0.3, 0, 44)).toBeLessThan(-11);
+  // What is not flat at 0 is land: a hand over it, and a hand under it (a low shore, the edge of a polder).
+  expect(drawn(0.3, 0.04, 200)).toBeCloseTo(0.04 - 12, 3);
+  expect(drawn(0.3, 0.06, 200)).toBeCloseTo(0.06, 3);
+  expect(drawn(-0.4, -0.04, 200)).toBeCloseTo(-0.04 - 12, 3);
+  expect(drawn(-0.4, -0.06, 200)).toBeCloseTo(-0.06, 3);
+  expect(drawn(-0.4, -0.4, 200)).toBeCloseTo(-0.4, 3);
+  // The lowest road that is a quay's, and the highest that is a polder's.
+  expect(straight(-0.5, 0).ground.sea).toBeCloseTo(-1.5, 5);
+  expect(drawn(-0.5, 0, 200)).toBeCloseTo(-12, 3);
+  expect(straight(-0.6, 0).ground.sea).toBeCloseTo(-12.6, 5);
+  expect(drawn(-0.6, 0, 200)).toBeCloseTo(0, 3);
+  // A road on the land, the sea 20 m from it: the sea begins there, not at the strip's edge.
+  const harbour = straight(0.3);
+  harbour.ground.terrain = (_x: number, z: number) => (z > 20 ? 0 : 0.3);
+  const quay = gridTile([{ x: 0, z: 0, size: 64 }], harbour.ground, harbour.index);
+  expect(at(quay, 4 * 17 + 5).y).toBeGreaterThan(0);
+  expect(at(quay, 6 * 17 + 5).y).toBeLessThan(-11);
+  expect(at(quay, 9 * 17 + 5).y).toBeLessThan(-11);
+  // Ground so high that the sea's bed would not hide it stays: a road on a ledge, the slope moved up to it.
+  const { ground: low } = straight(0.3, 0);
+  expect(low.drowned(0, 200, 10.2)).toBe(true);
+  expect(low.drowned(0, 200, 10.4)).toBe(false);
+  expect(low.drowned(0, 200, 40)).toBe(false);
+  // Where no tile of the terrain came nothing is known to be the sea: a course with no heights, offline.
+  const road = layRoad(course([[-400, 0, 0], [400, 0, 0]]), f);
+  const blind = new Ground(new HeightField(13, f), new HeightField(10, f), road, new RoadIndex(road));
+  expect(blind.terrain(0, 200)).toBe(0);
+  expect([blind.known(0, 200), blind.drowned(0, 200, 0), blind.drowned(0, 200, -0.5)]).toEqual([false, false, true]);
+  expect([low.known(0, 200), low.drowned(0, 200, 0)]).toEqual([true, true]);
+  // A tile of the far ones alone is a tile.
+  const coarse = new Ground(new HeightField(13, f), flat(10, 0), road, new RoadIndex(road));
+  expect([coarse.known(0, 200), coarse.drowned(0, 200, 0)]).toEqual([true, true]);
+  // In a polder what lies at 0 is land, as it was; and over a sea at 0 nothing is new.
+  expect(drawn(-3, 0, 200)).toBeCloseTo(0, 3);
+  expect(drawn(5, 0, 200)).toBeCloseTo(-12, 3);
+  // Over a sea at 0 the slope from a road 5 m up goes down to the water as it did: no wall 40 m from the road.
+  expect(drawn(5, 0, 60)).toBeGreaterThan(0.6);
+  expect(drawn(5, 0.7, 200)).toBeCloseTo(0.7, 3);
 });
 
 it("gives a tree one of its kind's models, the same one always, all of them in a wood (#437)", () => {

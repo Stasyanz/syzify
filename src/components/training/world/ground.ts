@@ -22,6 +22,19 @@ const SEA_SHORE = 1;
  * water from land there wants a map of the water.) */
 const POLDER = -0.5;
 const SEA_UNDER = 12;
+/** Land lower than this over the sea's level is under the sea's sheet,
+ * metres, and is drawn well under it: `SEABED` near the road, the far
+ * sheet's own drop far away. Two sheets a few metres apart flicker in the
+ * distance, where the depth buffer cannot tell them apart; the far sheet's
+ * land at the sea's level lay 6 m under the water. */
+export const SHORE = 0.6;
+export const SEABED = 12;
+/** Under a road no lower than this under the sea's own level, 0, the sea is
+ * still there, at 0, whatever level the water is drawn at (a quay); lower,
+ * the land is a polder's and what lies at 0 is land. */
+export const QUAY = 2;
+/** The terrain's sea is flat at 0: no farther from it than this, metres. */
+export const SEA_FLAT = 0.05;
 /** The roadbed under the asphalt, metres below it. */
 const BED = 0.12;
 /** No trees above this height, metres, thinning from `TREE_THIN`. */
@@ -55,6 +68,8 @@ export class Ground {
   readonly sea: number;
   /** At every fourth station: the road's height over the terrain's. */
   private above: Float32Array;
+  /** At every fourth station: whether the road runs over the terrain's sea there. */
+  private afloat: Uint8Array;
   /** What stands where (#436): given once it is known, after the ground. */
   places: Places | null = null;
   /** The colours the ground is drawn in: the style's. */
@@ -76,6 +91,38 @@ export class Ground {
     this.sea = lowest > SEA_SHORE ? 0 : lowest >= POLDER ? lowest - SEA_SHORE : lowest - SEA_UNDER;
     this.above = new Float32Array(road.n);
     for (let i = 0; i < road.n; i += 4) this.above[i] = road.y[i] - this.terrain(road.x[i], road.z[i]);
+    this.afloat = new Uint8Array(road.n);
+    for (let i = 0; i < road.n; i += 4) this.afloat[i] = this.flatSea(road.x[i], road.z[i]) ? 1 : 0;
+  }
+
+  /** Whether the terrain's own tiles have the sea at a place: flat at 0.
+   * Where no tile came nothing is known, and nothing is the sea. */
+  private flatSea(x: number, z: number): boolean {
+    return this.known(x, z) && Math.abs(this.terrain(x, z)) < SEA_FLAT;
+  }
+
+  /** Whether a tile of the terrain came for a place. */
+  known(x: number, z: number): boolean {
+    return !Number.isNaN(this.near.at(x, z)) || !Number.isNaN(this.far.at(x, z));
+  }
+
+  /** Whether the ground at (`x`, `z`), drawn `y` high, is the sea's bed.
+   * Under the shore's line it is. And by a quay, where the water is drawn
+   * under the road's own height, what the terrain has flat at 0 is the sea
+   * all the same (#459): a plain of sand to the horizon else. Two things are
+   * not: ground so high that the bed's depth would not hide it (a road on a
+   * ledge over the terrain's sea, its slope moved up to it), and the strip
+   * of a road that itself runs over the terrain's sea, as a track by a beach
+   * does as often as not. Land a little under 0 is land here; far away it
+   * is the sea's, for there the terrain has the sea's bed and not its top. */
+  drowned(x: number, z: number, y: number): boolean {
+    if (y < this.sea + SHORE) return true;
+    if (this.sea >= 0 || this.sea <= -QUAY || y >= this.sea + SEABED - 1 || !this.flatSea(x, z)) return false;
+    let dry = false;
+    this.index.around(x, z, WARP_IN, (i) => {
+      if (this.afloat[i]) dry = true;
+    });
+    return !dry;
   }
 
   /** How much the terrain is moved at a place to meet the road. Its tiles
@@ -252,7 +299,7 @@ export function treeIn(cx: number, cz: number, ground: Ground): Tree | null {
   const places = ground.places;
   if (places && [[0, 0], [HOUSE_CLEAR, 0], [-HOUSE_CLEAR, 0], [0, HOUSE_CLEAR], [0, -HOUSE_CLEAR]].some(([dx, dz]) => places.builtAt(x + dx, z + dz))) return null;
   const spot = ground.spot(x, z, 4);
-  if (spot.road < TREE_CLEAR || spot.slope > 0.75 || spot.y < ground.sea + 1.5) return null;
+  if (spot.road < TREE_CLEAR || spot.slope > 0.75 || spot.y < ground.sea + 1.5 || ground.drowned(x, z, spot.y)) return null;
   // The map knows where the woods end; the terrain alone has the tree line.
   const high = places?.mapped(x, z) ? 0 : smoothstep(TREE_THIN, TREE_LINE, spot.y);
   if (hash2(cx + 91, cz - 37) < high) return null;

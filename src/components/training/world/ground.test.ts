@@ -161,6 +161,17 @@ it("keeps the sea under a road that goes below its level", () => {
   for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, polder)) planted++;
   expect(planted).toBeGreaterThan(50);
   expect(greener(groundColor(10, 20, spot({ y: -3 }), polder.sea))).toBe(true);
+  // By a quay no tree stands on the terrain's sea, flat at 0 (#459): the road at -0.5 m has the water 1.5 m down, and the
+  // sea at 0 is as high over it as a tree asks. A hand higher it is land, with its trees.
+  const woods = (terrain: number) => {
+    const { ground } = world(-0.5, terrain);
+    let trees = 0;
+    for (let cx = -30; cx < 30; cx++) for (let cz = 10; cz < 50; cz++) if (treeIn(cx, cz, ground)) trees++;
+    return trees;
+  };
+  expect(world(-0.5, 0).ground.sea).toBeCloseTo(-1.5, 5);
+  expect(woods(0)).toBe(0);
+  expect(woods(0.06)).toBeGreaterThan(50);
   // Counted from the sea at 0 it would be sand.
   expect(greener(groundColor(10, 20, spot({ y: -3 })))).toBe(false);
 });

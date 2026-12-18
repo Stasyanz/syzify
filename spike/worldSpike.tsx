@@ -112,12 +112,20 @@ async function climb(lat0: number, lon0: number, km: number, heading0: number, g
   return out;
 }
 
+/** A straight line between two places, a point every 20 m or so. */
+function straight(lat0: number, lon0: number, lat1: number, lon1: number): { lat: number; lon: number }[] {
+  const n = Math.ceil(Math.hypot((lat1 - lat0) * 111_000, (lon1 - lon0) * 111_000 * Math.cos((lat0 * Math.PI) / 180)) / 20);
+  return Array.from({ length: n + 1 }, (_, i) => ({ lat: lat0 + ((lat1 - lat0) * i) / n, lon: lon0 + ((lon1 - lon0) * i) / n }));
+}
+
 const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: number }[] | Promise<{ lat: number; lon: number }[]> }> = {
   climb: { name: "Mountain road (made up, 14 km at 6 %)", line: () => climb(46.2, 10.9, 14, 0.5, () => 0.06) },
   hills: { name: "Rolling hills (made up, 12 km)", line: () => wander(43.47, 11.28, 12, 0.6) },
   alps: { name: "High mountains (made up, 12 km)", line: () => wander(46.54, 11.83, 12, 2.2) },
   coast: { name: "Hills over a flat coast (made up, 12 km)", line: () => wander(43.98, 10.27, 12, 2.6) },
   north: { name: "Northern hills (made up, 12 km)", line: () => wander(59.95, 10.9, 12, 0.8) },
+  shore: { name: "Along a sea shore (made up, straight, 9 km)", line: () => straight(36.541, 32.01, 36.495, 32.09) },
+  quay: { name: "On the land by a sea shore (made up, straight, 9 km)", line: () => straight(36.5455, 32.0156, 36.4995, 32.0956) },
   long: { name: "Long mountain road (made up, 60 km)", line: () => climb(46.2, 10.9, 60, 0.5, (s) => 0.055 * Math.sin(s / 2600), 11) },
 };
 
