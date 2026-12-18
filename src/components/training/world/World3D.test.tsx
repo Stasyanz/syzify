@@ -10,6 +10,8 @@ import {
   Mesh,
   NeutralToneMapping,
   NoToneMapping,
+  PCFShadowMap,
+  Vector3,
   PlaneGeometry,
   PointLight,
   ShaderMaterial,
@@ -390,6 +392,47 @@ it("lays the water at the sea's level, which a road below it moves down", async 
   const water = (renderer().scene as Scene).children.find((c: Object3D) => (c as { geometry?: { type: string } }).geometry?.type === "PlaneGeometry")!;
   expect(water.position.y).toBeCloseTo(-14.7, 5);
   expect(water.position.x).toBe(camera().position.x);
+});
+
+it("moves the sun's shadow box with the rider by whole texels of its map, and asks little slack of a shadow (#460)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const sun = (renderer().scene as Scene).children.find((c) => c instanceof DirectionalLight) as DirectionalLight;
+  // Half a metre of slack along the light left the ground behind a trunk lit; a lift of two texels keeps a roof clear of its own shadow.
+  expect(sun.shadow.bias * (sun.shadow.camera.far - sun.shadow.camera.near)).toBeCloseTo(-0.06, 9);
+  expect(sun.shadow.normalBias).toBeCloseTo(0.32, 9);
+  // The map is read the one soft way three has: another lets light through a shadow.
+  expect((renderer() as unknown as { shadowMap: { enabled: boolean; type: number } }).shadowMap).toEqual({ enabled: true, type: PCFShadowMap });
+  expect([sun.shadow.mapSize.x, sun.shadow.camera.right - sun.shadow.camera.left, sun.shadow.camera.far]).toEqual([2048, 320, 1200]);
+  /** Where a tree by the road falls on the shadow map, in texels, and where the box is aimed. */
+  const seen = () => {
+    sun.updateMatrixWorld();
+    sun.target.updateMatrixWorld();
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.updateMatrices(sun);
+    const at = new Vector3(7.3, 100.4, 90.1).applyMatrix4(sun.shadow.matrix);
+    return { u: at.x * 2048, v: at.y * 2048, aim: sun.target.position.clone(), from: sun.position.clone().sub(sun.target.position) };
+  };
+  const part = (n: number) => n - Math.floor(n);
+  const apart = (a: number, b: number) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
+  const first = seen();
+  let far = 0;
+  for (const distance of [103.33, 107.71, 119.05, 133.4]) {
+    view.rerender(<World3D points={points} window={span} rider={{ distance_m: distance, speed_kmh: 0 }} onFail={() => {}} />);
+    for (let i = 0; i < 40; i++) await step(16);
+    const now = seen();
+    // The tree is on the same part of a texel as it was; the light comes the same way, from 600 m off.
+    expect(apart(part(now.u), part(first.u))).toBeLessThan(1e-4);
+    expect(apart(part(now.v), part(first.v))).toBeLessThan(1e-4);
+    expect(now.from.distanceTo(first.from)).toBeLessThan(1e-6);
+    expect(now.from.length()).toBeCloseTo(600, 6);
+    // And the box is with the rider: no farther from them than a texel, 16 cm.
+    expect(now.aim.distanceTo(bike().position)).toBeLessThan(0.2);
+    far = Math.max(far, now.aim.distanceTo(first.aim));
+  }
+  expect(far).toBeGreaterThan(20);
 });
 
 it("keeps the rider to the right going north too, with the sky and the sun over them", async () => {

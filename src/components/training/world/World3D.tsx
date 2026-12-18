@@ -4,7 +4,7 @@ import {
   LinearToneMapping,
   NeutralToneMapping,
   NoToneMapping,
-  PCFSoftShadowMap,
+  PCFShadowMap,
   Color,
   DirectionalLight,
   Fog,
@@ -34,6 +34,7 @@ import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
+import { shadowAim } from "./shadow";
 import { NATURAL, housesAt, modelsUrl, type Style } from "./style";
 
 /** The chase camera: this far behind the rider and above the road, metres,
@@ -52,9 +53,24 @@ const LANE = 1.5;
 /** Shadows fall within this far of the rider, metres, on a map this wide, pixels. */
 const SHADOW_REACH = 160;
 const SHADOW_MAP = 2048;
+const SHADOW_TEXEL = (2 * SHADOW_REACH) / SHADOW_MAP;
+/** What takes a shadow asks for it this far off its own face, metres: two
+ * texels of the map, which is as wide as the map is read to soften an edge.
+ * Less, and a house's roof and walls, which cast and take shadows both, are
+ * striped with their own under a low sun; more, and a crown's shadow on the
+ * ground ends that much short (it was 0.6 m, #460). */
+const SHADOW_LIFT = 0.32;
+/** How much nearer the sun a thing must be to shade another, metres along the
+ * light: under a trunk's width, or the ground just behind a trunk is lit and
+ * the shadow begins a step away from it (#460). The shadow map counts it in
+ * parts of the box's depth. */
+const SHADOW_SLACK = 0.06;
+/** The shadow box begins this far from the sun's lamp and ends this far, metres. */
+const SHADOW_NEAR = 1;
+const SHADOW_DEEP = 1200;
 /** The sun's lamp stands this far from the rider, metres, where the style says the sun is. */
 const SUN_AWAY = 600;
-/** The light is set anew this often, ms: in a minute the sun moves a quarter of a degree. */
+/** The light is set anew this often, ms: in a minute the sun moves a quarter of a degree, in this a twelfth. */
 const RELIGHT_MS = 20_000;
 /** The lamps' light on the rider and on what is by them: one light carried
  * over the rider, as high as a lamp (a light per lamp would be a thousand).
@@ -181,7 +197,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     renderer.toneMapping = TONES[style.post.tone];
     renderer.toneMappingExposure = style.post.exposure;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = PCFSoftShadowMap;
+    renderer.shadowMap.type = PCFShadowMap;
     el.appendChild(renderer.domElement);
 
     const scene = new Scene();
@@ -194,9 +210,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const sunFrom = new Vector3(...style.light.sunFrom).normalize();
     sun.castShadow = true;
     sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
-    Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 1, far: 1200 });
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.6;
+    Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: SHADOW_NEAR, far: SHADOW_DEEP });
+    sun.shadow.bias = -SHADOW_SLACK / (SHADOW_DEEP - SHADOW_NEAR);
+    sun.shadow.normalBias = SHADOW_LIFT;
     scene.add(sun, sun.target);
     // The nearer the near plane, the worse depths are told apart far away:
     // at 0.5 m sheets 12 m apart flicker 10 km off, at 1 m ones 6 m apart.
@@ -378,9 +394,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       sea.position.x = camera.position.x;
       sea.position.y = ground.sea + SEA_SHEET;
       sea.position.z = camera.position.z;
-      // The sun's shadow box goes with the rider.
-      sun.target.position.set(here.x, here.y, here.z);
-      sun.position.set(here.x + sunFrom.x * SUN_AWAY, here.y + sunFrom.y * SUN_AWAY, here.z + sunFrom.z * SUN_AWAY);
+      // The sun's shadow box goes with the rider, by whole texels of its map: the shadows' edges stay where they are.
+      const [aimX, aimY, aimZ] = shadowAim([here.x, here.y, here.z], [sunFrom.x, sunFrom.y, sunFrom.z], SHADOW_TEXEL);
+      sun.target.position.set(aimX, aimY, aimZ);
+      sun.position.set(aimX + sunFrom.x * SUN_AWAY, aimY + sunFrom.y * SUN_AWAY, aimZ + sunFrom.z * SUN_AWAY);
       world.look(cx, cz);
       world.lamps.lit(night);
       lamp.intensity = world.lamps.count > 0 ? night * LAMP_POWER : 0;
