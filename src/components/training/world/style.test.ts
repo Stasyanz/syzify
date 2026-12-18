@@ -218,3 +218,39 @@ it("gives a course the houses of the region it lies in, or the style's own (#437
   expect(housesAt(two, 5, 35, 0)).toEqual(["wide"]);
   expect(housesAt({ ...models, regions: undefined }, 46.5, 11.8, 1500)).toBe(models.houses);
 });
+
+it("says what is wrong with a style's weather (#439)", () => {
+  const rain = NATURAL.weather!.rain!;
+  for (const [path, value] of [
+    ["weather.rain.clouds", 1.2],
+    ["weather.rain.clouds", undefined],
+    ["weather.rain.grey", -0.1],
+    ["weather.rain.dark", "very"],
+    ["weather.rain.sun", -1],
+    ["weather.rain.air", undefined],
+    ["weather.fog.veil", 2],
+    ["weather.fog.veil", "thick"],
+    ["weather.fog.fog", { near: 100, far: 100 }],
+    ["weather.fog.fog", { near: 100 }],
+    ["weather.fog.fog", null],
+    ["weather.rain.fall", { ...rain.fall, kind: "hail" }],
+    ["weather.rain.fall", { ...rain.fall, count: 0 }],
+    ["weather.rain.fall", { ...rain.fall, count: 12.5 }],
+    ["weather.rain.fall", { ...rain.fall, count: 20_001 }],
+    ["weather.rain.fall", { ...rain.fall, color: "grey" }],
+    ["weather.rain.fall", { ...rain.fall, opacity: 1.5 }],
+    ["weather.rain.fall", null],
+  ] as [string, unknown][]) {
+    expect(styleFaults(with_(path, value)), `${path} = ${JSON.stringify(value)}`).toEqual([path]);
+  }
+  // The most drops there may be, a sun no weaker for a weather, a veil of nothing and one of all the sky: no faults.
+  expect(styleFaults(with_("weather.rain.fall", { ...rain.fall, count: 20_000 }))).toEqual([]);
+  expect(styleFaults(with_("weather.cloudy", { clouds: 0, grey: 1, dark: 0, sun: 3, air: 0, veil: 0 }))).toEqual([]);
+  expect(styleFaults(with_("weather.cloudy.veil", 1))).toEqual([]);
+  // A style with no weather is clear always; one with a weather of no name the world knows, or that is nothing, is refused.
+  expect(styleFaults(with_("weather", undefined))).toEqual([]);
+  expect(styleFaults(with_("weather", {}))).toEqual([]);
+  for (const none of [5, [], null, "wet"]) expect(styleFaults(with_("weather", none))).toEqual(["weather"]);
+  expect(styleFaults(with_("weather", { clear: rain, hail: rain, rain: null, snow: 4, fog: { ...rain, sun: "none" } }))).toEqual(["weather.clear", "weather.hail", "weather.rain", "weather.snow", "weather.fog.sun"]);
+  expect(styleFaults(NATURAL)).toEqual([]);
+});

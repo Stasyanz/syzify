@@ -16,6 +16,7 @@ import {
   PointLight,
   type ShaderMaterial,
   Scene,
+  type Vector2,
   Vector3,
   WebGLRenderer,
 } from "three";
@@ -24,7 +25,7 @@ import { protocolBase } from "../../../lib/protocolUrl";
 import type { CourseSample } from "../../../lib/types";
 import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
-import { daylight } from "./daylight";
+import { daylight, type Daylight } from "./daylight";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
@@ -36,6 +37,7 @@ import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
 import { NATURAL, housesAt, modelsUrl, type Style } from "./style";
+import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
 
 /** The chase camera: this far behind the rider and above the road, metres,
  * looking at the road this far ahead. */
@@ -72,6 +74,12 @@ const SHADOW_DEEP = 1200;
 const SUN_AWAY = 600;
 /** The light is set anew this often, ms: in a minute the sun moves a quarter of a degree, in this a twelfth. */
 const RELIGHT_MS = 20_000;
+/** The clouds drift this fast over the sky's plane, a second (east, south): a cloud crosses the sky in some minutes. */
+const CLOUD_DRIFT: [number, number] = [0.006, 0.0025];
+/** The clouds hang this high over the eye, metres: a kilometre ridden moves them that much of the sky's plane. */
+const CLOUD_HIGH = 1500;
+/** The camera sees this much up and down, degrees. */
+const FOV = 58;
 /** The lamps' light on the rider and on what is by them: one light carried
  * over the rider, as high as a lamp (a light per lamp would be a thousand).
  * Its strength in full night, candela, and how far it reaches, metres. */
@@ -145,6 +153,9 @@ export interface World3DProps {
   /** The season (#438): the real one of the date at the course, or a picked
    * one. Left out: summer, the style as it is. A new one is a new world. */
   season?: SeasonPick;
+  /** The weather (#439): clouds, fog, rain or snow over the day's light.
+   * Left out: clear. It changes the air and not the world. */
+  weather?: Weather;
   /** What time it is (left out: the clock's). */
   clock?: () => Date;
   /** Fly the course at this speed, m/s, in place of the ride, and measure. */
@@ -154,7 +165,7 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, season, clock, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, season, weather, clock, fly, onFlown }: World3DProps) {
   // Whose data the world shows: the map's is credited once it is drawn from.
   const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -173,9 +184,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The clock is asked once: a new one given at a render is not a new day.
   }, [season, points]);
   const { worn, mild } = dressed;
-  // The time of day changes the light and not the world: read every frame.
-  const time = useRef({ daytime, clock });
-  time.current = { daytime, clock };
+  // The time of day and the weather change the light and not the world: read every frame.
+  const time = useRef({ daytime, weather, clock });
+  time.current = { daytime, weather, clock };
   const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() });
   useEffect(() => {
     report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() };
@@ -203,9 +214,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const scene = new Scene();
     const horizon = new Color(style.sky.horizon);
     scene.background = horizon;
-    scene.fog = new Fog(horizon, style.fog.near, style.fog.far);
-    const air = new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient);
-    scene.add(air);
+    const fog = new Fog(horizon, style.fog.near, style.fog.far);
+    scene.fog = fog;
+    const skyLight = new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient);
+    scene.add(skyLight);
     const sun = new DirectionalLight(style.light.sun, style.light.sunStrength);
     const sunFrom = new Vector3(...style.light.sunFrom).normalize();
     sun.castShadow = true;
@@ -216,7 +228,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     scene.add(sun, sun.target);
     // The nearer the near plane, the worse depths are told apart far away:
     // at 0.5 m sheets 12 m apart flicker 10 km off, at 1 m ones 6 m apart.
-    const camera = new PerspectiveCamera(58, 1, 1, 90_000);
+    const camera = new PerspectiveCamera(FOV, 1, 1, 90_000);
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
@@ -227,11 +239,26 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The sun over the middle of the course: across one course it stands the same to the eye.
     const place = points[Math.floor(points.length / 2)];
     let night = 0;
-    let lit: { daytime: Daytime; at: number } | null = null;
-    const relight = (picked: Daytime, now: number) => {
-      lit = { daytime: picked, at: now };
-      const when = whenFor(picked, time.current.clock?.() ?? new Date(), place.lat, place.lon);
-      const day = daylight(style, sunAt(when, place.lat, place.lon));
+    let lit: { daytime: Daytime | undefined; weather: Weather | undefined; at: number } | null = null;
+    let falls: (Falling & { of: Weather | undefined }) | null = null;
+    const blown = [0, 0];
+    /** The style's own light, the same always: what the world is lit by when it is not told the time. */
+    const still = (): Daylight => ({
+      sky: { horizon: new Color(style.sky.horizon), zenith: new Color(style.sky.zenith), glow: new Color(0, 0, 0), glowing: 0 },
+      air: { sky: new Color(style.light.sky), ground: new Color(style.light.ground), strength: style.light.ambient },
+      sun: { color: new Color(style.light.sun), strength: style.light.sunStrength, from: new Vector3(...style.light.sunFrom).normalize().toArray() },
+      sunAt: [0, 1, 0],
+      exposure: style.post.exposure,
+      night: 0,
+    });
+    const relight = (picked: Daytime | undefined, now: number) => {
+      const sort = time.current.weather;
+      lit = { daytime: picked, weather: sort, at: now };
+      const when = whenFor(picked ?? "now", time.current.clock?.() ?? new Date(), place.lat, place.lon);
+      const air = weathered(style, picked ? daylight(style, sunAt(when, place.lat, place.lon)) : still(), sort);
+      const day = air.day;
+      fog.near = air.fog.near;
+      fog.far = air.fog.far;
       // The horizon's colour is the background's and the sky's; the fog keeps its own copy.
       horizon.copy(day.sky.horizon);
       scene.fog!.color.copy(horizon);
@@ -240,14 +267,33 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       uniforms.glow.value.copy(day.sky.glow);
       uniforms.glowing.value = day.sky.glowing;
       uniforms.sunAt.value.set(...day.sunAt);
-      air.color.copy(day.air.sky);
-      air.groundColor.copy(day.air.ground);
-      air.intensity = day.air.strength;
+      uniforms.clouds.value = air.clouds.cover;
+      uniforms.cloudLit.value.copy(air.clouds.lit);
+      uniforms.cloudShade.value.copy(air.clouds.shade);
+      skyLight.color.copy(day.air.sky);
+      skyLight.groundColor.copy(day.air.ground);
+      skyLight.intensity = day.air.strength;
       sun.color.copy(day.sun.color);
       sun.intensity = day.sun.strength;
       sunFrom.set(...day.sun.from);
       renderer.toneMappingExposure = day.exposure;
       night = day.night;
+      // What falls is another weather's: the old rain goes, the new comes.
+      if (falls?.of !== sort) {
+        if (falls) {
+          scene.remove(falls.mesh);
+          falls.dispose();
+        }
+        const fall = sort && sort !== "clear" ? style.weather?.[sort]?.fall : undefined;
+        falls = fall ? { ...falling(fall), of: sort } : null;
+        if (falls) {
+          // Not seen until there is a world to fall in: while it is built nothing moves it.
+          falls.mesh.visible = false;
+          scene.add(falls.mesh);
+        }
+      }
+      falls?.light(air.fallLight);
+      sun.castShadow = air.shadows;
     };
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
     // After the sky, before all else: the world is drawn over the water.
@@ -330,7 +376,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const dtMs = now - last;
       last = now;
       const picked = time.current.daytime;
-      if (picked && (lit?.daytime !== picked || now - lit.at > RELIGHT_MS)) relight(picked, now);
+      const sort = time.current.weather;
+      // Told neither the time nor a weather, the world keeps the style's own light, set once.
+      const due = lit ? lit.daytime !== picked || lit.weather !== sort || (picked !== undefined && now - lit.at > RELIGHT_MS) : picked !== undefined || sort !== undefined;
+      if (due) relight(picked, now);
       if (!world) {
         renderer.render(scene, camera);
         return;
@@ -391,6 +440,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       camera.position.set(cx, camY, cz);
       camera.lookAt(here.x + fx * LOOK_AHEAD, here.y + 1.1, here.z + fz * LOOK_AHEAD);
       sky.position.copy(camera.position);
+      // The clouds hang over the land and not over the rider: they are left behind as the rider goes, and drift.
+      blown[0] += CLOUD_DRIFT[0] * dt;
+      blown[1] += CLOUD_DRIFT[1] * dt;
+      ((sky.material as ShaderMaterial).uniforms.drift.value as Vector2).set(blown[0] + camera.position.x / CLOUD_HIGH, blown[1] + camera.position.z / CLOUD_HIGH);
+      if (falls) {
+        falls.mesh.visible = true;
+        falls.fall(camera.position, dt);
+        (falls.mesh.material as ShaderMaterial).uniforms.scale.value = flakeScale(renderer.domElement.height, FOV);
+      }
       sea.position.x = camera.position.x;
       sea.position.y = ground.sea + SEA_SHEET;
       sea.position.z = camera.position.z;
@@ -459,6 +517,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       watch.disconnect();
       world?.dispose();
       model.dispose();
+      falls?.dispose();
       // The console's hook does not keep a closed world's terrain and meshes.
       const hooks = globalThis as { __world?: World | null };
       if (hooks.__world === world) delete hooks.__world;

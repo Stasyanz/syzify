@@ -7,10 +7,12 @@ import {
   HemisphereLight,
   LightShadow,
   LinearToneMapping,
+  LineSegments,
   Mesh,
   NeutralToneMapping,
   NoToneMapping,
   PCFShadowMap,
+  Points,
   Vector3,
   PlaneGeometry,
   PointLight,
@@ -1027,4 +1029,176 @@ it("asks for no season of a course with no points (#438)", async () => {
   render(<World3D points={[]} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} season="now" />);
   await settle();
   expect(asked).not.toHaveBeenCalled();
+});
+
+const sunLight = () => (renderer().scene as Scene).children.find((c) => c instanceof DirectionalLight) as DirectionalLight;
+/** What falls in the view's scene, if anything does. */
+const fallen = () => (renderer().scene as Scene).children.filter((c): c is LineSegments | Points => c instanceof LineSegments || c instanceof Points);
+
+it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and what falls about the eye (#439)", async () => {
+  builds(fakeWorld());
+  const built = vi.fn(h.build);
+  h.build = built;
+  const at = () => new Date("2026-06-21T03:00:00Z");
+  const show = (weather?: "clear" | "cloudy" | "fog" | "rain" | "snow", daytime: "noon" | "night" | undefined = "noon") => (
+    <World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime={daytime} weather={weather} clock={at} />
+  );
+  const view = render(show("clear"));
+  await settle();
+  await step(16);
+  // Clear: the day as it is, no clouds, nothing falling, the sun casting shadows.
+  expect(sunLight().castShadow).toBe(true);
+  const clear = look();
+  expect(clear).toMatchObject({ background: "#c3d6e6", fog: ["#c3d6e6", 1500, 30_000], sun: ["#fff0d8", 2.6] });
+  expect(dome().uniforms.clouds.value).toBe(0);
+  expect(fallen()).toEqual([]);
+
+  view.rerender(show("rain"));
+  await step(16);
+  const rain = NATURAL.weather!.rain!;
+  const wet = look();
+  // Greyer, the fog near, the sun all but gone and the sky's light a little less; the sun stands where it stood.
+  expect(wet.fog.slice(1)).toEqual([rain.fog!.near, rain.fog!.far]);
+  expect(wet.fog[0]).toBe(wet.background);
+  expect(wet.background).not.toBe(clear.background);
+  expect(wet.dome[0]).toBe(wet.background);
+  expect(wet.sun[1]).toBeCloseTo(2.6 * rain.sun, 9);
+  expect(wet.sky[2]).toBeCloseTo(1.25 * rain.air, 9);
+  expect(wet.sunFrom).toEqual(clear.sunFrom);
+  expect(wet.exposure).toBe(clear.exposure);
+  expect(dome().uniforms.clouds.value).toBe(1);
+  const hex = (name: string) => (dome().uniforms[name].value as Color).getHexString();
+  expect(hex("cloudLit")).not.toBe(hex("cloudShade"));
+  // The rain, about the camera, falling.
+  expect(fallen().length).toBe(1);
+  const drops = fallen()[0];
+  expect(drops).toBeInstanceOf(LineSegments);
+  expect(drops.geometry.getAttribute("position").count).toBe(rain.fall!.count * 2);
+  expect(drops.position.equals(camera().position)).toBe(true);
+  expect(drops.visible).toBe(true);
+  // By day it is seen wholly; and so little of the sun is left that nothing casts a shadow.
+  expect((drops.material as ShaderMaterial).uniforms.light.value).toBe(1);
+  expect(sunLight().castShadow).toBe(false);
+  const shift = () => ((drops.material as ShaderMaterial).uniforms.shift.value as Vector3).clone();
+  const before = shift();
+  const cloudsAt = (dome().uniforms.drift.value as { x: number; y: number }).x;
+  await step(100);
+  // A tenth of a second: 1.1 m down, and the clouds a little on.
+  expect(((before.y - shift().y + 36) % 36)).toBeCloseTo(1.1, 4);
+  expect((dome().uniforms.drift.value as { x: number; y: number }).x - cloudsAt).toBeCloseTo(0.0006, 9);
+  expect((dome().uniforms.drift.value as { x: number; y: number }).y - camera().position.z / 1500).toBeCloseTo(0.00033, 9);
+  // The clouds hang over the land: over the eye they are as far on as the eye has come, 1500 m to one of the sky's plane.
+  expect((dome().uniforms.drift.value as { x: number; y: number }).x - camera().position.x / 1500).toBeCloseTo(0.000792, 9);
+  expect(Math.abs(camera().position.z)).toBeGreaterThan(1);
+  // A flake's size is the view's: the canvas is 150 px high here.
+  expect((drops.material as ShaderMaterial).uniforms.scale.value).toBeCloseTo((0.07 * renderer().domElement.height) / (2 * Math.tan((29 * Math.PI) / 180)), 6);
+
+  // Another weather: the rain goes, freed, and the snow comes. The world is not built again.
+  const freed = vi.spyOn(drops.geometry, "dispose");
+  view.rerender(show("snow"));
+  await step(16);
+  expect(freed).toHaveBeenCalledTimes(1);
+  expect(fallen().length).toBe(1);
+  expect(fallen()[0]).toBeInstanceOf(Points);
+  expect(fallen()[0].geometry.getAttribute("position").count).toBe(NATURAL.weather!.snow!.fall!.count);
+  expect(look().fog.slice(1)).toEqual([40, 1800]);
+  // The same weather at the next frames, and at the light's next setting, keeps its snow.
+  const flakes = fallen()[0];
+  await step(21_000);
+  expect(fallen()[0]).toBe(flakes);
+
+  // A fog: nothing falls, and the sky, clouds and all, is the fog's colour.
+  view.rerender(show("fog"));
+  await step(16);
+  expect(fallen()).toEqual([]);
+  expect(look().fog.slice(1)).toEqual([15, 380]);
+  expect([look().dome[1], `#${hex("cloudLit")}`, `#${hex("cloudShade")}`]).toEqual([look().background, look().background, look().background]);
+
+  // Clouds with the sun between them: its glow is seen at night's edge no less, and the fog is the style's.
+  view.rerender(show("cloudy"));
+  await step(16);
+  expect(dome().uniforms.clouds.value).toBe(0.55);
+  expect(look().fog.slice(1)).toEqual([1500, 30_000]);
+  expect(look().sun[1]).toBeCloseTo(2.6 * 0.7, 9);
+  expect(sunLight().castShadow).toBe(true);
+
+  // At night the weather is the night's: the lamps are lit as on a clear one.
+  view.rerender(show("rain", "night"));
+  await step(16);
+  expect(lampLight().intensity).toBeGreaterThan(0);
+  expect(fallen().length).toBe(1);
+  // And the rain has no light of its own: an eighth of what it is by day.
+  expect((fallen()[0].material as ShaderMaterial).uniforms.light.value).toBeCloseTo(0.12, 9);
+  // The same rain at noon is seen wholly again.
+  view.rerender(show("rain"));
+  await step(16);
+  expect((fallen()[0].material as ShaderMaterial).uniforms.light.value).toBe(1);
+
+  // Clear again: as it was.
+  view.rerender(show("clear"));
+  await step(16);
+  expect(look()).toEqual(clear);
+  expect(dome().uniforms.clouds.value).toBe(0);
+  expect(fallen()).toEqual([]);
+  expect(built).toHaveBeenCalledTimes(1);
+});
+
+it("lays a weather over the style's own light when not told the time, and lifts it when told none; what fell is freed with the view (#439)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const plain = look();
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} weather="snow" />);
+  await step(16);
+  const snowy = look();
+  // The style's sun, where the style has it, and no night.
+  expect(snowy.sunFrom).toEqual(plain.sunFrom);
+  expect(snowy.sun[1]).toBeCloseTo(2.6 * NATURAL.weather!.snow!.sun, 9);
+  expect(snowy.sky[2]).toBeCloseTo(1.25 * NATURAL.weather!.snow!.air, 9);
+  expect(snowy.fog.slice(1)).toEqual([40, 1800]);
+  expect(snowy.exposure).toBe(1);
+  expect(lampLight().intensity).toBe(0);
+  expect(dome().uniforms.glowing.value).toBe(0);
+  expect(fallen().length).toBe(1);
+  // Not set anew while nothing changes: the style's light does not move with the clock.
+  const flakes = fallen()[0];
+  await step(21_000);
+  expect(fallen()[0]).toBe(flakes);
+  // Told no weather again: the style's own light, as at first.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await step(16);
+  expect(look()).toEqual(plain);
+  expect(fallen()).toEqual([]);
+  // A style whose picture is lighter than as drawn keeps that under a weather too.
+  const bright = { ...NATURAL, post: { ...NATURAL.post, exposure: 1.4 } };
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} weather="snow" style={bright} />);
+  await settle();
+  await step(16);
+  expect(look().exposure).toBe(1.4);
+  // A weather the style has not is clear.
+  const { weather: _none, ...dry } = NATURAL;
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} weather="rain" style={dry} />);
+  await settle();
+  await step(16);
+  expect(fallen()).toEqual([]);
+  expect(look().fog.slice(1)).toEqual([1500, 30_000]);
+  // Closed in the rain: the rain is freed.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} weather="rain" />);
+  await settle();
+  await step(16);
+  const freed = vi.spyOn(fallen()[0].material as ShaderMaterial, "dispose");
+  view.unmount();
+  expect(freed).toHaveBeenCalledTimes(1);
+});
+
+it("shows no rain while the world is built: nothing lets it fall yet (#439)", async () => {
+  h.build = () => new Promise(() => {});
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} weather="rain" />);
+  await settle();
+  await step(16);
+  await step(16);
+  // The rain's light and sky are there, the rain itself is not seen.
+  expect(dome().uniforms.clouds.value).toBe(1);
+  expect(fallen().map((f) => f.visible)).toEqual([false]);
 });

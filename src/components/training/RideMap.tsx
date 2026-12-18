@@ -14,6 +14,7 @@ import { useSimTrack } from "./useSimTrack";
 import type { World3DProps } from "./world/World3D";
 import type { SeasonPick } from "./world/seasons";
 import type { Daytime } from "./world/sun";
+import type { Weather } from "./world/weather";
 
 // MapLibre is big, and most rides never open it.
 const Course3D = lazy((): Promise<{ default: ComponentType<Course3DProps> }> => import("./Course3D").catch(notLoaded));
@@ -61,11 +62,14 @@ function useWorldSpike(view3d: boolean): boolean {
 
 const DAYTIME_KEY = "syzify.world.daytime";
 const SEASON_KEY = "syzify.world.season";
+const WEATHER_KEY = "syzify.world.weather";
 /** The times of day T goes through, in turn. Listed here and not with the
  * sun's own code: that is the world's, and a release build has none of it. */
 const DAYTIMES: Daytime[] = ["now", "morning", "noon", "sunset", "night"];
 /** The seasons Y goes through, in turn (#438). */
 const SEASONS: SeasonPick[] = ["now", "spring", "summer", "autumn", "winter"];
+/** The weathers U goes through, in turn (#439). */
+const WEATHERS: Weather[] = ["clear", "cloudy", "fog", "rain", "snow"];
 /** How long a newly made pick is named, ms. */
 const SAY_PICK_MS = 3000;
 
@@ -73,20 +77,22 @@ const SAY_PICK_MS = 3000;
 const PICKS = {
   daytime: { letter: "t", key: DAYTIME_KEY, all: DAYTIMES as string[] },
   season: { letter: "y", key: SEASON_KEY, all: SEASONS as string[] },
+  weather: { letter: "u", key: WEATHER_KEY, all: WEATHERS as string[] },
 };
 type Picked = keyof typeof PICKS;
 const PICKED = Object.keys(PICKS) as Picked[];
 
 /** The world's time of day and its season (#438): the real ones unless the
- * rider picked another, with T and with Y, and the picks are kept. `said`
- * names the one picked last, for a moment after the pick. */
-function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; said: Picked | null } {
+ * rider picked another, with T and with Y; and its weather (#439), clear
+ * unless picked, with U. The picks are kept. `said` names the one picked
+ * last, for a moment after the pick. */
+function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; weather: Weather; said: Picked | null } {
   const [picks, setPicks] = useState(() => {
     const kept = (what: Picked) => {
       const was = localStorage.getItem(PICKS[what].key);
       return was && PICKS[what].all.includes(was) ? was : PICKS[what].all[0];
     };
-    return { daytime: kept("daytime") as Daytime, season: kept("season") as SeasonPick };
+    return { daytime: kept("daytime") as Daytime, season: kept("season") as SeasonPick, weather: kept("weather") as Weather };
   });
   // A new object at every pick: the moment is counted from the last one.
   const [said, setSaid] = useState<{ what: Picked } | null>(null);
@@ -159,7 +165,7 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const view3d = useRideViewStore((s) => s.view3d) && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
   const world = useWorldSpike(view3d && failed === null);
-  const { daytime, season, said } = useWorldPicks(world);
+  const { daytime, season, weather, said } = useWorldPicks(world);
   const satellite = useSatellite(view3d && failed === null && !world);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
@@ -169,10 +175,14 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
     return (
       <div className="relative" style={{ height }}>
         <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
-          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} season={season} />
+          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} season={season} weather={weather} />
           {said && (
             <p className="pointer-events-none absolute left-1/2 top-3 z-10 m-0 -translate-x-1/2 rounded bg-black/55 px-3 py-1 text-sm text-white" role="status">
-              {said === "season" ? t("training.world.season", { which: t(`training.world.season.${season}`) }) : t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
+              {said === "season"
+                ? t("training.world.season", { which: t(`training.world.season.${season}`) })
+                : said === "weather"
+                  ? t("training.world.weather", { which: t(`training.world.weather.${weather}`) })
+                  : t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
             </p>
           )}
         </Suspense>

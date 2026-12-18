@@ -63,6 +63,33 @@ export interface SeasonLook {
   frost?: Rgb;
 }
 
+/** What falls in a weather: how many drops or flakes about the eye, their colour and how much of it is seen. */
+export interface Fall {
+  kind: "rain" | "snow";
+  count: number;
+  color: string;
+  opacity: number;
+}
+
+/** How a weather changes the world (#439): the day's light and sky are the
+ * style's own, and a weather is laid over them. `clouds`: how much of the
+ * sky they cover, 0…1. `grey`: how far the colours of the sky and of the
+ * light go to grey, 0…1. `dark`: how dark the clouds are underneath, 0…1.
+ * `sun` and `air`: what the sun's light and the sky's are multiplied by.
+ * `veil`: how far all the sky, its clouds too, goes to the colour of its
+ * edge, 0…1 (none if left out): a fog hides the sky. `fog`: the fog in
+ * it, if not the style's. `fall`: what falls. */
+export interface WeatherLook {
+  clouds: number;
+  grey: number;
+  dark: number;
+  sun: number;
+  air: number;
+  veil?: number;
+  fog?: { near: number; far: number };
+  fall?: Fall;
+}
+
 /** A part of the earth where the houses are others (#437): the boxes it
  * lies in (south, north, west, east, degrees), how high a course must lie
  * there, metres on average, if that matters, and the houses' models. */
@@ -123,6 +150,8 @@ export interface Style {
   buildings: BuildingLook;
   /** The seasons other than summer (#438); one left out is drawn as summer. */
   seasons?: { spring?: SeasonLook; autumn?: SeasonLook; winter?: SeasonLook };
+  /** The weathers other than clear (#439); one left out is drawn as clear. */
+  weather?: { cloudy?: WeatherLook; fog?: WeatherLook; rain?: WeatherLook; snow?: WeatherLook };
   /** Left out or null: trees and houses by rule, as the spike drew them. */
   models?: StyleModels | null;
 }
@@ -146,8 +175,13 @@ export function modelsUrl(style: Style): string | null {
 
 const GROUND = ["grassA", "grassB", "dry", "rock", "snow", "verge", "sand", "forest", "fieldA", "fieldB", "lawn", "yard", "marsh", "water"];
 const SEASONS = ["spring", "autumn", "winter"];
+const WEATHERS = ["cloudy", "fog", "rain", "snow"];
+const FALLS = ["rain", "snow"];
+/** No more drops than this: each is drawn every frame. */
+const MOST_FALL = 20_000;
 const TONES = ["neutral", "aces", "linear", "none"];
 const isNumber = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const isShare = (v: unknown) => isNumber(v) && (v as number) >= 0 && (v as number) <= 1;
 const isRgb = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(isNumber);
 const isRgbs = (v: unknown, atLeast: number) => Array.isArray(v) && v.length >= atLeast && v.every(isRgb);
 const isHex = (v: unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
@@ -198,6 +232,22 @@ export function styleFaults(style: Style): string[] {
     need(look.leaves === undefined || isRgbs(look.leaves, 1), `${at}.leaves`);
     need(look.bare === undefined || typeof look.bare === "boolean", `${at}.bare`);
     need(look.frost === undefined || isRgb(look.frost), `${at}.frost`);
+  }
+  const weathers = style.weather as unknown;
+  need(weathers === undefined || (!!weathers && typeof weathers === "object" && !Array.isArray(weathers)), "weather");
+  for (const [name, look] of Object.entries((weathers && typeof weathers === "object" && !Array.isArray(weathers) ? weathers : {}) as Record<string, Part | null>)) {
+    const at = `weather.${name}`;
+    if (!WEATHERS.includes(name) || !look || typeof look !== "object") {
+      faults.push(at);
+      continue;
+    }
+    for (const key of ["clouds", "grey", "dark"]) need(isShare(look[key]), `${at}.${key}`);
+    for (const key of ["sun", "air"]) need(isNumber(look[key]) && (look[key] as number) >= 0, `${at}.${key}`);
+    need(look.veil === undefined || isShare(look.veil), `${at}.veil`);
+    const fog = look.fog as Part | undefined;
+    need(fog === undefined || (!!fog && isNumber(fog.near) && isNumber(fog.far) && (fog.far as number) > (fog.near as number)), `${at}.fog`);
+    const fall = look.fall as Part | undefined;
+    need(fall === undefined || (!!fall && FALLS.includes(fall.kind as string) && Number.isInteger(fall.count) && (fall.count as number) > 0 && (fall.count as number) <= MOST_FALL && isHex(fall.color) && isShare(fall.opacity)), `${at}.fall`);
   }
   if (style.models) {
     need(typeof s.models!.file === "string", "models.file");

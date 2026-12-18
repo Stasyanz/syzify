@@ -17,6 +17,7 @@ import {
   SRGBColorSpace,
   ShaderMaterial,
   SphereGeometry,
+  Vector2,
   Vector3,
   type Material,
 } from "three";
@@ -490,18 +491,44 @@ export function plant(model: BufferGeometry, material: Material, trees: Tree[], 
   return mesh;
 }
 
+/** Clouds as the sky's shader draws them: four layers of soft noise over
+ * the plane the sky is taken for, 0…1 at a place of it. The noise's dice
+ * are thrown without a sine: a sine of a large number is not the same on
+ * every graphics card, and after hours of drifting gives stripes on some. */
+const CLOUDS =
+  "float cloudHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n" +
+  "float cloudNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(cloudHash(i), cloudHash(i + vec2(1.0, 0.0)), f.x), mix(cloudHash(i + vec2(0.0, 1.0)), cloudHash(i + vec2(1.0, 1.0)), f.x), f.y); }\n" +
+  "float cloudy(vec2 p) { float v = 0.0; float a = 0.5; for (int k = 0; k < 4; k++) { v += a * cloudNoise(p); p = p * 2.03 + 17.0; a *= 0.5; } return v / 0.9375; }\n";
+
 /** The sky: a dome, pale at the horizon (the fog's color) and blue above,
  * and `glow` around where the sun stands, as much of it as `glowing` says
- * (the uniforms of those names: none until told). */
+ * (the uniforms of those names: none until told). Clouds over `clouds` of
+ * it (#439), `cloudLit` above and `cloudShade` underneath, moved by `drift`
+ * over the sky's plane: none until told likewise. */
 export function skyDome(horizon: Color, zenith: Color): Mesh {
   const material = new ShaderMaterial({
     side: BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { horizon: { value: horizon }, zenith: { value: zenith }, glow: { value: new Color(0, 0, 0) }, glowing: { value: 0 }, sunAt: { value: new Vector3(0, 1, 0) } },
+    uniforms: {
+      horizon: { value: horizon },
+      zenith: { value: zenith },
+      glow: { value: new Color(0, 0, 0) },
+      glowing: { value: 0 },
+      sunAt: { value: new Vector3(0, 1, 0) },
+      // The clouds (#439): how much of the sky they cover, their colours above and underneath, and how far they have drifted.
+      clouds: { value: 0 },
+      cloudLit: { value: new Color(1, 1, 1) },
+      cloudShade: { value: new Color(0.6, 0.6, 0.6) },
+      drift: { value: new Vector2() },
+    },
     vertexShader: "varying vec3 dir; void main() { dir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
     fragmentShader:
-      "uniform vec3 horizon; uniform vec3 zenith; uniform vec3 glow; uniform float glowing; uniform vec3 sunAt; varying vec3 dir; void main() { vec3 d = normalize(dir); float h = clamp(d.y, 0.0, 1.0); vec3 sky = mix(horizon, zenith, pow(h, 0.55)); float near = pow(max(dot(d, sunAt), 0.0), 6.0) * (1.0 - h); gl_FragColor = vec4(mix(sky, glow, glowing * near * 0.8), 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
+      "uniform vec3 horizon; uniform vec3 zenith; uniform vec3 glow; uniform float glowing; uniform vec3 sunAt; uniform float clouds; uniform vec3 cloudLit; uniform vec3 cloudShade; uniform vec2 drift; varying vec3 dir;\n" +
+      CLOUDS +
+      "void main() { vec3 d = normalize(dir); float h = clamp(d.y, 0.0, 1.0); vec3 sky = mix(horizon, zenith, pow(h, 0.55)); float near = pow(max(dot(d, sunAt), 0.0), 6.0) * (1.0 - h); sky = mix(sky, glow, glowing * near * 0.8);\n" +
+      "  if (clouds > 0.0 && d.y > 0.0) { float n = cloudy(d.xz / (d.y + 0.14) * 1.3 + drift); float edge = mix(0.74, 0.16, clouds); float there = smoothstep(edge - 0.13, edge + 0.13, n) * smoothstep(0.0, 0.1, d.y); sky = mix(sky, mix(cloudLit, cloudShade, smoothstep(edge, edge + 0.4, n)), there); }\n" +
+      "  gl_FragColor = vec4(sky, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
   });
   const mesh = new Mesh(new SphereGeometry(1, 24, 12), material);
   mesh.frustumCulled = false;

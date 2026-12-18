@@ -76,6 +76,28 @@
       [0.9, 0.92, 0.94]
     ]
   },
+  "weather": {
+    "cloudy": { "clouds": 0.55, "grey": 0.25, "dark": 0.15, "sun": 0.7, "air": 1.05 },
+    "fog": { "clouds": 1, "grey": 0.8, "dark": 0.1, "sun": 0.12, "air": 1.25, "veil": 1, "fog": { "near": 15, "far": 380 } },
+    "rain": {
+      "clouds": 1,
+      "grey": 0.75,
+      "dark": 0.7,
+      "sun": 0.08,
+      "air": 0.95,
+      "fog": { "near": 60, "far": 3200 },
+      "fall": { "kind": "rain", "count": 5000, "color": "#b9c6d6", "opacity": 0.32 }
+    },
+    "snow": {
+      "clouds": 1,
+      "grey": 0.7,
+      "dark": 0.3,
+      "sun": 0.12,
+      "air": 1.15,
+      "fog": { "near": 40, "far": 1800 },
+      "fall": { "kind": "snow", "count": 4500, "color": "#ffffff", "opacity": 0.9 }
+    }
+  },
   "seasons": {
     "spring": {
       "ground": {

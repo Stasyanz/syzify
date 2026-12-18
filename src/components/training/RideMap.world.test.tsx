@@ -9,8 +9,8 @@ vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolve
 vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
 vi.mock("./Course3D", () => ({ default: () => <div data-testid="course-3d" /> }));
 vi.mock("./world/World3D", () => ({
-  default: ({ rider, fill, onFail, daytime, season }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string; season?: string }) => (
-    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} data-season={season} onClick={() => onFail("no WebGL")} />
+  default: ({ rider, fill, onFail, daytime, season, weather }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string; season?: string; weather?: string }) => (
+    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} data-season={season} data-weather={weather} onClick={() => onFail("no WebGL")} />
   ),
 }));
 
@@ -194,6 +194,51 @@ it("Y picks the world's season, round and round, names the pick and keeps it; th
   expect(screen.queryByRole("status")).not.toBeNull();
   act(() => void vi.advanceTimersByTime(1));
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("U picks the world's weather, round and round, names the pick and keeps it (#439)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  show();
+  press("u");
+  expect(localStorage.getItem("syzify.world.weather")).toBeNull();
+  press("w");
+  // Clear unless picked.
+  expect((await screen.findByTestId("world")).dataset.weather).toBe("clear");
+  vi.useFakeTimers();
+  press("u", { repeat: true });
+  press("u", { ctrlKey: true });
+  expect(screen.getByTestId("world").dataset.weather).toBe("clear");
+  const seen: (string | undefined)[] = [];
+  const said: (string | null)[] = [];
+  for (let i = 0; i < 5; i++) {
+    press(i % 2 ? "U" : "u");
+    seen.push(screen.getByTestId("world").dataset.weather);
+    said.push(screen.getByRole("status").textContent);
+  }
+  expect(seen).toEqual(["cloudy", "fog", "rain", "snow", "clear"]);
+  expect(said).toEqual(["cloudy", "fog", "rain", "snow", "clear"].map((which) => `Weather: ${which}. U changes it.`));
+  expect(localStorage.getItem("syzify.world.weather")).toBe("clear");
+  press("u");
+  expect(localStorage.getItem("syzify.world.weather")).toBe("cloudy");
+  // The time of day and the season are not touched by it, and a season picked after is the one named.
+  expect([screen.getByTestId("world").dataset.daytime, screen.getByTestId("world").dataset.season]).toEqual(["now", "now"]);
+  press("y");
+  expect(screen.getByRole("status").textContent).toBe("Season: spring. Y changes it.");
+  expect(screen.getByTestId("world").dataset.weather).toBe("cloudy");
+  act(() => void vi.advanceTimersByTime(3000));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("opens the world in the weather picked before, and clear when what was kept is no weather (#439)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  localStorage.setItem("syzify.world.weather", "snow");
+  const view = show();
+  press("w");
+  expect((await screen.findByTestId("world")).dataset.weather).toBe("snow");
+  view.unmount();
+  localStorage.setItem("syzify.world.weather", "hail");
+  show();
+  expect((await screen.findByTestId("world")).dataset.weather).toBe("clear");
 });
 
 it("opens the world in the season picked before, and in the date's when what was kept is no season", async () => {

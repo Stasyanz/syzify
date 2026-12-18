@@ -238,6 +238,18 @@ it("makes the sky a dome seen from inside, drawn first", () => {
   const uniforms = (sky.material as unknown as { uniforms: Record<string, { value: unknown }> }).uniforms;
   expect(uniforms.glowing.value).toBe(0);
   expect((uniforms.glow.value as Color).getHexString()).toBe("000000");
+  // And no clouds until it tells of a weather (#439): the shader draws none where there are none, nor under the horizon.
+  expect(uniforms.clouds.value).toBe(0);
+  expect((uniforms.drift.value as { toArray(): number[] }).toArray()).toEqual([0, 0]);
+  expect(Object.keys(uniforms).sort()).toEqual(["cloudLit", "cloudShade", "clouds", "drift", "glow", "glowing", "horizon", "sunAt", "zenith"]);
+  const clouded = (sky.material as unknown as { fragmentShader: string }).fragmentShader;
+  expect(clouded).toContain("if (clouds > 0.0 && d.y > 0.0)");
+  expect(clouded).toContain("cloudy(d.xz / (d.y + 0.14) * 1.3 + drift)");
+  // The more of the sky they cover, the lower the noise that is a cloud.
+  expect(clouded).toContain("mix(0.74, 0.16, clouds)");
+  for (const name of ["cloudHash", "cloudNoise", "cloudy"]) expect(clouded).toContain(`float ${name}(vec2 p)`);
+  // Its dice are thrown without a sine: a sine of a large number differs between graphics cards.
+  expect(clouded).not.toMatch(/\bsin\(/);
   expect((uniforms.sunAt.value as { toArray: () => number[] }).toArray()).toEqual([0, 1, 0]);
   expect((uniforms.horizon.value as Color).getHexString()).toBe("c3d6e6");
   const shader = (sky.material as unknown as { fragmentShader: string }).fragmentShader;
