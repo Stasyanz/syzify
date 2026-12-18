@@ -12,6 +12,7 @@ import { isLetterKey, isRideKey } from "./gearKeys";
 import { satelliteRefusalText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
 import type { World3DProps } from "./world/World3D";
+import type { Daytime } from "./world/sun";
 
 // MapLibre is big, and most rides never open it.
 const Course3D = lazy((): Promise<{ default: ComponentType<Course3DProps> }> => import("./Course3D").catch(notLoaded));
@@ -55,6 +56,45 @@ function useWorldSpike(view3d: boolean): boolean {
     return () => window.removeEventListener("keydown", onKey);
   }, [view3d]);
   return on && view3d;
+}
+
+const DAYTIME_KEY = "syzify.world.daytime";
+/** The times of day T goes through, in turn. Listed here and not with the
+ * sun's own code: that is the world's, and a release build has none of it. */
+const DAYTIMES: Daytime[] = ["now", "morning", "noon", "sunset", "night"];
+/** How long a newly picked time of day is named, ms. */
+const SAY_DAYTIME_MS = 3000;
+
+/** The world's time of day (#438): the real one unless the rider picked
+ * another with T, and the pick is kept. `said` is true for a moment after
+ * a pick, to name it. */
+function useDaytime(world: boolean): { daytime: Daytime; said: boolean } {
+  const [daytime, setDaytime] = useState<Daytime>(() => {
+    const kept = localStorage.getItem(DAYTIME_KEY) as Daytime | null;
+    return kept && DAYTIMES.includes(kept) ? kept : "now";
+  });
+  const [said, setSaid] = useState(false);
+  useEffect(() => {
+    if (!world) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isLetterKey(e, "t") || e.repeat || !isRideKey(e)) return;
+      e.preventDefault();
+      setDaytime((was) => {
+        const next = DAYTIMES[(DAYTIMES.indexOf(was) + 1) % DAYTIMES.length];
+        localStorage.setItem(DAYTIME_KEY, next);
+        return next;
+      });
+      setSaid(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [world]);
+  useEffect(() => {
+    if (!said) return;
+    const id = setTimeout(() => setSaid(false), SAY_DAYTIME_MS);
+    return () => clearTimeout(id);
+  }, [said, daytime]);
+  return { daytime, said: said && world };
 }
 
 /** How long a satellite key refused is said, ms: long enough to read between
@@ -101,6 +141,7 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const view3d = useRideViewStore((s) => s.view3d) && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
   const world = useWorldSpike(view3d && failed === null);
+  const { daytime, said } = useDaytime(world);
   const satellite = useSatellite(view3d && failed === null && !world);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
@@ -108,9 +149,16 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const height = fill ? "100%" : undefined;
   if (world) {
     return (
-      <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
-        <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} />
-      </Suspense>
+      <div className="relative" style={{ height }}>
+        <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
+          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} />
+          {said && (
+            <p className="pointer-events-none absolute left-1/2 top-3 z-10 m-0 -translate-x-1/2 rounded bg-black/55 px-3 py-1 text-sm text-white" role="status">
+              {t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
+            </p>
+          )}
+        </Suspense>
+      </div>
     );
   }
   if (view3d && failed === null) {

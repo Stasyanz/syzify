@@ -13,6 +13,8 @@ import {
   MeshLambertMaterial,
   PerspectiveCamera,
   PlaneGeometry,
+  PointLight,
+  type ShaderMaterial,
   Scene,
   Vector3,
   WebGLRenderer,
@@ -22,12 +24,15 @@ import { protocolBase } from "../../../lib/protocolUrl";
 import type { CourseSample } from "../../../lib/types";
 import { followDistance, riderDistance } from "../courseCamera";
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
+import { daylight } from "./daylight";
 import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
+import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
+import { sunAt, whenFor, type Daytime } from "./sun";
 import { NATURAL, modelsUrl, type Style } from "./style";
 
 /** The chase camera: this far behind the rider and above the road, metres,
@@ -48,6 +53,13 @@ const SHADOW_REACH = 160;
 const SHADOW_MAP = 2048;
 /** The sun's lamp stands this far from the rider, metres, where the style says the sun is. */
 const SUN_AWAY = 600;
+/** The light is set anew this often, ms: in a minute the sun moves a quarter of a degree. */
+const RELIGHT_MS = 20_000;
+/** The lamps' light on the rider and on what is by them: one light carried
+ * over the rider, as high as a lamp (a light per lamp would be a thousand).
+ * Its strength in full night, candela, and how far it reaches, metres. */
+const LAMP_POWER = 60;
+const LAMP_REACH = 32;
 /** The rider's lean and climb reach the road's at this rate, 1/s. */
 const TILT_RATE = 4;
 /** What a style's `post.tone` names. */
@@ -110,6 +122,11 @@ export interface World3DProps {
   /** The bytes of a style's file of models (left out: the app's own bundle);
    * null for trees and buildings by rule. */
   fetchModels?: ((url: string) => Promise<ArrayBuffer>) | null;
+  /** The time of day (#438): the real one over the course, or a picked one of
+   * its day. Left out: the style's own light, the same always. */
+  daytime?: Daytime;
+  /** What time it is (left out: the clock's). */
+  clock?: () => Date;
   /** Fly the course at this speed, m/s, in place of the ride, and measure. */
   fly?: number;
   onFlown?: (report: FlightReport) => void;
@@ -117,7 +134,7 @@ export interface World3DProps {
 
 /** The course as a generated world (#434, a spike): the terrain, the road
  * cut into it and trees by rule, the camera behind the rider. */
-export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, fly, onFlown }: World3DProps) {
+export default function World3D({ points, window, rider, fill = false, onFail, fetchTile = appTile, fetchPlaces, style = NATURAL, fetchModels = appModels, daytime, clock, fly, onFlown }: World3DProps) {
   // Whose data the world shows: the map's is credited once it is drawn from.
   const [fromMap, setFromMap] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -126,6 +143,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   fail.current = onFail;
   const flown = useRef(onFlown);
   flown.current = onFlown;
+  // The time of day changes the light and not the world: read every frame.
+  const time = useRef({ daytime, clock });
+  time.current = { daytime, clock };
   const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() });
   useEffect(() => {
     report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() };
@@ -154,7 +174,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const horizon = new Color(style.sky.horizon);
     scene.background = horizon;
     scene.fog = new Fog(horizon, style.fog.near, style.fog.far);
-    scene.add(new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient));
+    const air = new HemisphereLight(style.light.sky, style.light.ground, style.light.ambient);
+    scene.add(air);
     const sun = new DirectionalLight(style.light.sun, style.light.sunStrength);
     const sunFrom = new Vector3(...style.light.sunFrom).normalize();
     sun.castShadow = true;
@@ -169,6 +190,35 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
+    // Not seen until it shines: a light in the scene is counted for every pixel, lit or not.
+    const lamp = new PointLight(style.lamps.light, 0, LAMP_REACH, 1.6);
+    lamp.visible = false;
+    scene.add(lamp);
+    // The sun over the middle of the course: across one course it stands the same to the eye.
+    const place = points[Math.floor(points.length / 2)];
+    let night = 0;
+    let lit: { daytime: Daytime; at: number } | null = null;
+    const relight = (picked: Daytime, now: number) => {
+      lit = { daytime: picked, at: now };
+      const when = whenFor(picked, time.current.clock?.() ?? new Date(), place.lat, place.lon);
+      const day = daylight(style, sunAt(when, place.lat, place.lon));
+      // The horizon's colour is the background's and the sky's; the fog keeps its own copy.
+      horizon.copy(day.sky.horizon);
+      scene.fog!.color.copy(horizon);
+      const uniforms = (sky.material as ShaderMaterial).uniforms;
+      uniforms.zenith.value.copy(day.sky.zenith);
+      uniforms.glow.value.copy(day.sky.glow);
+      uniforms.glowing.value = day.sky.glowing;
+      uniforms.sunAt.value.set(...day.sunAt);
+      air.color.copy(day.air.sky);
+      air.groundColor.copy(day.air.ground);
+      air.intensity = day.air.strength;
+      sun.color.copy(day.sun.color);
+      sun.intensity = day.sun.strength;
+      sunFrom.set(...day.sun.from);
+      renderer.toneMappingExposure = day.exposure;
+      night = day.night;
+    };
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
     // After the sky, before all else: the world is drawn over the water.
     sea.renderOrder = -0.5;
@@ -246,6 +296,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const dt = Math.min(Math.max(now - last, 0) / 1000, 0.25);
       const dtMs = now - last;
       last = now;
+      const picked = time.current.daytime;
+      if (picked && (lit?.daytime !== picked || now - lit.at > RELIGHT_MS)) relight(picked, now);
       if (!world) {
         renderer.render(scene, camera);
         return;
@@ -313,6 +365,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       sun.target.position.set(here.x, here.y, here.z);
       sun.position.set(here.x + sunFrom.x * SUN_AWAY, here.y + sunFrom.y * SUN_AWAY, here.z + sunFrom.z * SUN_AWAY);
       world.look(cx, cz);
+      world.lamps.lit(night);
+      lamp.intensity = world.lamps.count > 0 ? night * LAMP_POWER : 0;
+      lamp.visible = lamp.intensity > 0;
+      lamp.position.set(here.x, here.y + LAMP_HIGH, here.z);
       renderer.render(scene, camera);
       // The spike's page takes a picture of a frame: the canvas keeps one
       // only until the browser shows it.

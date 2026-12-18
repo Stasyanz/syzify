@@ -3,6 +3,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
+import { lampsAlong, type Lamps } from "./lamps";
 import { leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
 import { buildingBlocks } from "./buildings";
@@ -54,6 +55,8 @@ export interface World {
   /** What stands where: from the map, or from the terrain alone. */
   places: Places;
   stats: BuildStats;
+  /** The lamps along the road, lit at night (#438). */
+  lamps: Lamps;
   /** Show the trees near the camera only, and what is near it in detail. */
   look(x: number, z: number): void;
   dispose(): void;
@@ -213,12 +216,14 @@ export async function buildWorld(
     group.add(mesh);
     return mesh;
   };
+  const lamps = lampsAlong(road, index, style.lamps.light);
   const world: World = {
     group,
     road,
     ground,
     places,
     stats,
+    lamps,
     look(x, z) {
       for (const piece of pieces) {
         const away = Math.hypot(piece.x - x, piece.z - z) - piece.radius;
@@ -231,11 +236,13 @@ export async function buildWorld(
       for (const g of geometries) g.dispose();
       for (const mesh of instanced) mesh.dispose();
       models?.dispose();
+      lamps.dispose();
       roadMat.map?.dispose();
       for (const m of [groundMat, roadMat, treeMat]) m.dispose();
     },
   };
   ready(world);
+  group.add(lamps.group);
 
   let spent = 0;
   let mark = performance.now();

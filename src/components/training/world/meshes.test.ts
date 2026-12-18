@@ -234,6 +234,17 @@ it("makes the sky a dome seen from inside, drawn first", () => {
   expect(material.side).toBe(BackSide);
   expect(material.depthWrite).toBe(false);
   expect(material.fog).toBe(false);
+  // No glow around the sun until the view tells of one (#438).
+  const uniforms = (sky.material as unknown as { uniforms: Record<string, { value: unknown }> }).uniforms;
+  expect(uniforms.glowing.value).toBe(0);
+  expect((uniforms.glow.value as Color).getHexString()).toBe("000000");
+  expect((uniforms.sunAt.value as { toArray: () => number[] }).toArray()).toEqual([0, 1, 0]);
+  expect((uniforms.horizon.value as Color).getHexString()).toBe("c3d6e6");
+  const shader = (sky.material as unknown as { fragmentShader: string }).fragmentShader;
+  // The glow: toward the sun, less of it higher up, never all of the sky's colour.
+  expect(shader).toContain("pow(max(dot(d, sunAt), 0.0), 6.0) * (1.0 - h)");
+  expect(shader).toContain("mix(sky, glow, glowing * near * 0.8)");
+  for (const name of ["horizon", "zenith", "glow", "glowing", "sunAt"]) expect(shader).toContain(`uniform ${name === "glowing" ? "float" : "vec3"} ${name};`);
 });
 
 it("paints the asphalt once, with its lines, to repeat along the road", () => {

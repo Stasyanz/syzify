@@ -29,6 +29,15 @@ export interface BuildingLook {
   tints: Rgb[];
 }
 
+/** The sky and the light of a time of day other than full day: the sun low
+ * (a sunrise, a sunset), or gone (`sun` is the moon's light then). `glow` is
+ * the sky's colour around the sun. */
+export interface Phase {
+  sky: { horizon: string; zenith: string; glow: string };
+  light: { sky: string; ground: string; ambient: number; sun: string; sunStrength: number };
+  exposure: number;
+}
+
 /** The models of a style: a file of them, and which of its models stand for
  * which kind of thing. A name with `_far` after it is the same model for
  * far away. A kind with no models is drawn by rule. */
@@ -48,8 +57,14 @@ export interface Style {
   id: string;
   sky: { horizon: string; zenith: string };
   /** The sky's light and the ground's, and the sun: its colour, its
-   * strength, and where it shines from (east, up, south). */
+   * strength, and where it shines from (east, up, south) when the world is
+   * not told the time. These are full day's; `times` has the rest. */
   light: { sky: string; ground: string; ambient: number; sun: string; sunStrength: number; sunFrom: Rgb };
+  /** The sky and the light with the sun low, and at night (#438). Between
+   * them and the day the world is lit by a mix, by the sun's height. */
+  times: { low: Phase; night: Phase };
+  /** Lamps along the road at night: their light's colour. */
+  lamps: { light: string };
   /** The fog, of the horizon's colour, from where to where, metres. */
   fog: { near: number; far: number };
   sea: string;
@@ -103,6 +118,14 @@ export function styleFaults(style: Style): string[] {
   for (const key of ["sky", "ground", "sun"]) need(isHex(s.light?.[key]), `light.${key}`);
   for (const key of ["ambient", "sunStrength"]) need(isNumber(s.light?.[key]), `light.${key}`);
   need(isRgb(s.light?.sunFrom) && (s.light!.sunFrom as Rgb).some((part) => part !== 0), "light.sunFrom");
+  for (const time of ["low", "night"]) {
+    const phase = (s.times?.[time] ?? {}) as Record<string, Part | undefined>;
+    for (const key of ["horizon", "zenith", "glow"]) need(isHex(phase.sky?.[key]), `times.${time}.sky.${key}`);
+    for (const key of ["sky", "ground", "sun"]) need(isHex(phase.light?.[key]), `times.${time}.light.${key}`);
+    for (const key of ["ambient", "sunStrength"]) need(isNumber(phase.light?.[key]), `times.${time}.light.${key}`);
+    need(isNumber((phase as Part).exposure), `times.${time}.exposure`);
+  }
+  need(isHex(s.lamps?.light), "lamps.light");
   need(isNumber(s.fog?.near) && isNumber(s.fog?.far) && (s.fog!.far as number) > (s.fog!.near as number), "fog");
   need(isHex(style.sea), "sea");
   need(TONES.includes(s.post?.tone as string), "post.tone");

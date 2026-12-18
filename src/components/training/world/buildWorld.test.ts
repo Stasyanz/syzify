@@ -125,7 +125,8 @@ it("draws no squares in the corners of the map the road does not come near", asy
   // 3 km to the north-east: the box around the road has two empty corners.
   const diagonal: CourseSample[] = Array.from({ length: 31 }, (_, i) => ({ distance_m: i * 100, lat: 45 + (i * 70.7) / 111_320, lon: 7 + (i * 70.7) / 78_710, elevation_m: 2400, grade_pct: 0 }));
   const world = (await buildWorld(diagonal, vi.fn(async () => null), 1, () => false, () => {}))!;
-  const tiles = world.group.children.length - 1 - 2 * world.stats.chunks;
+  // But for the lamps, the far hills, and a road and a verge to every chunk.
+  const tiles = world.group.children.length - 2 - 2 * world.stats.chunks;
   // The box is 5.1 km a side: 36 of the largest squares, not all of them drawn.
   expect(tiles).toBeGreaterThan(10);
   expect(tiles).toBeLessThan(36);
@@ -162,7 +163,7 @@ it("shows a wood by its own size, and lets the woods and the asphalt's picture g
 
   const gone = vi.fn();
   wood.addEventListener("dispose", gone);
-  const asphalt = world.group.children.map((c) => (c as Mesh).material as { map?: { addEventListener: (type: string, f: () => void) => void } | null }).find((m) => m.map)!;
+  const asphalt = world.group.children.map((c) => (c as Mesh).material as { map?: { addEventListener: (type: string, f: () => void) => void } | null }).find((m) => m?.map)!;
   asphalt.map!.addEventListener("dispose", gone);
   world.dispose();
   expect(gone).toHaveBeenCalledTimes(2);
@@ -735,4 +736,21 @@ it("cuts the ground at the water's sheet, 0.3 m over the sea's level, wherever t
   const [sea, level] = await cut(-3);
   expect(sea).toBe(-15);
   expect(level).toBeCloseTo(-14.7, 6);
+});
+
+it("stands the lamps along the world's road, of the style's light, unlit until told, and frees them with the world (#438)", async () => {
+  const seen: number[] = [];
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, (w) => seen.push(w.lamps.count), null, { style: { ...NATURAL, lamps: { light: "#ff0000" } } }))!;
+  // 600 m of road: a lamp every 45 m. They are there when the world is handed over.
+  expect(world.lamps.count).toBe(13);
+  expect(seen).toEqual([13]);
+  expect(world.group.children).toContain(world.lamps.group);
+  expect(world.lamps.group.visible).toBe(false);
+  world.lamps.lit(1);
+  const head = (world.lamps.group.children[1] as Mesh).material as unknown as { color: Color };
+  expect(head.color.getHexString()).toBe("ff0000");
+  const gone = vi.fn();
+  world.lamps.group.children[0].addEventListener("dispose", gone);
+  world.dispose();
+  expect(gone).toHaveBeenCalledTimes(1);
 });

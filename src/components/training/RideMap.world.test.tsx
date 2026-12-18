@@ -9,14 +9,15 @@ vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolve
 vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
 vi.mock("./Course3D", () => ({ default: () => <div data-testid="course-3d" /> }));
 vi.mock("./world/World3D", () => ({
-  default: ({ rider, fill, onFail }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void }) => (
-    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} onClick={() => onFail("no WebGL")} />
+  default: ({ rider, fill, onFail, daytime }: { rider: { distance_m: number }; fill?: boolean; onFail: (why: string) => void; daytime?: string }) => (
+    <button data-testid="world" data-at={rider.distance_m} data-fill={String(fill)} data-daytime={daytime} onClick={() => onFail("no WebGL")} />
   ),
 }));
 
 import { RideMap } from "./RideMap";
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   localStorage.clear();
 });
@@ -103,4 +104,58 @@ it("leaves the satellite's key alone while the world is shown: the world has no 
   expect(useRideViewStore.getState().satellite).toBe(true);
   vi.mocked(api.satelliteKeyKnown).mockResolvedValue(false);
   useRideViewStore.setState({ satellite: false });
+});
+
+it("T picks the world's time of day, round and round, names the pick for a moment and keeps it (#438)", async () => {
+  useRideViewStore.setState({ view3d: true });
+  show();
+  // Without the world T is nobody's key.
+  press("t");
+  expect(localStorage.getItem("syzify.world.daytime")).toBeNull();
+  press("w");
+  const daytime = async () => (await screen.findByTestId("world")).dataset.daytime;
+  // The real time unless picked, and nothing said of it.
+  expect(await daytime()).toBe("now");
+  expect(screen.queryByRole("status")).toBeNull();
+  vi.useFakeTimers();
+  // A held key, or one with Cmd, is not the pick.
+  press("t", { repeat: true });
+  press("t", { metaKey: true });
+  expect(screen.getByTestId("world").dataset.daytime).toBe("now");
+  // The key is taken: nothing else in the window answers it.
+  let passed = true;
+  act(() => void (passed = fireEvent.keyDown(window, { key: "t" })));
+  expect(passed).toBe(false);
+  expect(screen.getByTestId("world").dataset.daytime).toBe("morning");
+  expect(screen.getByRole("status").textContent).toBe("Time of day: morning. T changes it.");
+  expect(localStorage.getItem("syzify.world.daytime")).toBe("morning");
+  // Named for three seconds, counted from the last pick.
+  act(() => void vi.advanceTimersByTime(2000));
+  press("T");
+  expect(screen.getByRole("status").textContent).toBe("Time of day: noon. T changes it.");
+  act(() => void vi.advanceTimersByTime(2999));
+  expect(screen.queryByRole("status")).not.toBeNull();
+  act(() => void vi.advanceTimersByTime(1));
+  expect(screen.queryByRole("status")).toBeNull();
+  const seen: (string | undefined)[] = [];
+  for (let i = 0; i < 3; i++) {
+    press("t");
+    seen.push(screen.getByTestId("world").dataset.daytime);
+  }
+  expect(seen).toEqual(["sunset", "night", "now"]);
+  expect(screen.getByRole("status").textContent).toBe("Time of day: as it is now. T changes it.");
+  expect(localStorage.getItem("syzify.world.daytime")).toBe("now");
+});
+
+it("opens the world at the time of day picked before, and at the real time when what was kept is no time of day", async () => {
+  useRideViewStore.setState({ view3d: true });
+  localStorage.setItem("syzify.spike.world", "1");
+  localStorage.setItem("syzify.world.daytime", "sunset");
+  const first = show();
+  expect((await screen.findByTestId("world")).dataset.daytime).toBe("sunset");
+  expect(screen.queryByRole("status")).toBeNull();
+  first.unmount();
+  localStorage.setItem("syzify.world.daytime", "dusk");
+  show();
+  expect((await screen.findByTestId("world")).dataset.daytime).toBe("now");
 });

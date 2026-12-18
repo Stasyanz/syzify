@@ -475,16 +475,18 @@ export function plant(model: BufferGeometry, material: Material, trees: Tree[], 
   return mesh;
 }
 
-/** The sky: a dome, pale at the horizon (the fog's color) and blue above. */
+/** The sky: a dome, pale at the horizon (the fog's color) and blue above,
+ * and `glow` around where the sun stands, as much of it as `glowing` says
+ * (the uniforms of those names: none until told). */
 export function skyDome(horizon: Color, zenith: Color): Mesh {
   const material = new ShaderMaterial({
     side: BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { horizon: { value: horizon }, zenith: { value: zenith } },
-    vertexShader: "varying float h; void main() { h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    uniforms: { horizon: { value: horizon }, zenith: { value: zenith }, glow: { value: new Color(0, 0, 0) }, glowing: { value: 0 }, sunAt: { value: new Vector3(0, 1, 0) } },
+    vertexShader: "varying vec3 dir; void main() { dir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
     fragmentShader:
-      "uniform vec3 horizon; uniform vec3 zenith; varying float h; void main() { gl_FragColor = vec4(mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.55)), 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
+      "uniform vec3 horizon; uniform vec3 zenith; uniform vec3 glow; uniform float glowing; uniform vec3 sunAt; varying vec3 dir; void main() { vec3 d = normalize(dir); float h = clamp(d.y, 0.0, 1.0); vec3 sky = mix(horizon, zenith, pow(h, 0.55)); float near = pow(max(dot(d, sunAt), 0.0), 6.0) * (1.0 - h); gl_FragColor = vec4(mix(sky, glow, glowing * near * 0.8), 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}",
   });
   const mesh = new Mesh(new SphereGeometry(1, 24, 12), material);
   mesh.frustumCulled = false;

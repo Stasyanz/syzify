@@ -88,6 +88,19 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["buildings.tints", []],
     ["buildings.roofLow", [1, 1, 1, 1]],
     ["buildings.roofHigh", undefined],
+    ["times.low.sky.horizon", "orange"],
+    ["times.low.sky.zenith", undefined],
+    ["times.low.sky.glow", 5],
+    ["times.low.light.sky", "#12"],
+    ["times.low.light.ground", undefined],
+    ["times.low.light.sun", null],
+    ["times.low.light.ambient", "1"],
+    ["times.low.light.sunStrength", Number.NaN],
+    ["times.low.exposure", undefined],
+    ["times.night.sky.glow", "#gggggg"],
+    ["times.night.light.sunStrength", "dim"],
+    ["times.night.exposure", "1"],
+    ["lamps.light", "warm"],
     ["models.file", 7],
     ["models.conifer", "pine"],
     ["models.broadleaf", [1]],
@@ -104,6 +117,11 @@ it("says what a style lacks, by the names of its parts, before a world is built 
   expect(styleFaults(with_("sky", undefined))).toEqual(["sky.horizon", "sky.zenith"]);
   expect(styleFaults(with_("light", undefined))).toEqual(["light.sky", "light.ground", "light.sun", "light.ambient", "light.sunStrength", "light.sunFrom"]);
   expect(styleFaults(with_("fog", undefined))).toEqual(["fog"]);
+  const phase = (time: string) => ["sky.horizon", "sky.zenith", "sky.glow", "light.sky", "light.ground", "light.sun", "light.ambient", "light.sunStrength", "exposure"].map((part) => `times.${time}.${part}`);
+  expect(styleFaults(with_("times.night", undefined))).toEqual(phase("night"));
+  expect(styleFaults(with_("times.low.sky", undefined))).toEqual(phase("low").slice(0, 3));
+  expect(styleFaults(with_("times", undefined))).toEqual([...phase("low"), ...phase("night")]);
+  expect(styleFaults(with_("lamps", undefined))).toEqual(["lamps.light"]);
   expect(styleFaults(with_("post", undefined))).toEqual(["post.tone", "post.exposure"]);
   expect(styleFaults(with_("road", undefined))).toEqual(["road.asphalt", "road.line"]);
   expect(styleFaults(with_("trees", undefined))).toEqual(["trees.tint"]);

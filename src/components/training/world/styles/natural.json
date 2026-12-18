@@ -1,7 +1,39 @@
 {
   "id": "natural",
   "sky": { "horizon": "#c3d6e6", "zenith": "#4f86c6" },
-  "light": { "sky": "#dfeaff", "ground": "#5a6440", "ambient": 1.25, "sun": "#fff0d8", "sunStrength": 2.6, "sunFrom": [-0.55, 0.64, 0.54] },
+  "light": {
+    "sky": "#dfeaff",
+    "ground": "#5a6440",
+    "ambient": 1.25,
+    "sun": "#fff0d8",
+    "sunStrength": 2.6,
+    "sunFrom": [-0.55, 0.64, 0.54]
+  },
+  "times": {
+    "low": {
+      "sky": { "horizon": "#f0b98a", "zenith": "#5b79b0", "glow": "#ff9a4d" },
+      "light": {
+        "sky": "#c9c4e0",
+        "ground": "#57503a",
+        "ambient": 0.85,
+        "sun": "#ffb070",
+        "sunStrength": 1.9
+      },
+      "exposure": 1
+    },
+    "night": {
+      "sky": { "horizon": "#1b2740", "zenith": "#070b18", "glow": "#1b2740" },
+      "light": {
+        "sky": "#5f78b0",
+        "ground": "#141a22",
+        "ambient": 0.3,
+        "sun": "#9fb6e8",
+        "sunStrength": 0.32
+      },
+      "exposure": 1.15
+    }
+  },
+  "lamps": { "light": "#ffd9a0" },
   "fog": { "near": 1500, "far": 30000 },
   "sea": "#3f7fa8",
   "post": { "tone": "neutral", "exposure": 1 },
@@ -48,6 +80,12 @@
     "file": "natural.glb",
     "conifer": ["conifer_a", "conifer_b", "conifer_c"],
     "broadleaf": ["broadleaf_a", "broadleaf_b", "broadleaf_c"],
-    "houses": ["house_cottage", "house_two", "house_long", "house_three", "house_barn"]
+    "houses": [
+      "house_cottage",
+      "house_two",
+      "house_long",
+      "house_three",
+      "house_barn"
+    ]
   }
 }
