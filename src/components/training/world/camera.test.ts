@@ -50,7 +50,7 @@ it("cuts the rider and the bike by the picture's edge at the near end, not by th
   // The bike and the rider from their side, as rider.ts and the model have them: metres forward of the bike's
   // middle, and up. The back wheel's rim, the saddle's back end, the rider's seat and the small of their back.
   const seat = [-0.23, 1.1];
-  const behind = [[-0.39, 1.02], [-0.36, 1.1], seat, [-0.1, 1.3]];
+  const behind = [[-0.4, 1.03], [-0.36, 1.1], seat, [-0.1, 1.3]];
   for (let k = 0; k < 720; k++) behind.push([-0.5 + 0.34 * Math.cos((k * Math.PI) / 360), 0.34 + 0.34 * Math.sin((k * Math.PI) / 360)]);
   /** How far along the camera's look each of these is that is in the picture, metres. */
   const seen = (place: { back: number; above: number; ahead: number; fov: number }, lag: number, grade: number, of = behind) => {
@@ -79,6 +79,57 @@ it("cuts the rider and the bike by the picture's edge at the near end, not by th
   // And the rider is in the picture, on a level road: a camera over their head would pass the rule with nothing
   // to cut. The back wheel may be under the picture's edge: the rider said so.
   expect(seen(NEAR, 0, 0, [seat])).toHaveLength(1);
+});
+
+it("keeps the rider beyond the near plane out of a hairpin on a climb: leant yet, the camera looking straight already (#494)", () => {
+  // The saddle's back end and the rider's seat as the model has them, rings round a line: where a ring's middle
+  // is (metres forward of the bike's middle, and up), how far it reaches to either side and in the bike's plane,
+  // and which way in that plane (the saddle's up, the seat's back and up, square to the spine).
+  const rings = [
+    [-0.385, 1.031, 0.03, 0.01, 0, 1],
+    [-0.34, 1.029, 0.072, 0.014, 0, 1],
+    [-0.262, 1.065, 0.118, 0.085, -0.804, 0.595],
+    [-0.225, 1.115, 0.158, 0.118, -0.767, 0.642],
+    [-0.17, 1.175, 0.156, 0.118, -0.72, 0.69],
+  ];
+  const wide: [number, number, number][] = [];
+  for (const [x, y, out, reach, ux, uy] of rings) {
+    for (let k = 0; k < 24; k++) {
+      const a = (k * Math.PI) / 12;
+      wide.push([x + reach * Math.cos(a) * ux, y + reach * Math.cos(a) * uy, out * Math.sin(a)]);
+    }
+  }
+  /** The nearest the camera of these that is in a picture of 16 to 9, metres along the camera's look. */
+  const nearest = (place: { back: number; above: number; ahead: number; fov: number }, grade: number, bank: number, turned: number) => {
+    const eye = [-place.back, place.above - 0.2];
+    const look = Math.atan2(LOOK_OVER - eye[1], place.ahead + place.back);
+    const tip = Math.atan(grade);
+    const half = Math.tan((place.fov * Math.PI) / 360);
+    let least = Infinity;
+    for (const [x, y, z] of wide) {
+      // The bike leans about the line it stands on, tips with the road, and is turned from the camera's way.
+      const leant = [x, y * Math.cos(bank) - z * Math.sin(bank), y * Math.sin(bank) + z * Math.cos(bank)];
+      const tipped = [leant[0] * Math.cos(tip) - leant[1] * Math.sin(tip), leant[0] * Math.sin(tip) + leant[1] * Math.cos(tip), leant[2]];
+      const dx = tipped[0] * Math.cos(turned) - tipped[2] * Math.sin(turned) - eye[0];
+      const dy = tipped[1] - eye[1];
+      const dz = tipped[0] * Math.sin(turned) + tipped[2] * Math.cos(turned);
+      const depth = dx * Math.cos(look) + dy * Math.sin(look);
+      const off = dy * Math.cos(look) - dx * Math.sin(look);
+      if (depth > 0 && Math.abs(off) <= depth * half && Math.abs(dz) <= (depth * half * 16) / 9) least = Math.min(least, depth);
+    }
+    return least;
+  };
+  // A climb of 10 %, the bike leant 0.3 and turned 40° from the camera's way, to either side, the camera's height
+  // 0.2 m behind the road's: the worst of a hairpin that is ridden.
+  const worst = (place: { back: number; above: number; ahead: number; fov: number }) => {
+    let least = Infinity;
+    for (const bank of [-0.3, 0.3]) for (const turned of [-0.7, 0.7]) least = Math.min(least, nearest(place, 0.1, bank, turned));
+    return least;
+  };
+  expect(worst(NEAR)).toBeGreaterThan(NEAR_PLANE);
+  expect(worst(NEAR)).toBeLessThan(Infinity);
+  // The rule bites: a tenth of a metre nearer than the rider chose, the plane would cut their seat.
+  expect(worst({ back: 1.5, above: 1.9, ahead: 10, fov: 80 })).toBeLessThan(NEAR_PLANE);
 });
 
 it("sees no ground from under it: held clear of the ground, the near plane's lower edge is over it (#494)", () => {
