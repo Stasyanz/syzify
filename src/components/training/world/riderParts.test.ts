@@ -83,9 +83,10 @@ it("reads the rider's parts as built: each with a normal and a colour of four pa
     expect(shape.getAttribute("color").itemSize).toBe(4);
     triangles += shape.index!.count / 3;
   }
-  // A rider one looks at all ride long, and one: some ten thousand triangles.
+  // A rider one looks at all ride long, and one: some ten thousand triangles, and four thousand more for
+  // the rims, cut fine where the name stands on them.
   expect(triangles).toBeGreaterThan(8000);
-  expect(triangles).toBeLessThan(12000);
+  expect(triangles).toBeLessThan(16000);
   const box = (name: (typeof PARTS)[number]) => {
     shapes[name].computeBoundingBox();
     return shapes[name].boundingBox!;
@@ -326,4 +327,82 @@ it("makes a ghost that is seen through and casts no shadow, and lets go of what 
   expect(drawn.size).toBe(9);
   expect(freed).toBe(9);
   expect(read).toBe(0);
+});
+
+/** A shape's corners: where each is (across, angle round the axle from the top and forward, how far in
+ * from the tyre's tread) and its colour. */
+const corners = (shape: BufferGeometry) => {
+  const at = shape.getAttribute("position");
+  const color = shape.getAttribute("color");
+  return Array.from({ length: at.count }, (_, i) => {
+    const p = new Vector3(at.getX(i), at.getY(i), at.getZ(i));
+    return { x: p.x, a: Math.atan2(-p.z, p.y), r: Math.hypot(p.y, p.z), d: MEASURES.WHEEL - Math.hypot(p.y, p.z), rgb: [color.getX(i), color.getY(i), color.getZ(i)] };
+  });
+};
+const white = (c: { rgb: number[] }) => c.rgb.every((v) => v > 0.8);
+const dark = (c: { rgb: number[] }) => c.rgb.every((v) => v < 0.05);
+
+it("draws the wheel's spokes, hubs and the cranks black, and nothing of them bare metal (#497)", async () => {
+  const shapes = await built();
+  expect(corners(shapes.wheel).every((c) => dark(c) || white(c))).toBe(true);
+  expect(corners(shapes.cranks).every(dark)).toBe(true);
+});
+
+it("makes the rim 55 mm deep, its bed under the tyre, its spokes reaching into it (#497)", async () => {
+  const shapes = await built();
+  // The tyre is rubber, a shade darker than the carbon.
+  const rim = corners(shapes.wheel).filter((c) => c.r > 0.2 && !(c.rgb[0] < 0.028));
+  // Its inner edge 76 mm in from the tread; nothing of it outside the tyre's middle.
+  expect(Math.max(...rim.map((c) => c.d))).toBeCloseTo(0.076, 4);
+  expect(Math.min(...rim.map((c) => c.d))).toBeGreaterThan(0.015);
+  // A bed under the tyre, inside it: so that no light shows between the two.
+  expect(rim.some((c) => Math.abs(c.x) < 0.005 && c.d < 0.024)).toBe(true);
+  // No spoke stops short of the rim.
+  expect(rim.filter((c) => c.d > 0.077).length).toBe(0);
+  expect(rim.filter((c) => c.d > 0.07 && c.d < 0.0755 && Math.abs(c.x) < 0.003).length).toBeGreaterThanOrEqual(20);
+});
+
+it("writes the name white on both walls of the rim, top and bottom, read rightly from either side (#497)", async () => {
+  const shapes = await built();
+  const all = corners(shapes.wheel);
+  const name = all.filter(white);
+  // A little of the wheel, on its walls alone: under the hook, over the inner edge, within 20° of the top or bottom.
+  expect(name.length / all.length).toBeGreaterThan(0.1);
+  expect(name.length / all.length).toBeLessThan(0.4);
+  for (const c of name) {
+    expect(Math.abs(c.x)).toBeGreaterThan(0.005);
+    expect(c.d).toBeGreaterThan(0.026);
+    expect(c.d).toBeLessThan(0.067);
+    expect(Math.min(Math.abs(c.a), Math.PI - Math.abs(c.a))).toBeLessThan(0.35);
+  }
+  const near = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) < 1e-4;
+  const has = (x: number, a: number, d: number) => name.some((c) => Math.abs(c.x - x) < 1e-4 && near(c.a, a) && Math.abs(c.d - d) < 1e-4);
+  // On the left wall the name runs the other way round the wheel, so that it reads from that side too;
+  // at the bottom it is as at the top, half a turn on.
+  for (const c of name) {
+    expect(has(-c.x, -c.a, c.d)).toBe(true);
+    expect(has(c.x, c.a + Math.PI, c.d)).toBe(true);
+  }
+  // From the right, at the top, it reads forward with its top to the tyre: the S first, behind, and the S's
+  // first column has its lowest dot and not its top one.
+  const top = name.filter((c) => c.x > 0 && Math.abs(c.a) < 0.35);
+  const first = Math.min(...top.map((c) => c.a));
+  const column = top.filter((c) => near(c.a, first));
+  expect(column.some((c) => c.d > 0.06)).toBe(true);
+  expect(column.some((c) => c.d < 0.03)).toBe(false);
+  // Bold: along each line between the rows of dots, a stroke is two dots wide at least.
+  const lines = new Map<number, number[]>();
+  for (const c of top) lines.set(Math.round(c.d * 1e4), [...(lines.get(Math.round(c.d * 1e4)) ?? []), c.a]);
+  for (const angles of lines.values()) {
+    const seen = [...new Set(angles.map((a) => Math.round(a * 1e5)))].sort((p, q) => p - q).map((a) => a / 1e5);
+    const gaps = seen.slice(1).map((a, i) => a - seen[i]);
+    const dot = Math.min(...gaps);
+    let from = seen[0];
+    for (let i = 1; i <= seen.length; i++) {
+      if (i === seen.length || seen[i] - seen[i - 1] > dot * 1.5) {
+        expect(seen[i - 1] - from).toBeGreaterThan(dot * 1.9);
+        from = seen[i];
+      }
+    }
+  }
 });

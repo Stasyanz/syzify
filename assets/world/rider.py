@@ -187,13 +187,17 @@ class Part:
                 middle = (units[i * around + j] + units[(i + 1) * around + k]) / 2
                 self.colors.append(color(middle) if callable(color) else color)
 
-    def turned(self, profile: list[tuple[float, float]], color, center: Side = (0.0, 0.0), around: int = 40, closed: bool = True) -> None:
+    def turned(self, profile: list[tuple[float, float]], color, center: Side = (0.0, 0.0), around: int = 40, closed: bool = True, angles: list[float] | None = None) -> None:
         """A profile turned about the axle through `center` across the bike: its points are
-        (how far from the axle, how far to the right)."""
+        (how far from the axle, how far to the right). It stands at `angles` round the axle
+        (from the top, forward), else at `around` even ones. `color` is one colour, one a stretch
+        of the profile, or a function of the step round the axle and the stretch."""
         start = len(self.verts)
         count = len(profile)
-        for i in range(around):
-            a = 2 * math.pi * i / around
+        if angles is None:
+            angles = [2 * math.pi * i / around for i in range(around)]
+        around = len(angles)
+        for a in angles:
             for radius, right in profile:
                 self.verts.append(Vector((right, center[0] + radius * math.sin(a), center[1] + radius * math.cos(a))))
         for i in range(around):
@@ -201,7 +205,7 @@ class Part:
             for j in range(count if closed else count - 1):
                 m = (j + 1) % count
                 self.faces.append([start + i * count + j, start + i * count + m, start + k * count + m, start + k * count + j])
-                self.colors.append(color[j] if isinstance(color, list) else color)
+                self.colors.append(color(i, j) if callable(color) else color[j] if isinstance(color, list) else color)
 
     def add(self, name: str, origin: Vector | None = None) -> bpy.types.Object:
         """The object, its points counted from `origin`: the joint it turns about."""
@@ -280,13 +284,75 @@ def bike() -> None:
     part.add("bike")
 
 
+# The name on the rims, in dots seven high: a row a string, the top row first.
+DOTS = {
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+    "I": ("111", "010", "010", "010", "010", "010", "111"),
+    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+}
+NAME = "SYZIFY"
+ROWS = 7
+# A dot is this wide round the rim, radians: 5 mm where the name stands; it is 5.6 mm high.
+DOT = 0.0172
+
+
+def dotted(word: str) -> list[str]:
+    """The word's rows of dots, bold: a dot is drawn twice, itself and one to its right, so a
+    letter's upright strokes are two dots thick. A column of none between the letters."""
+
+    def bold(row: str) -> str:
+        return "".join("1" if "1" in (row + "0")[max(0, k - 1) : k + 1] else "0" for k in range(len(row) + 1))
+
+    for letter in word:
+        assert len(DOTS[letter]) == ROWS and len({len(row) for row in DOTS[letter]}) == 1, letter
+    return ["0".join(bold(DOTS[letter][row]) for letter in word) for row in range(ROWS)]
+
+
 def wheel() -> None:
     part = Part()
-    # The tyre, round; the rim, deep, coming to an edge inside.
+    # The tyre, round; the rim, 55 mm deep, coming to an edge inside.
     tyre = [(WHEEL - 0.0125 + 0.0125 * math.cos(a), 0.0125 * math.sin(a)) for a in (2 * math.pi * k / 8 for k in range(8))]
     part.turned(tyre, RUBBER)
-    part.turned([(WHEEL - 0.021, 0.0115), (WHEEL - 0.04, 0.012), (WHEEL - 0.058, 0.007), (WHEEL - 0.066, 0.0), (WHEEL - 0.058, -0.007), (WHEEL - 0.04, -0.012), (WHEEL - 0.021, -0.0115)], CARBON, closed=False)
-    part.tube([Vector((-0.05, 0, 0)), Vector((-0.032, 0, 0)), Vector((0, 0, 0)), Vector((0.032, 0, 0)), Vector((0.05, 0, 0))], [0.012, 0.024, 0.014, 0.024, 0.012], METAL, sides=10)
+    # The rim's side, from the tyre in: its bed, under the tyre, so that nothing shows between the two; its
+    # hook; then the wall, in as many rows as the name is high; (how far in from the tyre's tread, how far
+    # out to the side). The wall is straight for 45 mm in, then comes to the rim's edge.
+    rows = dotted(NAME)
+    wide = lambda off: 0.012 - 0.006 * max(0.0, off - 0.045) / 0.023
+    band = [0.027 + (0.066 - 0.027) * k / ROWS for k in range(ROWS + 1)]
+    side = [(0.0225, 0.004), (0.019, 0.0115)] + [(off, wide(off)) for off in band]
+    first = 2
+    profile = [(WHEEL - off, out) for off, out in side] + [(WHEEL - 0.076, 0.0)] + [(WHEEL - off, -out) for off, out in reversed(side)]
+    # Round the axle: a step a dot where the name stands, at the top and at the bottom, and 9° at most between.
+    columns = len(rows[0])
+    angles: list[float] = []
+    column: list[int | None] = []
+    for middle in (0.0, math.pi):
+        start = middle - columns * DOT / 2
+        for k in range(columns):
+            angles.append(start + k * DOT)
+            column.append(k)
+        rest = math.pi - columns * DOT
+        steps = math.ceil(rest / math.radians(9))
+        for k in range(steps):
+            angles.append(start + columns * DOT + rest * k / steps)
+            column.append(None)
+    last = len(profile) - 2
+
+    def paint(step: int, stretch: int) -> Rgba:
+        """White where a dot of the name is: read from either side with its top to the tyre, so
+        on the left wall the columns run the other way."""
+        k = column[step]
+        right = first <= stretch < first + ROWS
+        left = first <= last - stretch < first + ROWS
+        if k is None or not (right or left):
+            return CARBON
+        row = (stretch if right else last - stretch) - first
+        return WHITE if rows[row][k if right else columns - 1 - k] == "1" else CARBON
+
+    part.turned(profile, paint, closed=False, angles=angles)
+    part.tube([Vector((-0.05, 0, 0)), Vector((-0.032, 0, 0)), Vector((0, 0, 0)), Vector((0.032, 0, 0)), Vector((0.05, 0, 0))], [0.012, 0.024, 0.014, 0.024, 0.012], CARBON, sides=10)
     spokes = 20
     for i in range(spokes):
         a = 2 * math.pi * i / spokes
@@ -294,23 +360,23 @@ def wheel() -> None:
         # Laid a little aslant of the wheel's own spoke lines, as a laced wheel's are.
         b = a + side * 0.22
         hub = Vector((side * 0.032, 0.022 * math.sin(b), 0.022 * math.cos(b)))
-        rim = Vector((0, (WHEEL - 0.064) * math.sin(a), (WHEEL - 0.064) * math.cos(a)))
-        part.tube([hub, rim], 0.0016, METAL, sides=3, caps="none")
+        rim = Vector((0, (WHEEL - 0.072) * math.sin(a), (WHEEL - 0.072) * math.cos(a)))
+        part.tube([hub, rim], 0.0016, CARBON, sides=3, caps="none")
     part.add("wheel")
 
 
 def cranks() -> None:
     part = Part()
-    part.tube([Vector((-0.075, 0, 0)), Vector((0.075, 0, 0))], 0.013, STEEL, sides=10)
+    part.tube([Vector((-0.075, 0, 0)), Vector((0.075, 0, 0))], 0.013, CARBON, sides=10)
     for side in (-1, 1):
         # The right arm up, the left down: a flat arm, wider at the axle.
         tip = Vector((side * 0.088, 0, side * CRANK))
-        part.tube([Vector((side * 0.066, 0, 0)), Vector((side * 0.076, 0, side * CRANK * 0.5)), tip], [(0.009, 0.02), (0.008, 0.015), (0.008, 0.013)], STEEL, sides=8)
+        part.tube([Vector((side * 0.066, 0, 0)), Vector((side * 0.076, 0, side * CRANK * 0.5)), tip], [(0.009, 0.02), (0.008, 0.015), (0.008, 0.013)], CARBON, sides=8)
     # The ring, on the right, and its five arms.
-    part.turned([(0.098, CHAIN_OUT - 0.003), (0.098, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT - 0.003)], STEEL, around=32)
+    part.turned([(0.098, CHAIN_OUT - 0.003), (0.098, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT + 0.003), (0.078, CHAIN_OUT - 0.003)], CARBON, around=32)
     for i in range(5):
         a = 2 * math.pi * i / 5 + 0.3
-        part.tube([Vector((CHAIN_OUT, 0.02 * math.sin(a), 0.02 * math.cos(a))), Vector((CHAIN_OUT, 0.082 * math.sin(a), 0.082 * math.cos(a)))], [(0.004, 0.012), (0.003, 0.008)], STEEL, sides=6, caps="none", first=Vector((1, 0, 0)))
+        part.tube([Vector((CHAIN_OUT, 0.02 * math.sin(a), 0.02 * math.cos(a))), Vector((CHAIN_OUT, 0.082 * math.sin(a), 0.082 * math.cos(a)))], [(0.004, 0.012), (0.003, 0.008)], CARBON, sides=6, caps="none", first=Vector((1, 0, 0)))
     part.add("cranks")
 
 
