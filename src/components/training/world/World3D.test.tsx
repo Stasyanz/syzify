@@ -21,6 +21,7 @@ import {
   PointLight,
   ShaderMaterial,
   type Camera,
+  type PerspectiveCamera,
   type Fog,
   type MeshBasicMaterial,
   type MeshLambertMaterial,
@@ -35,7 +36,7 @@ import { builtModels } from "../../../test/glb";
 import type { Models } from "./models";
 import { layRoad } from "./road";
 import { NATURAL, STYLES, type Style } from "./style";
-import { FAR, LOOK_OVER, NEAR } from "./camera";
+import { FAR, LOOK_OVER, NEAR, NEAR_PLANE } from "./camera";
 import { toned } from "./daylight";
 
 const h = vi.hoisted(() => ({
@@ -1672,12 +1673,16 @@ it("brings the camera nearer with ↑ held, to the near end and no nearer, and o
   expect(back()).toBeCloseTo(FAR.back, 3);
   expect(camera().position.y).toBeCloseTo(100 + FAR.above, 2);
   expect(fall()).toBeCloseTo((LOOK_OVER - FAR.above) / (FAR.ahead + FAR.back), 3);
+  const lens = () => (camera() as PerspectiveCamera).fov;
+  expect(lens()).toBe(FAR.fov);
   const press = (type: string, key: string) => act(() => void globalThis.dispatchEvent(new KeyboardEvent(type, { key, code: key, cancelable: true })));
   press("keydown", "ArrowUp");
   for (let i = 0; i < 4; i++) await step(100);
-  // On its way.
+  // On its way, and seeing wider as it comes.
   expect(back()).toBeLessThan(FAR.back - 0.5);
   expect(back()).toBeGreaterThan(NEAR.back + 2);
+  expect(lens()).toBeGreaterThan(FAR.fov);
+  expect(lens()).toBeLessThan(NEAR.fov);
   // Another style is another world, with the key still held: the camera goes on, for the keys are the view's.
   view.rerender(at({ look: "cyberpunk" }));
   await settle();
@@ -1686,11 +1691,72 @@ it("brings the camera nearer with ↑ held, to the near end and no nearer, and o
   expect(back()).toBeCloseTo(NEAR.back, 2);
   expect(camera().position.y).toBeCloseTo(100 + NEAR.above, 1);
   expect(fall()).toBeCloseTo((LOOK_OVER - NEAR.above) / (NEAR.ahead + NEAR.back), 2);
+  expect(lens()).toBeCloseTo(NEAR.fov, 3);
+  // What is drawn is drawn through that lens: the projection is set anew as the lens changes, and only then.
+  const drawn = (camera() as PerspectiveCamera).projectionMatrix.elements[5];
+  expect(drawn).toBeCloseTo(1 / Math.tan((NEAR.fov * Math.PI) / 360), 3);
+  const set = vi.spyOn(camera() as PerspectiveCamera, "updateProjectionMatrix");
+  for (let i = 0; i < 5; i++) await step(100);
+  expect(set).not.toHaveBeenCalled();
   press("keyup", "ArrowUp");
   expect(localStorage.getItem("syzify.world.camera")).toBe("1.000");
+  // Near, the camera may come nearer the ground under it: a bank behind lifts it 1 m clear, not 1.6 m.
+  groundY = 110;
+  for (let i = 0; i < 100; i++) await step(16);
+  expect(camera().position.y).toBeCloseTo(110 + NEAR.clear, 2);
   // Closed, the keys are the view's no more.
   view.unmount();
   localStorage.removeItem("syzify.world.camera");
   press("keydown", "z");
   expect(localStorage.getItem("syzify.world.camera")).toBeNull();
+});
+
+it("sizes what falls by the lens the camera has: near, it sees wider and a flake is smaller on the screen", async () => {
+  localStorage.setItem("syzify.world.camera", "1");
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} weather="snow" />);
+  await settle();
+  await step(16);
+  const scale = (fallen()[0].material as ShaderMaterial).uniforms.scale.value as number;
+  const size = scale * Math.tan((NEAR.fov * Math.PI) / 360);
+  view.unmount();
+  localStorage.removeItem("syzify.world.camera");
+  builds(fakeWorld());
+  render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} weather="snow" />);
+  await settle();
+  await step(16);
+  // The same flake through the far end's lens: its size by the tangent of half the lens.
+  expect(((fallen()[0].material as ShaderMaterial).uniforms.scale.value as number) * Math.tan((FAR.fov * Math.PI) / 360)).toBeCloseTo(size, 6);
+});
+
+it("draws through a lens changed in one frame from the next frame on (#494)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const lens = camera() as PerspectiveCamera;
+  // Z with a long frame (0.25 s is the longest counted): the camera goes the whole way at once.
+  act(() => void globalThis.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", cancelable: true })));
+  await step(250);
+  await step(16);
+  expect(lens.fov).toBe(NEAR.fov);
+  expect(lens.projectionMatrix.elements[5]).toBeCloseTo(1 / Math.tan((NEAR.fov * Math.PI) / 360), 9);
+  view.unmount();
+  localStorage.removeItem("syzify.world.camera");
+});
+
+it("draws the sky before the world through the lens of the place kept, from the near plane on (#494)", async () => {
+  // The world is never built here (h.build waits for ever): only the sky is drawn, through the camera as made.
+  for (const [kept, fov] of [["1", NEAR.fov], [null, FAR.fov]] as const) {
+    if (kept === null) localStorage.removeItem("syzify.world.camera");
+    else localStorage.setItem("syzify.world.camera", kept);
+    const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+    await settle();
+    await step(16);
+    const lens = camera() as PerspectiveCamera;
+    expect(lens.fov).toBe(fov);
+    expect(lens.near).toBe(NEAR_PLANE);
+    expect(lens.projectionMatrix.elements[5]).toBeCloseTo(1 / Math.tan((fov * Math.PI) / 360), 9);
+    view.unmount();
+  }
 });

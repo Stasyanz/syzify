@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { CAMERA_KEY, FAR, LOOK_OVER, NEAR, cameraAt, cameraKeys, keptNear } from "./camera";
+import { CAMERA_KEY, FAR, LOOK_OVER, NEAR, NEAR_PLANE, cameraAt, cameraKeys, keptNear } from "./camera";
 
 let keys: ReturnType<typeof cameraKeys> | null = null;
 beforeEach(() => localStorage.removeItem(CAMERA_KEY));
@@ -26,19 +26,71 @@ it("places the camera between its two ends: far and high, or close behind the ri
   expect(cameraAt(0)).toEqual(FAR);
   expect(cameraAt(1)).toEqual(NEAR);
   // The far end is the camera the world had; the near one is as the rider saw it and said yes.
-  expect(FAR).toEqual({ back: 10, above: 3.6, ahead: 16 });
-  expect(NEAR).toEqual({ back: 4.2, above: 2, ahead: 12 });
+  expect(FAR).toEqual({ back: 10, above: 3.6, ahead: 16, clear: 1.6, fov: 58 });
+  expect(NEAR).toEqual({ back: 1.6, above: 1.9, ahead: 10, clear: 1.6, fov: 80 });
   expect(LOOK_OVER).toBe(1.1);
-  // Nearer is nearer and lower, and looks at the road nearer the rider; never under the rider's head.
+  // Nearer is nearer and lower, and looks at the road nearer the rider.
   expect(NEAR.back).toBeLessThan(FAR.back / 2);
   expect(NEAR.above).toBeLessThan(FAR.above);
-  expect(NEAR.above).toBeGreaterThan(1.7);
+  // Over the rider's head, the road ahead seen over it; and no nearer the ground than it is let come.
+  expect(NEAR.above).toBeGreaterThanOrEqual(NEAR.clear);
+  expect(NEAR.clear).toBeGreaterThanOrEqual(NEAR_PLANE);
+  // Nearer it sees wider, not through a longer lens: that is what gives the speed.
+  expect(NEAR.fov).toBeGreaterThan(FAR.fov);
+  expect(NEAR.fov).toBeLessThanOrEqual(80);
   expect(NEAR.ahead).toBeLessThan(FAR.ahead);
   const half = cameraAt(0.5);
-  for (const key of ["back", "above", "ahead"] as const) expect(half[key]).toBeCloseTo((FAR[key] + NEAR[key]) / 2, 9);
+  for (const key of ["back", "above", "ahead", "clear", "fov"] as const) expect(half[key]).toBeCloseTo((FAR[key] + NEAR[key]) / 2, 9);
   // No farther than the far end, no nearer than the near one.
   expect(cameraAt(-3)).toEqual(FAR);
   expect(cameraAt(7)).toEqual(NEAR);
+});
+
+it("cuts the rider and the bike by the picture's edge at the near end, not by the camera's near plane (#494)", () => {
+  // The bike and the rider from their side, as rider.ts and the model have them: metres forward of the bike's
+  // middle, and up. The back wheel's rim, the saddle's back end, the rider's seat and the small of their back.
+  const seat = [-0.23, 1.1];
+  const behind = [[-0.39, 1.02], [-0.36, 1.1], seat, [-0.1, 1.3]];
+  for (let k = 0; k < 720; k++) behind.push([-0.5 + 0.34 * Math.cos((k * Math.PI) / 360), 0.34 + 0.34 * Math.sin((k * Math.PI) / 360)]);
+  /** How far along the camera's look each of these is that is in the picture, metres. */
+  const seen = (place: { back: number; above: number; ahead: number; fov: number }, lag: number, grade: number, of = behind) => {
+    // The camera stands over the road under the rider, and looks over it: on a climb it is the bike that tips,
+    // about the place it stands on.
+    const eye = [-place.back, place.above + lag];
+    const look = Math.atan2(LOOK_OVER - eye[1], place.ahead + place.back);
+    const tip = Math.atan(grade);
+    const depths: number[] = [];
+    for (const [x, y] of of) {
+      const dx = x * Math.cos(tip) - y * Math.sin(tip) - eye[0];
+      const dy = x * Math.sin(tip) + y * Math.cos(tip) - eye[1];
+      const depth = dx * Math.cos(look) + dy * Math.sin(look);
+      const off = dy * Math.cos(look) - dx * Math.sin(look);
+      if (depth > 0 && Math.abs(Math.atan2(off, depth)) <= (place.fov * Math.PI) / 360) depths.push(depth);
+    }
+    return depths;
+  };
+  // The camera's height comes after the road's by up to 0.2 m; a road of 20 % up and down.
+  for (const lag of [-0.2, 0, 0.2]) {
+    for (const grade of [-0.2, 0, 0.2]) expect(Math.min(...seen(NEAR, lag, grade)), `${lag} ${grade}`).toBeGreaterThan(NEAR_PLANE);
+  }
+  // The rule bites: nearer and lower, the plane would cut what is seen of the wheel; nearer yet, of the rider.
+  expect(Math.min(...seen({ back: 1.5, above: 1.6, ahead: 10, fov: 72 }, -0.2, 0))).toBeLessThan(NEAR_PLANE);
+  expect(Math.min(...seen({ back: 1, above: 1.9, ahead: 10, fov: 80 }, -0.2, 0, [seat]))).toBeLessThan(NEAR_PLANE);
+  // And the rider is in the picture, on a level road: a camera over their head would pass the rule with nothing
+  // to cut. The back wheel may be under the picture's edge: the rider said so.
+  expect(seen(NEAR, 0, 0, [seat])).toHaveLength(1);
+});
+
+it("sees no ground from under it: held clear of the ground, the near plane's lower edge is over it (#494)", () => {
+  for (const place of [FAR, NEAR]) {
+    // The look dips from the camera to the road ahead; the near plane's lower edge is that dip and half the lens
+    // under the camera.
+    const dip = Math.atan2(place.above - LOOK_OVER, place.ahead + place.back);
+    const half = (place.fov * Math.PI) / 360;
+    const under = NEAR_PLANE * (Math.sin(dip) + Math.tan(half) * Math.cos(dip));
+    // With half a metre to spare: the ground rises ahead of a camera carried off the road in a hairpin.
+    expect(place.clear - under).toBeGreaterThan(0.5);
+  }
 });
 
 it("reads the place kept: the far end where none is kept, or what is kept is no place", () => {

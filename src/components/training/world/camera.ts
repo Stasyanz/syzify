@@ -2,26 +2,40 @@ import { isLetterKey, isRideKey } from "../gearKeys";
 
 /** Where the chase camera is and what it looks at, metres: `back` behind
  * the rider and `above` the road under them, looking at the road `ahead`
- * of the rider, `LOOK_OVER` it. */
+ * of the rider, `LOOK_OVER` it; never nearer the ground under itself than
+ * `clear`. `fov` is how wide it sees, degrees top to bottom. */
 export interface CameraPlace {
   back: number;
   above: number;
   ahead: number;
+  clear: number;
+  fov: number;
 }
 
 /** The camera looks this high over the road, metres: at the rider's back. */
 export const LOOK_OVER = 1.1;
+/** Nothing nearer the camera than this is drawn, metres. The nearer this
+ * plane, the worse depths are told apart far away: at 0.5 m sheets 12 m
+ * apart flicker 10 km off, at 1 m ones 6 m apart. So the near end may come
+ * no nearer the rider than leaves what is seen of them and of the bike
+ * beyond this plane: cut by it, a wheel or a back would be sliced in mid air. */
+export const NEAR_PLANE = 1;
 
 /** The camera's two ends (#482). Far: the rider small on a wide country.
- * Near: close behind the rider and low, the rider large in the picture. */
-export const FAR: CameraPlace = { back: 10, above: 3.6, ahead: 16 };
-export const NEAR: CameraPlace = { back: 4.2, above: 2, ahead: 12 };
+ * Near: right behind the rider and low, the back wheel cut by the picture's
+ * edge, and seen wide: what is near, the road and its verge, goes by fast
+ * at the picture's sides, which is what speed looks like. A long lens
+ * would do the opposite, and bring the rider near on a land that stands
+ * still. */
+export const FAR: CameraPlace = { back: 10, above: 3.6, ahead: 16, clear: 1.6, fov: 58 };
+export const NEAR: CameraPlace = { back: 1.6, above: 1.9, ahead: 10, clear: 1.6, fov: 80 };
 
 /** The camera's place `near` of the way from the far end to the near one, 0…1. */
 export function cameraAt(near: number): CameraPlace {
   const t = Math.min(1, Math.max(0, near));
-  const mix = (key: keyof CameraPlace) => FAR[key] + (NEAR[key] - FAR[key]) * t;
-  return { back: mix("back"), above: mix("above"), ahead: mix("ahead") };
+  // Weighed, not stepped from the far end: each end is its numbers to the last digit.
+  const mix = (key: keyof CameraPlace) => FAR[key] * (1 - t) + NEAR[key] * t;
+  return { back: mix("back"), above: mix("above"), ahead: mix("ahead"), clear: mix("clear"), fov: mix("fov") };
 }
 
 /** Where the rider's pick of the camera is kept. */

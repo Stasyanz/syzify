@@ -31,7 +31,7 @@ import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
-import { LOOK_OVER, cameraAt, cameraKeys } from "./camera";
+import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
@@ -51,8 +51,6 @@ const BIKE = /^(bike|cranks|wheel-|pedal-)/;
 const AIM_AHEAD = 30;
 /** How fast the camera turns with the road, a second. */
 const TURN_RATE = 2.2;
-/** The camera never comes nearer the ground than this. */
-const CLEARANCE = 1.6;
 /** The rider keeps this far right of the road's middle. */
 const LANE = 1.5;
 /** Shadows fall within this far of the rider, metres, on a map this wide, pixels. */
@@ -81,8 +79,6 @@ const RELIGHT_MS = 20_000;
 const CLOUD_DRIFT: [number, number] = [0.006, 0.0025];
 /** The clouds hang this high over the eye, metres: a kilometre ridden moves them that much of the sky's plane. */
 const CLOUD_HIGH = 1500;
-/** The camera sees this much up and down, degrees. */
-const FOV = 58;
 /** The lamps' light on the rider and on what is by them: one light carried
  * over the rider, as high as a lamp (a light per lamp would be a thousand).
  * Its strength in full night, candela, and how far it reaches, metres. */
@@ -246,9 +242,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     sun.shadow.bias = -SHADOW_SLACK / (SHADOW_DEEP - SHADOW_NEAR);
     sun.shadow.normalBias = SHADOW_LIFT;
     scene.add(sun, sun.target);
-    // The nearer the near plane, the worse depths are told apart far away:
-    // at 0.5 m sheets 12 m apart flicker 10 km off, at 1 m ones 6 m apart.
-    const camera = new PerspectiveCamera(FOV, 1, 1, 90_000);
+    // With the lens of the place the rider left the camera in: the sky drawn before the world is built is seen
+    // through it too.
+    const camera = new PerspectiveCamera(cameraAt(keptNear()).fov, 1, NEAR_PLANE, 90_000);
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
@@ -513,10 +509,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const eye = cameraAt(keys.current!.move(dt));
       const cx = here.x - fx * eye.back;
       const cz = here.z - fz * eye.back;
-      const wantY = Math.max(here.y + eye.above, ground.height(cx, cz) + CLEARANCE);
+      const wantY = Math.max(here.y + eye.above, ground.height(cx, cz) + eye.clear);
       camY = camY === null ? wantY : camY + (wantY - camY) * Math.min(1, dt * 6);
       camera.position.set(cx, camY, cz);
       camera.lookAt(here.x + fx * eye.ahead, here.y + LOOK_OVER, here.z + fz * eye.ahead);
+      // Nearer, the camera sees wider. The lens is set anew only as the camera moves.
+      if (camera.fov !== eye.fov) {
+        camera.fov = eye.fov;
+        camera.updateProjectionMatrix();
+      }
       sky.position.copy(camera.position);
       // The clouds hang over the land and not over the rider: they are left behind as the rider goes, and drift.
       blown[0] += CLOUD_DRIFT[0] * dt;
@@ -525,7 +526,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       if (falls) {
         falls.mesh.visible = true;
         falls.fall(camera.position, dt);
-        (falls.mesh.material as ShaderMaterial).uniforms.scale.value = flakeScale(renderer.domElement.height, FOV);
+        (falls.mesh.material as ShaderMaterial).uniforms.scale.value = flakeScale(renderer.domElement.height, camera.fov);
       }
       sea.position.x = camera.position.x;
       sea.position.y = ground.sea + SEA_SHEET;
