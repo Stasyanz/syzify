@@ -901,6 +901,13 @@ pub fn training_course_candidates(query: Option<String>, state: State<'_, AppSta
     Ok(crate::db::activities::course_candidates(&conn, rides, query, COURSE_CANDIDATES).map_err(|e| e.to_string())?)
 }
 
+/// The course a source gives, ridden the way it was recorded or the other
+/// way (#491), and its name.
+fn course_of(state: &AppState, source: &CourseSource, reversed: bool) -> Result<(Course, Option<String>), CommandError> {
+    let (course, name) = load_course(state, source, MAX_GPX_BYTES)?;
+    Ok((if reversed { course.reversed() } else { course }, name))
+}
+
 /// The course a source gives, and its name.
 fn load_course(state: &AppState, source: &CourseSource, max_gpx: u64) -> Result<(Course, Option<String>), CommandError> {
     ensure_vault_unlocked(state)?;
@@ -939,12 +946,13 @@ fn load_course(state: &AppState, source: &CourseSource, max_gpx: u64) -> Result<
     }
 }
 
-/// A course as the screen draws it before the ride (#366). Off the async
-/// runtime's threads: a route file may be big.
+/// A course as the screen draws it before the ride (#366), `reversed` to
+/// ride it the other way. Off the async runtime's threads: a route file may
+/// be big.
 #[tauri::command]
-pub async fn training_course<R: Runtime>(source: CourseSource, app: AppHandle<R>) -> Result<CoursePreview, CommandError> {
+pub async fn training_course<R: Runtime>(source: CourseSource, reversed: bool, app: AppHandle<R>) -> Result<CoursePreview, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (course, name) = load_course(&app.state::<AppState>(), &source, MAX_GPX_BYTES)?;
+        let (course, name) = course_of(&app.state::<AppState>(), &source, reversed)?;
         Ok(preview(&course, name))
     })
     .await.map_err(|e| e.to_string())?
@@ -989,7 +997,8 @@ fn preview(course: &Course, name: Option<String>) -> CoursePreview {
     CoursePreview { name, total_m: course.total_m(), has_elevation: course.has_elevation(), simulated: course.simulated(), points }
 }
 
-/// Ride `source` from `start_m` to `finish_m` on the bike `gear_id` (#366):
+/// Ride `source` from `start_m` to `finish_m` on the bike `gear_id` (#366),
+/// `reversed` the other way, the two counted from what was its end:
 /// the rider's weight and height from the Profile, the bike's weight from
 /// the Garage. The trainer is sent the rider's weight whenever it is known,
 /// with the bike's or an average bike's — the one the physics rides with —
@@ -997,19 +1006,20 @@ fn preview(course: &Course, name: Option<String>) -> CoursePreview {
 #[tauri::command]
 pub async fn training_start_course<R: Runtime>(
     source: CourseSource,
+    reversed: bool,
     start_m: f64,
     finish_m: f64,
     gear_id: Option<String>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     let handle = app.clone();
-    let plan = move || sim_plan(&handle.state::<AppState>(), &source, start_m, finish_m, gear_id.as_deref());
+    let plan = move || sim_plan(&handle.state::<AppState>(), &source, reversed, start_m, finish_m, gear_id.as_deref());
     let plan = tauri::async_runtime::spawn_blocking(plan).await.map_err(|e| e.to_string())??;
     tell(&app, Order::SetSim(Box::new(plan)))
 }
 
-fn sim_plan(state: &AppState, source: &CourseSource, start_m: f64, finish_m: f64, gear_id: Option<&str>) -> Result<SimPlan, CommandError> {
-    let (course, _) = load_course(state, source, MAX_GPX_BYTES)?;
+fn sim_plan(state: &AppState, source: &CourseSource, reversed: bool, start_m: f64, finish_m: f64, gear_id: Option<&str>) -> Result<SimPlan, CommandError> {
+    let (course, _) = course_of(state, source, reversed)?;
     let course = course.window(start_m, finish_m)?;
     let (rider, bike_kg) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -1435,7 +1445,7 @@ mod tests {
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(training_course_candidates(None, app.state()).unwrap().len(), 1);
 
-        let ride = block_on(training_course(CourseSource::Activity { id: "r1".into() }, app.handle().clone())).unwrap();
+        let ride = block_on(training_course(CourseSource::Activity { id: "r1".into() }, false, app.handle().clone())).unwrap();
         assert_eq!(ride.name.as_deref(), Some("Galibier"));
         assert!(ride.has_elevation);
         assert!((ride.total_m - 1_000.0).abs() < 2.0, "{}", ride.total_m);
@@ -1448,26 +1458,32 @@ mod tests {
         // device tell.
         app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET sport_type = 'virtual_ride', source_device = 'Zwift'", []).unwrap();
         let zwift = || CourseSource::Activity { id: "r1".into() };
-        assert!(block_on(training_course(zwift(), app.handle().clone())).unwrap().simulated);
-        assert!(sim_plan(&app.state::<AppState>(), &zwift(), 0.0, 500.0, None).unwrap().course.simulated());
+        assert!(block_on(training_course(zwift(), false, app.handle().clone())).unwrap().simulated);
+        assert!(sim_plan(&app.state::<AppState>(), &zwift(), false, 0.0, 500.0, None).unwrap().course.simulated());
         app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET source_device = 'Syzify'", []).unwrap();
-        assert!(!block_on(training_course(zwift(), app.handle().clone())).unwrap().simulated);
+        assert!(!block_on(training_course(zwift(), false, app.handle().clone())).unwrap().simulated);
 
         let route = route_file(vault.path(), 2);
-        let planned = block_on(training_course(CourseSource::Gpx { path: route.clone() }, app.handle().clone())).unwrap();
+        let planned = block_on(training_course(CourseSource::Gpx { path: route.clone() }, false, app.handle().clone())).unwrap();
+        // The other way (#491): the same course drawn from its end.
+        let back = block_on(training_course(CourseSource::Gpx { path: route.clone() }, true, app.handle().clone())).unwrap();
+        assert_eq!((back.name.clone(), back.total_m, back.points.len()), (planned.name.clone(), planned.total_m, planned.points.len()));
+        assert_eq!(back.points[0].distance_m, 0.0);
+        assert!((back.points[0].lat - planned.points[planned.points.len() - 1].lat).abs() < 1e-9);
+        assert!((back.points[back.points.len() - 1].lat - planned.points[0].lat).abs() < 1e-9);
         assert_eq!(planned.name.as_deref(), Some("Planned route"));
         assert!(!planned.has_elevation && !planned.simulated);
         assert!((planned.total_m - 2_000.0).abs() < 2.0);
 
-        let none = block_on(training_course(CourseSource::Activity { id: "nope".into() }, app.handle().clone())).unwrap_err();
+        let none = block_on(training_course(CourseSource::Activity { id: "nope".into() }, false, app.handle().clone())).unwrap_err();
         assert_eq!(none.code, Some("course.noTrack"));
         let missing = CourseSource::Gpx { path: vault.path().join("missing.gpx").to_string_lossy().into_owned() };
-        assert_eq!(block_on(training_course(missing, app.handle().clone())).unwrap_err().code, None, "the system's own words");
+        assert_eq!(block_on(training_course(missing, false, app.handle().clone())).unwrap_err().code, None, "the system's own words");
 
         // A file past the limit is read only to the limit (a sparse one: no disk).
         let big = vault.path().join("big.gpx");
         std::fs::File::create(&big).unwrap().set_len(MAX_GPX_BYTES + 1).unwrap();
-        let too_big = block_on(training_course(CourseSource::Gpx { path: big.to_string_lossy().into_owned() }, app.handle().clone())).unwrap_err();
+        let too_big = block_on(training_course(CourseSource::Gpx { path: big.to_string_lossy().into_owned() }, false, app.handle().clone())).unwrap_err();
         assert_eq!(too_big, CommandError::coded("course.tooBig", "A route file can be at most 50 MB").param("mb", 50u64));
         // Read no further than the limit, whatever the size said.
         let state = app.state::<AppState>();
@@ -1501,7 +1517,7 @@ mod tests {
         crate::crypto::write_vault_lock(&vault, &lock(true)).unwrap();
         assert_eq!(training_course_candidates(None, app.state()).unwrap_err().code, Some("vault.locked"));
         let route = CourseSource::Gpx { path: route_file(vault.path(), 1) };
-        assert_eq!(block_on(training_course(route, app.handle().clone())).unwrap_err().code, Some("vault.locked"));
+        assert_eq!(block_on(training_course(route, false, app.handle().clone())).unwrap_err().code, Some("vault.locked"));
     }
 
     /// The plan takes the window, the rider's profile and the bike's weight;
@@ -1512,8 +1528,16 @@ mod tests {
         let app = app_at(&vault);
         let route = CourseSource::Gpx { path: route_file(vault.path(), 3) };
         let state = app.state::<AppState>();
-        let plan = sim_plan(&state, &route, 500.0, 2_000.0, None).unwrap();
+        let plan = sim_plan(&state, &route, false, 500.0, 2_000.0, None).unwrap();
         assert!((plan.course.total_m() - 1_500.0).abs() < 1e-6);
+        // The other way (#491) the start and the finish are counted from the route's end: it goes north, so
+        // 500 m from its end is 2.5 km north of its beginning, and the ride goes south from there.
+        let back = sim_plan(&state, &route, true, 500.0, 2_000.0, None).unwrap();
+        assert!((back.course.total_m() - 1_500.0).abs() < 1e-6);
+        let north = |m: f64| 45.0 + m / 111_194.9;
+        assert!((back.course.at(0.0, 0.0).lat - north(2_500.0)).abs() < 1e-7);
+        assert!((back.course.at(1_500.0, 0.0).lat - north(1_000.0)).abs() < 1e-7);
+        assert!((plan.course.at(0.0, 0.0).lat - north(500.0)).abs() < 1e-7);
         assert_eq!(plan.weight_g, None, "no profile, no bike");
         assert_eq!(plan.body.mass_kg, Body::new(None, None, None).mass_kg);
 
@@ -1535,15 +1559,15 @@ mod tests {
             };
             crate::db::gear::insert(&conn, &input).unwrap().id
         };
-        let plan = sim_plan(&state, &route, 0.0, 3_000.0, Some(&bike)).unwrap();
+        let plan = sim_plan(&state, &route, false, 0.0, 3_000.0, Some(&bike)).unwrap();
         assert_eq!(plan.weight_g, Some((72_500, 8_200)));
         assert_eq!(plan.body, Body::new(Some(72.5), Some(8.2), Some(1.8)));
         // The rider without a weighed bike: the rider's weight still goes,
         // with an average bike's, as the physics rides.
-        assert_eq!(sim_plan(&state, &route, 0.0, 3_000.0, Some("no-such-bike")).unwrap().weight_g, Some((72_500, 9_000)));
-        assert_eq!(sim_plan(&state, &route, 0.0, 3_000.0, None).unwrap().weight_g, Some((72_500, 9_000)));
+        assert_eq!(sim_plan(&state, &route, false, 0.0, 3_000.0, Some("no-such-bike")).unwrap().weight_g, Some((72_500, 9_000)));
+        assert_eq!(sim_plan(&state, &route, false, 0.0, 3_000.0, None).unwrap().weight_g, Some((72_500, 9_000)));
         // A window off the course is refused in its own words.
-        assert_eq!(sim_plan(&state, &route, 2_000.0, 500.0, None).unwrap_err().code, Some("course.window"));
+        assert_eq!(sim_plan(&state, &route, false, 2_000.0, 500.0, None).unwrap_err().code, Some("course.window"));
     }
 
     #[test]
@@ -1553,7 +1577,7 @@ mod tests {
         let handle = app.handle().clone();
         let route = || CourseSource::Gpx { path: route_file(vault.path(), 2) };
         // No session yet.
-        assert_eq!(block_on(training_start_course(route(), 0.0, 2_000.0, None, handle.clone())).unwrap_err().code, Some("training.none"));
+        assert_eq!(block_on(training_start_course(route(), false, 0.0, 2_000.0, None, handle.clone())).unwrap_err().code, Some("training.none"));
         assert_eq!(training_set_difficulty(101, handle.clone()).unwrap_err(), CommandError::coded("training.badDifficulty", "A difficulty of 101 % is out of range").param("pct", 101u32));
         assert_eq!(training_set_difficulty(80, handle.clone()).unwrap_err().code, Some("training.none"));
         assert_eq!(training_set_difficulty(100, handle.clone()).unwrap_err().code, Some("training.none"), "100 % is a difficulty");
@@ -1571,7 +1595,7 @@ mod tests {
         clock.stop_at.store(3_000, Ordering::SeqCst);
         start_session(&handle, Session::pairing(avanti(), None, None), clock.clone()).unwrap();
         block_on(training_begin(handle.clone())).unwrap();
-        block_on(training_start_course(route(), 0.0, 2_000.0, None, handle.clone())).unwrap();
+        block_on(training_start_course(route(), false, 0.0, 2_000.0, None, handle.clone())).unwrap();
         training_set_difficulty(80, handle.clone()).unwrap();
         clock.stop_at.store(20_000, Ordering::SeqCst);
         let live = wait_for(&app, |l| l.sim.is_some_and(|s| s.difficulty == 80 && s.distance_m > 0.0));
@@ -1600,10 +1624,15 @@ mod tests {
         wait_for(&app, |l| l.sim.and_then(|s| s.gears).is_some_and(|g| g.gear == Some(gear + 1)));
         training_set_gears(false, handle.clone()).unwrap();
         wait_for(&app, |l| l.sim.is_some_and(|s| s.gears.is_none()));
+        // The other way (#491): the ride begins at what was the route's end, 2 km north, and goes south.
+        block_on(training_start_course(route(), true, 0.0, 1_500.0, None, handle.clone())).unwrap();
+        let back = block_on(training_sim_track(handle.clone())).unwrap().expect("a track");
+        assert!((back.points[0].lat - (45.0 + 2_000.0 / 111_194.9)).abs() < 1e-6, "{:?}", back.points[0]);
+        assert!((back.total_m - 1_500.0).abs() < 1e-6);
         // Then on through a virtual world (#417): its track says so.
         ride_with_track(&app, "zwift", "Watopia");
         app.state::<AppState>().db.lock().unwrap().execute("UPDATE activity SET sport_type = 'virtual_ride', source_device = 'Zwift'", []).unwrap();
-        block_on(training_start_course(CourseSource::Activity { id: "zwift".into() }, 0.0, 900.0, None, handle.clone())).unwrap();
+        block_on(training_start_course(CourseSource::Activity { id: "zwift".into() }, false, 0.0, 900.0, None, handle.clone())).unwrap();
         let virtual_track = block_on(training_sim_track(handle.clone())).unwrap().expect("a track");
         assert!(virtual_track.simulated && virtual_track.course_id != track.course_id);
         training_clear_course(handle.clone()).unwrap();
@@ -1828,16 +1857,16 @@ mod tests {
         let vault = ScratchDir::new("training_course_ipc");
         let (_app, webview) = ipc_app(&vault, tauri::generate_handler![training_course, training_start_course]);
         let route = route_file(vault.path(), 1);
-        let preview = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "gpx", "path": route } }))
+        let preview = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "gpx", "path": route }, "reversed": false }))
             .unwrap()
             .deserialize::<serde_json::Value>()
             .unwrap();
         assert_eq!(preview["name"], "Planned route");
         assert_eq!(preview["has_elevation"], false);
         assert!(preview["points"][0]["grade_pct"].is_number());
-        let none = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "activity", "id": "x" } })).unwrap_err();
+        let none = invoke(&webview, "training_course", serde_json::json!({ "source": { "kind": "activity", "id": "x" }, "reversed": true })).unwrap_err();
         assert!(none.to_string().contains("course.noTrack"), "{none}");
-        let body = serde_json::json!({ "source": { "kind": "gpx", "path": route }, "startM": 0.0, "finishM": 900.0, "gearId": null });
+        let body = serde_json::json!({ "source": { "kind": "gpx", "path": route }, "reversed": true, "startM": 0.0, "finishM": 900.0, "gearId": null });
         let no_ride = invoke(&webview, "training_start_course", body).unwrap_err();
         assert!(no_ride.to_string().contains("training.none"), "{no_ride}");
     }

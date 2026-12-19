@@ -106,7 +106,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
     mutationFn: async () => {
       const { chosen, setCourse } = useSimCourseStore.getState();
       if (chosen) {
-        await api.trainingStartCourse(chosen.source, chosen.start, chosen.finish, chosen.gearId);
+        await api.trainingStartCourse(chosen.source, chosen.reversed, chosen.start, chosen.finish, chosen.gearId);
         setCourse({ preview: chosen.preview, start: chosen.start, finish: chosen.finish });
       }
       await api.trainingBegin();

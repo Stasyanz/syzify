@@ -1193,6 +1193,7 @@ export const it: Messages = {
   "training.course.start": "Partenza: {at}",
   "training.course.finish": "Arrivo: {at}",
   "training.course.length": "Percorri {length}.",
+  "training.course.reversed": "In senso contrario",
   "training.course.bike": "Bici",
   "training.course.noBike": "Nel Garage non c'è una bici: si assume una bici media di 9 kg.",
   "training.course.addBike": "Aggiungi la bici",

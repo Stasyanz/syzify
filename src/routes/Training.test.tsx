@@ -1233,9 +1233,20 @@ describe("A route (#366)", () => {
     await pick();
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(mocked.trainingBegin).toHaveBeenCalledTimes(1));
-    expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, 0, 2_000, null);
+    expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, false, 0, 2_000, null);
     expect(mocked.trainingStartCourse.mock.invocationCallOrder[0]).toBeLessThan(mocked.trainingBegin.mock.invocationCallOrder[0]);
     expect(useSimCourseStore.getState().course).toEqual({ preview, start: 0, finish: 2_000 });
+    cleanup();
+
+    // Turned round (#491), Start rides it the other way.
+    mocked.trainingBegin.mockClear();
+    renderPage();
+    await pick();
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(mocked.trainingBegin).toHaveBeenCalledTimes(1));
+    expect(mocked.trainingStartCourse).toHaveBeenLastCalledWith({ kind: "activity", id: "r1" }, true, 0, 2_000, null);
     cleanup();
 
     // Refused: no ride, and why.
@@ -1520,7 +1531,7 @@ describe("Training opened from an activity's page (#487)", () => {
     expect(useSimCourseStore.getState().asked).toEqual({ kind: "activity", id: "r7" });
     hook.live = null;
     again();
-    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" }));
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" }, false));
     expect(mocked.trainingCourseCandidates).not.toHaveBeenCalled();
     expect(screen.queryByRole("searchbox")).toBeNull();
     // Taken once.

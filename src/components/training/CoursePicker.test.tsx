@@ -8,7 +8,7 @@ import { useLanguageStore } from "../../lib/i18n";
 import type { CourseCandidate, CoursePreview, GearItem } from "../../lib/types";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { commandError } from "../../test/commandError";
-import { CoursePicker, MIN_RIDE_M, defaultBike, moveEnds } from "./CoursePicker";
+import { CoursePicker, MIN_RIDE_M, defaultBike, moveEnds, turnedEnds, turnedPreview } from "./CoursePicker";
 
 vi.mock("../../lib/tauri", () => ({
   api: {
@@ -23,8 +23,8 @@ const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 // The map is Leaflet's (CourseMap.test): here only what it is handed.
 vi.mock("./CourseMap", () => ({
-  CourseMap: ({ window, simulated }: { window: { start: number; finish: number }; simulated: boolean }) => (
-    <div data-testid="map" data-simulated={String(simulated)}>{`${window.start}-${window.finish}`}</div>
+  CourseMap: ({ points, window, simulated }: { points: { elevation_m: number }[]; window: { start: number; finish: number }; simulated: boolean }) => (
+    <div data-testid="map" data-simulated={String(simulated)} data-from={points[0].elevation_m}>{`${window.start}-${window.finish}`}</div>
   ),
 }));
 
@@ -107,6 +107,27 @@ describe("CoursePicker helpers", () => {
     expect(moveEnds("finish", 2_500, ends, 2_000)).toEqual({ start: 500, finish: 2_000 });
   });
 
+  it("keeps the start and the finish where they are on the ground when the course is turned round (#491)", () => {
+    expect(turnedEnds({ start: 400, finish: 1_200 }, 2_000)).toEqual({ start: 800, finish: 1_600 });
+    expect(turnedEnds({ start: 0, finish: 2_000 }, 2_000)).toEqual({ start: 0, finish: 2_000 });
+    expect(turnedEnds(turnedEnds({ start: 300, finish: 900 }, 2_000), 2_000)).toEqual({ start: 300, finish: 900 });
+  });
+
+  it("turns a preview round as the backend turns the course: its points from the end, a climb a descent (#491)", () => {
+    const p = preview();
+    const back = turnedPreview(p);
+    expect(back.points.map((x) => x.distance_m)).toEqual(p.points.map((x) => x.distance_m));
+    expect(back.points.map((x) => x.elevation_m)).toEqual(p.points.map((x) => x.elevation_m).reverse());
+    expect(back.points.map((x) => x.lat)).toEqual(p.points.map((x) => x.lat).reverse());
+    expect(back.points.every((x) => x.grade_pct === -5)).toBe(true);
+    expect({ ...back, points: [] }).toEqual({ ...p, points: [] });
+    // A flat course's grades stay plain zeros; the preview it was is not changed, and turns into the same one.
+    const flat = { ...p, points: p.points.map((x) => ({ ...x, grade_pct: 0 })) };
+    expect(turnedPreview(flat).points.every((x) => Object.is(x.grade_pct, 0))).toBe(true);
+    expect(p).toEqual(preview());
+    expect(turnedPreview(p)).toBe(back);
+  });
+
   it("starts on the ride's default bike, else the first, never a retired one", () => {
     expect(defaultBike([bike("A"), bike("B", { default_for: ["ride"] })])?.id).toBe("B");
     expect(defaultBike([bike("A"), bike("B")])?.id).toBe("A");
@@ -131,7 +152,7 @@ describe("CoursePicker", () => {
     await waitFor(() => expect(mocked.trainingCourseCandidates).toHaveBeenLastCalledWith("galib"));
 
     fireEvent.click(screen.getByRole("button", { name: /Col du Galibier/ }));
-    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }));
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, false));
     expect(await screen.findByTestId("map")).toBeTruthy();
     expect(screen.getByTestId("map").textContent).toBe("0-2000");
     expect(screen.getByRole("img", { name: "Elevation profile" })).toBeTruthy();
@@ -148,7 +169,7 @@ describe("CoursePicker", () => {
     fireEvent.click(screen.getByRole("option", { name: "Gravel" }));
     expect(screen.getByText(/Over ANT\+ the trainer is sent your weight/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Ride this route" }));
-    await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, 400, 1_200, "Gravel"));
+    await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, false, 400, 1_200, "Gravel"));
     await waitFor(() => expect(useSimCourseStore.getState().course).toEqual({ preview: preview(), start: 400, finish: 1_200 }));
 
     // Another route: back to the list, and the next one from its start to
@@ -163,6 +184,126 @@ describe("CoursePicker", () => {
     expect((screen.getByLabelText(/Finish:/) as HTMLInputElement).value).toBe("3005");
   });
 
+  it("rides a course in the opposite direction: turned round, its start and finish where they were on the ground (#491)", async () => {
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    const turn = () => screen.getByRole("switch", { name: "In the opposite direction" });
+    expect(turn().getAttribute("aria-checked")).toBe("false");
+    // The whole course turned is the whole course.
+    fireEvent.click(turn());
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenLastCalledWith({ kind: "activity", id: "r1" }, true));
+    expect(turn().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("map").textContent).toBe("0-2000");
+    // And back; then a stretch of it, which stays where it is on the ground.
+    fireEvent.click(turn());
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenLastCalledWith({ kind: "activity", id: "r1" }, false));
+    fireEvent.change(screen.getByLabelText(/Start:/), { target: { value: "400" } });
+    fireEvent.change(screen.getByLabelText(/Finish:/), { target: { value: "1200" } });
+    fireEvent.click(turn());
+    expect(screen.getByTestId("map").textContent).toBe("800-1600");
+    expect(screen.getByText("Start: 800 m")).toBeTruthy();
+    expect(screen.getByText("You ride 800 m.")).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("button", { name: "Ride this route" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Ride this route" }));
+    await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, true, 800, 1_600, "Road"));
+    // Another route is ridden the way it was recorded, until it is turned too.
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    await waitFor(() => expect(turn().getAttribute("aria-checked")).toBe("false"));
+    expect(mocked.trainingCourse).toHaveBeenLastCalledWith({ kind: "activity", id: "r1" }, false);
+    expect(screen.getByTestId("map").textContent).toBe("0-2000");
+  });
+
+  it("keeps the course drawn while it is turned round, and rides nothing until the turned one has come (#491)", async () => {
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: false }));
+    let answer: (p: ReturnType<typeof preview>) => void = () => {};
+    mocked.trainingCourse.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    // The map and the switch stay; Start waits, with no route of the old direction to ride.
+    await waitFor(() => expect(useSimCourseStore.getState().choosing).toBe(true));
+    expect(useSimCourseStore.getState().chosen).toBeNull();
+    expect(screen.getByTestId("map")).toBeTruthy();
+    // What is drawn meanwhile is the course turned already: it begins where it ended, at 200 m up.
+    expect(screen.getByTestId("map").dataset.from).toBe("200");
+    expect(screen.getByRole("switch", { name: "In the opposite direction" }).getAttribute("aria-checked")).toBe("true");
+    const turned = preview({ name: "Turned" });
+    await act(async () => answer(turned));
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toEqual({ source: { kind: "activity", id: "r1" }, reversed: true, preview: turned, start: 0, finish: 2_000, gearId: "Road" }));
+    expect(useSimCourseStore.getState().choosing).toBe(false);
+  });
+
+  it("does not let a ride under way start a course that is still being turned round (#491)", async () => {
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    const ride = async () => (await screen.findByRole("button", { name: "Ride this route" })) as HTMLButtonElement;
+    expect((await ride()).disabled).toBe(false);
+    let answer: (p: ReturnType<typeof preview>) => void = () => {};
+    mocked.trainingCourse.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    await waitFor(async () => expect((await ride()).disabled).toBe(true));
+    await act(async () => answer(preview()));
+    await waitFor(async () => expect((await ride()).disabled).toBe(false));
+  });
+
+  it("keeps the course drawn when it was picked, dropped and picked again before it is turned round (#491)", async () => {
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    expect(screen.getByTestId("map").dataset.from).toBe("100");
+    mocked.trainingCourse.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    await waitFor(() => expect(screen.getByTestId("map").dataset.from).toBe("200"));
+    expect(screen.queryByText("Loading the route…")).toBeNull();
+    // Turned back while the turned one is on its way: the course as it was, known already.
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    await waitFor(() => expect(screen.getByTestId("map").dataset.from).toBe("100"));
+  });
+
+  it("does not draw a course turned when it is picked again after it was forgotten (#491)", async () => {
+    // Nothing is kept once it is not drawn, as after some minutes in the list.
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/training"]}>
+          <Routes>
+            <Route path="/training" element={<CoursePicker pairing />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect((await screen.findByTestId("map")).dataset.from).toBe("100");
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await screen.findByRole("button", { name: /Col du Galibier/ });
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(qc.getQueryCache().find({ queryKey: ["course", { kind: "activity", id: "r1" }, false] })).toBeUndefined();
+    mocked.trainingCourse.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    // The course as it was recorded, the switch off: not the one it was, turned.
+    await waitFor(() => expect(screen.getByTestId("map").dataset.from).toBe("100"));
+    expect(screen.getByRole("switch", { name: "In the opposite direction" }).getAttribute("aria-checked")).toBe("false");
+    expect(useSimCourseStore.getState().chosen).toBeNull();
+  });
+
+  it("does not draw one course while another is loading (#491)", async () => {
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    mocked.trainingCourseCandidates.mockResolvedValue([{ ...galibier, id: "r2", title: "Iseran" }]);
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "iseran" } });
+    mocked.trainingCourse.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(await screen.findByRole("button", { name: /Iseran/ }));
+    expect(await screen.findByText("Loading the route…")).toBeTruthy();
+    expect(screen.queryByTestId("map")).toBeNull();
+  });
+
   /** #381: before the ride the route picked is the one Start rides; the
    * card has no button of its own, and keeps the choice as it stands. */
   it("hands the route picked to Start before the ride", async () => {
@@ -171,7 +312,7 @@ describe("CoursePicker", () => {
     expect(await screen.findByTestId("map")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Ride this route" })).toBeNull();
     await waitFor(() =>
-      expect(useSimCourseStore.getState().chosen).toEqual({ source: { kind: "activity", id: "r1" }, preview: preview(), start: 0, finish: 2_000, gearId: "Road" }),
+      expect(useSimCourseStore.getState().chosen).toEqual({ source: { kind: "activity", id: "r1" }, reversed: false, preview: preview(), start: 0, finish: 2_000, gearId: "Road" }),
     );
     fireEvent.change(screen.getByLabelText(/Start:/), { target: { value: "300" } });
     fireEvent.click(screen.getByLabelText("Bike"));
@@ -245,7 +386,7 @@ describe("CoursePicker", () => {
     await waitFor(() => expect(dialog.open).toHaveBeenCalledTimes(1));
     expect(mocked.trainingCourse).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open GPX…" }));
-    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "gpx", path: "/routes/planned.gpx" }));
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "gpx", path: "/routes/planned.gpx" }, false));
     expect(dialog.open).toHaveBeenLastCalledWith(expect.objectContaining({ filters: [{ name: "GPX", extensions: ["gpx"] }] }));
     expect(await screen.findByText("This route has no elevation: it rides flat.")).toBeTruthy();
     expect(screen.getByText("Planned")).toBeTruthy();
@@ -283,7 +424,7 @@ describe("CoursePicker", () => {
     renderPicker();
     fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Ride this route" }));
-    await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, 0, 2_000, null));
+    await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, false, 0, 2_000, null));
   });
 
   it("says a refusal in the interface's words", async () => {
@@ -307,7 +448,7 @@ describe("CoursePicker opened from an activity's page (#487)", () => {
     useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
     const first = renderPicker(true);
     await screen.findByText("Col du Galibier");
-    expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" });
+    expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" }, false);
     expect(mocked.trainingCourseCandidates).not.toHaveBeenCalled();
     expect(screen.queryByRole("searchbox")).toBeNull();
     // It is the route Start rides.

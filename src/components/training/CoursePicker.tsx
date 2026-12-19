@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useNavigate } from "react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
 import { formatDate, formatDistance, formatElevation } from "../../lib/format";
@@ -10,6 +10,7 @@ import { settingsPath } from "../../lib/settingsTabs";
 import type { CourseCandidate, CoursePreview, CourseSource, GearItem } from "../../lib/types";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 import { Select } from "../ui/Select";
+import { Toggle } from "../ui/Toggle";
 import { CourseMap } from "./CourseMap";
 import { CourseProfile } from "./CourseProfile";
 
@@ -25,6 +26,28 @@ const BUTTON = "px-3 py-1.5 rounded-field border border-border-2 text-sm font-me
 export function moveEnds(which: "start" | "finish", value: number, ends: { start: number; finish: number }, total: number) {
   if (which === "start") return { ...ends, start: Math.max(0, Math.min(value, ends.finish - MIN_RIDE_M)) };
   return { ...ends, finish: Math.min(total, Math.max(value, ends.start + MIN_RIDE_M)) };
+}
+
+/** The start and finish of a course turned round (#491): the same places
+ * on the ground, counted from what was its end. */
+export function turnedEnds(ends: { start: number; finish: number }, total: number) {
+  return { start: total - ends.finish, finish: total - ends.start };
+}
+
+/** A course's preview turned round, as the backend turns the course: its
+ * points from the end, their grades the other way up. Drawn while the
+ * backend's own is on its way, so that the stretch picked is not shown on
+ * the wrong end of the course meanwhile. The same preview turns into the
+ * same one, or the map would be drawn anew at every render. */
+const turned = new WeakMap<CoursePreview, CoursePreview>();
+export function turnedPreview(preview: CoursePreview): CoursePreview {
+  let other = turned.get(preview);
+  if (!other) {
+    const points = [...preview.points].reverse().map((p) => ({ ...p, distance_m: preview.total_m - p.distance_m, grade_pct: 0 - p.grade_pct }));
+    other = { ...preview, points };
+    turned.set(preview, other);
+  }
+  return other;
 }
 
 /** The bike a ride starts on: the ride's default, else the first one. */
@@ -76,19 +99,41 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   // What the rider moved; until then the whole course (worked out as it
   // is drawn: an effect would leave the first click a zero-length ride).
   const [moved, setMoved] = useState<{ start: number; finish: number } | null>(null);
+  // Ridden from its end to its beginning (#491).
+  const [reversed, setReversed] = useState(false);
   const pickSource = (next: CourseSource | null) => {
     setMoved(null);
+    setReversed(false);
     setSource(next);
   };
   const [bikeId, setBikeId] = useState<string | null>(null);
 
   const candidates = useQuery({ queryKey: ["courseCandidates", search], queryFn: () => api.trainingCourseCandidates(search), enabled: source == null });
-  const preview = useQuery({ queryKey: ["course", source], queryFn: () => api.trainingCourse(source as CourseSource), enabled: source != null });
+  const preview = useQuery({
+    queryKey: ["course", source, reversed],
+    queryFn: () => api.trainingCourse(source as CourseSource, reversed),
+    enabled: source != null,
+    // Turned round, the course stays drawn until the backend's turned one comes: the switch is not taken from
+    // under the rider's hand. Another course's is not kept; the same course picked again is the same by what
+    // it says, not by being the same object. What is kept is as a rule this course the other way, and is drawn
+    // turned; it is this course the same way when the query's own was forgotten meanwhile, and is drawn as is.
+    placeholderData: (kept, was) => {
+      if (!kept || hashKey([was?.queryKey[1]]) !== hashKey([source])) return undefined;
+      return was?.queryKey[2] === reversed ? kept : turnedPreview(kept);
+    },
+  });
   const gear = useQuery({ queryKey: ["gear"], queryFn: api.listGear });
   const rider = useQuery({ queryKey: ["riderProfile"], queryFn: api.getRiderProfile });
 
   const course = preview.data;
+  // The course drawn is the one asked for, not the one it was before it was turned.
+  const ready = course != null && !preview.isPlaceholderData;
   const ends = moved ?? { start: 0, finish: course?.total_m ?? 0 };
+  const turn = () => {
+    // What the rider moved stays where it is on the ground.
+    if (moved && course) setMoved(turnedEnds(moved, course.total_m));
+    setReversed(!reversed);
+  };
   const bikes = (gear.data ?? []).filter((g) => g.kind === "bike" && !g.retired_at);
   const bike = bikes.find((b) => b.id === bikeId) ?? defaultBike(gear.data ?? []);
 
@@ -100,7 +145,7 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   });
   const start = useMutation({
     mutationFn: async ({ from, preview }: { from: CourseSource; preview: CoursePreview }) => {
-      await api.trainingStartCourse(from, ends.start, ends.finish, bike?.id ?? null);
+      await api.trainingStartCourse(from, reversed, ends.start, ends.finish, bike?.id ?? null);
       setCourse({ preview, start: ends.start, finish: ends.finish });
     },
   });
@@ -108,10 +153,10 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   // What Start rides: the route as it stands, none once it is dropped.
   const gearId = bike?.id ?? null;
   useEffect(() => {
-    setChosen(course && source ? { source, preview: course, start: ends.start, finish: ends.finish, gearId } : null);
-  }, [setChosen, course, source, ends.start, ends.finish, gearId]);
+    setChosen(course && ready && source ? { source, reversed, preview: course, start: ends.start, finish: ends.finish, gearId } : null);
+  }, [setChosen, course, ready, source, reversed, ends.start, ends.finish, gearId]);
   // A Garage that could not be read says so, and rides on no bike.
-  const choosing = source != null && (!course || (!gear.data && !gear.error));
+  const choosing = source != null && (!ready || (!gear.data && !gear.error));
   useEffect(() => setChoosing(choosing), [setChoosing, choosing]);
   useEffect(
     () => () => {
@@ -187,7 +232,14 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
               </label>
             ))}
           </div>
-          <p className="text-sm">{t("training.course.length", { length: formatDistance(length) })}</p>
+          {/* The switch stands under the gap between the two sliders. */}
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-sm">
+            <p>{t("training.course.length", { length: formatDistance(length) })}</p>
+            <label className="flex items-center gap-2">
+              <Toggle on={reversed} onToggle={turn} ariaLabel={t("training.course.reversed")} />
+              <span aria-hidden="true">{t("training.course.reversed")}</span>
+            </label>
+          </div>
 
           {bikes.length > 1 && bike && (
             <div className="flex items-center gap-2 text-sm">
@@ -230,7 +282,7 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
             <div className="flex justify-center">
               <button
                 className="px-4 py-1.5 rounded-field bg-accent text-accent-ink text-sm font-medium hover:bg-accent-2 disabled:opacity-50"
-                disabled={start.isPending}
+                disabled={start.isPending || !ready}
                 onClick={() => start.mutate({ from: source, preview: course })}
               >
                 {t("training.course.ride")}

@@ -1225,6 +1225,7 @@ export const en = {
   "training.course.start": "Start: {at}",
   "training.course.finish": "Finish: {at}",
   "training.course.length": "You ride {length}.",
+  "training.course.reversed": "In the opposite direction",
   "training.course.bike": "Bike",
   "training.course.noBike": "There is no bike in your Garage: an average bike of 9 kg is assumed.",
   "training.course.addBike": "Add your bike",

@@ -14,6 +14,9 @@ export interface RiddenCourse {
 /** A route picked before the ride, which Start applies (#381). */
 export interface ChosenRoute extends RiddenCourse {
   source: CourseSource;
+  /** Ridden from its end to its beginning (#491): the preview and the
+   * start and finish are of the course so turned. */
+  reversed: boolean;
   gearId: string | null;
 }
 

@@ -17,6 +17,8 @@
 //! - A ride through a virtual world (Watopia) is a course like any other, but
 //!   its points are no places: [`Course::simulated`] says so to the screen
 //!   and to the ride saved along it (#417).
+//! - [`Course::reversed`] is the course ridden from its end to its beginning
+//!   (#491).
 //! - [`Course::window`] moves the start and the finish for one ride; the
 //!   window is cut from the prepared course, so a climb reads the same
 //!   whichever side of it the rider starts. The source is never changed.
@@ -187,6 +189,19 @@ impl Course {
         }
         let sport = crate::parser::gpx::sport_of(&gpx, &cleaned).map_or("", |s| SportType::from_str(&s).as_str());
         Ok(Course::from_fixes(&fixes)?.on_ground(on_real_ground(sport, gpx.creator.as_deref())))
+    }
+
+    /// This course ridden the other way (#491): from its end to its beginning,
+    /// what was a climb a descent. The same road: a point of the ground has
+    /// the height it had, and the grade it had the other way up.
+    pub fn reversed(mut self) -> Course {
+        let total = self.total_m();
+        self.distance_m = self.distance_m.iter().rev().map(|d| total - d).collect();
+        self.lat.reverse();
+        self.lon.reverse();
+        self.elevation_m.reverse();
+        self.grade_pct = self.grade_pct.iter().rev().map(|g| -g).collect();
+        self
     }
 
     /// This course from `start_m` to `finish_m`, as a course of its own that
@@ -593,6 +608,51 @@ mod tests {
         assert!((c.at(1_100.0, -500.0).grade_pct - 6.0).abs() < 1e-9);
         assert!((c.at(1_100.0, f64::NAN).grade_pct - 6.0).abs() < 1e-9);
         assert_eq!(c.at(f64::NAN, -50.0).distance_m, 0.0);
+    }
+
+    /// The other way (#491): the same road from its end, a climb a descent.
+    #[test]
+    fn a_course_ridden_the_other_way_is_the_same_road_from_its_end() {
+        // Some 3 km, not a whole number of the grid's steps, so that its last step is a short one; it rises all
+        // the way, in waves, and winds east and west as it goes north.
+        let fixes: Vec<Fix> = road(3_007.0, 9.0, |d| Some(100.0 + d / 20.0 + 30.0 * (d / 300.0).sin()))
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| Fix { lon: 7.0 + (i as f64 * 0.05).sin() * 1e-3, ..f })
+            .collect();
+        let full = Course::from_fixes(&fixes).unwrap();
+        let back = full.clone().reversed();
+        let total = full.total_m();
+        assert_eq!(back.total_m(), total);
+        assert_eq!(back.distance_m[0], 0.0);
+        assert!(back.distance_m.windows(2).all(|w| w[1] > w[0]), "it goes on all the way");
+        assert_eq!((back.has_elevation(), back.simulated(), back.start_on_source_m()), (true, false, 0.0));
+        for d in [0.0, 3.0, 400.0, 1_234.5, total - 2.0, total] {
+            let (a, b) = (back.at(d, 0.0), full.at(total - d, 0.0));
+            assert!((a.lat - b.lat).abs() < 1e-12 && (a.lon - b.lon).abs() < 1e-12, "{d}");
+            assert!((a.elevation_m - b.elevation_m).abs() < 1e-9, "{d}");
+            assert!((a.grade_pct + b.grade_pct).abs() < 1e-9, "{d}: what was up is down");
+            assert!((a.distance_left_m - (total - d)).abs() < 1e-9);
+        }
+        // It began low and ended high: the other way it begins high.
+        assert!(back.at(0.0, 0.0).elevation_m > back.at(total, 0.0).elevation_m + 100.0);
+        // The grade ahead is the one further on the way ridden now.
+        assert!((back.at(1_000.0, 50.0).grade_pct + full.at(total - 1_050.0, 0.0).grade_pct).abs() < 1e-9);
+        // A start and a finish are counted from the new beginning.
+        let w = back.window(500.0, 2_000.0).unwrap();
+        assert_eq!(w.start_on_source_m(), 500.0);
+        assert!((w.at(0.0, 0.0).lat - full.at(total - 500.0, 0.0).lat).abs() < 1e-12);
+        assert!((w.at(1_500.0, 0.0).lat - full.at(total - 2_000.0, 0.0).lat).abs() < 1e-12);
+        // Turned twice it is the course it was.
+        let again = back.reversed();
+        for d in [0.0, 7.0, 1_500.0, total] {
+            let (a, b) = (again.at(d, 0.0), full.at(d, 0.0));
+            assert!((a.lat - b.lat).abs() < 1e-12 && (a.elevation_m - b.elevation_m).abs() < 1e-9 && (a.grade_pct - b.grade_pct).abs() < 1e-9, "{d}");
+        }
+        // A virtual world's course stays one, and a flat one flat.
+        assert!(full.clone().on_ground(false).reversed().simulated());
+        let flat = Course::from_fixes(&road(1_000.0, 9.0, |_| None)).unwrap().reversed();
+        assert!(!flat.has_elevation() && flat.at(300.0, 0.0).grade_pct == 0.0);
     }
 
     #[test]

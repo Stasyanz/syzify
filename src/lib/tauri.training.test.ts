@@ -73,10 +73,10 @@ describe("training api wrappers (#273)", () => {
     await api.trainingCourseCandidates("galib");
     expect(mocked).toHaveBeenLastCalledWith("training_course_candidates", { query: "galib" });
     const source = { kind: "gpx", path: "/r.gpx" } as const;
-    await api.trainingCourse(source);
-    expect(mocked).toHaveBeenLastCalledWith("training_course", { source });
-    await api.trainingStartCourse(source, 100, 900, "bike-1");
-    expect(mocked).toHaveBeenLastCalledWith("training_start_course", { source, startM: 100, finishM: 900, gearId: "bike-1" });
+    await api.trainingCourse(source, false);
+    expect(mocked).toHaveBeenLastCalledWith("training_course", { source, reversed: false });
+    await api.trainingStartCourse(source, true, 100, 900, "bike-1");
+    expect(mocked).toHaveBeenLastCalledWith("training_start_course", { source, reversed: true, startM: 100, finishM: 900, gearId: "bike-1" });
     await api.trainingSetDifficulty(80);
     expect(mocked).toHaveBeenLastCalledWith("training_set_difficulty", { pct: 80 });
     await api.trainingClearCourse();

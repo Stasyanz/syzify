@@ -395,10 +395,10 @@ export const api = {
   trainingSetWorkoutsDir: (dir: string) => invoke<void>("training_set_workouts_dir", { dir }),
   trainingStartWorkout: (path: string) => invoke<void>("training_start_workout", { path }),
   trainingCourseCandidates: (query: string) => invoke<CourseCandidate[]>("training_course_candidates", { query }),
-  trainingCourse: (source: CourseSource) => invoke<CoursePreview>("training_course", { source }),
+  trainingCourse: (source: CourseSource, reversed: boolean) => invoke<CoursePreview>("training_course", { source, reversed }),
   trainingSimTrack: () => invoke<SimTrack | null>("training_sim_track"),
-  trainingStartCourse: (source: CourseSource, startM: number, finishM: number, gearId: string | null) =>
-    invoke<void>("training_start_course", { source, startM, finishM, gearId }),
+  trainingStartCourse: (source: CourseSource, reversed: boolean, startM: number, finishM: number, gearId: string | null) =>
+    invoke<void>("training_start_course", { source, reversed, startM, finishM, gearId }),
   trainingSetDifficulty: (pct: number) => invoke<void>("training_set_difficulty", { pct }),
   trainingClearCourse: () => invoke<void>("training_clear_course"),
   trainingSetGears: (on: boolean) => invoke<void>("training_set_gears", { on }),

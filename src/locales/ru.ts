@@ -1290,6 +1290,7 @@ export const ru: Messages = {
   "training.course.start": "Старт: {at}",
   "training.course.finish": "Финиш: {at}",
   "training.course.length": "Вы проедете {length}.",
+  "training.course.reversed": "В обратном направлении",
   "training.course.bike": "Велосипед",
   "training.course.noBike": "В Garage нет велосипеда: берётся средний велосипед весом 9 кг.",
   "training.course.addBike": "Добавить велосипед",
