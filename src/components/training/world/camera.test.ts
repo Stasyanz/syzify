@@ -1,0 +1,231 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { CAMERA_KEY, FAR, LOOK_OVER, NEAR, cameraAt, cameraKeys, keptNear } from "./camera";
+
+let keys: ReturnType<typeof cameraKeys> | null = null;
+beforeEach(() => localStorage.removeItem(CAMERA_KEY));
+afterEach(() => {
+  keys?.off();
+  keys = null;
+  document.body.innerHTML = "";
+});
+
+const press = (type: "keydown" | "keyup", key: string, more: KeyboardEventInit = {}, target: EventTarget = globalThis) => {
+  const event = new KeyboardEvent(type, { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, cancelable: true, bubbles: true, ...more });
+  target.dispatchEvent(event);
+  return event;
+};
+/** The camera after `seconds`, a frame of 50 ms at a time. */
+const after = (seconds: number) => {
+  let near = 0;
+  for (let i = 0; i < Math.round(seconds / 0.05); i++) near = keys!.move(0.05);
+  return near;
+};
+
+it("places the camera between its two ends: far and high, or close behind the rider and low (#482)", () => {
+  expect(cameraAt(0)).toEqual(FAR);
+  expect(cameraAt(1)).toEqual(NEAR);
+  // The far end is the camera the world had; the near one is as the rider saw it and said yes.
+  expect(FAR).toEqual({ back: 10, above: 3.6, ahead: 16 });
+  expect(NEAR).toEqual({ back: 4.2, above: 2, ahead: 12 });
+  expect(LOOK_OVER).toBe(1.1);
+  // Nearer is nearer and lower, and looks at the road nearer the rider; never under the rider's head.
+  expect(NEAR.back).toBeLessThan(FAR.back / 2);
+  expect(NEAR.above).toBeLessThan(FAR.above);
+  expect(NEAR.above).toBeGreaterThan(1.7);
+  expect(NEAR.ahead).toBeLessThan(FAR.ahead);
+  const half = cameraAt(0.5);
+  for (const key of ["back", "above", "ahead"] as const) expect(half[key]).toBeCloseTo((FAR[key] + NEAR[key]) / 2, 9);
+  // No farther than the far end, no nearer than the near one.
+  expect(cameraAt(-3)).toEqual(FAR);
+  expect(cameraAt(7)).toEqual(NEAR);
+});
+
+it("reads the place kept: the far end where none is kept, or what is kept is no place", () => {
+  expect(keptNear()).toBe(0);
+  for (const [kept, near] of [["0.25", 0.25], ["1.000", 1], ["3", 1], ["-1", 0], ["near", 0], ["", 0], ["NaN", 0], ["Infinity", 0]] as const) {
+    localStorage.setItem(CAMERA_KEY, kept);
+    expect(keptNear(), kept).toBe(near);
+  }
+});
+
+it("starts where the rider left the camera, and stays there with no key", () => {
+  localStorage.setItem(CAMERA_KEY, "0.4");
+  keys = cameraKeys();
+  expect(keys.move(0.05)).toBe(0.4);
+  expect(after(2)).toBe(0.4);
+  // Nothing is written that the rider did not pick.
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("0.4");
+});
+
+it("brings the camera nearer while ↑ is held and takes it away while ↓ is, smoothly, and keeps the place when the key is let go", () => {
+  keys = cameraKeys();
+  const down = press("keydown", "ArrowUp");
+  // The key is the camera's: the page does not scroll by it.
+  expect(down.defaultPrevented).toBe(true);
+  // Half the way in half the time from end to end, the picture a little behind the place wanted.
+  const half = after(0.8);
+  expect(half).toBeGreaterThan(0.35);
+  expect(half).toBeLessThan(0.5);
+  // A held key's repeats add nothing: the frames move the camera.
+  for (let i = 0; i < 20; i++) press("keydown", "ArrowUp", { repeat: true });
+  expect(keys.move(0)).toBe(half);
+  // Not kept while it moves.
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+  press("keyup", "ArrowUp");
+  expect(Number(localStorage.getItem(CAMERA_KEY))).toBeCloseTo(0.5, 2);
+  // Let go, it comes to rest where it was wanted and goes no farther.
+  expect(after(2)).toBeCloseTo(0.5, 3);
+
+  // Held to the end: the near end, and no nearer.
+  press("keydown", "ArrowUp");
+  expect(after(3)).toBeCloseTo(1, 4);
+  press("keyup", "ArrowUp");
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("1.000");
+  // And back, to the far end and no farther.
+  press("keydown", "ArrowDown");
+  const back = after(0.4);
+  expect(back).toBeLessThan(0.85);
+  expect(back).toBeGreaterThan(0.7);
+  expect(after(3)).toBeCloseTo(0, 4);
+  press("keyup", "ArrowDown");
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("0.000");
+});
+
+it("goes on with the key still held when the other is let go, and stops when the window loses the keys", () => {
+  keys = cameraKeys();
+  press("keydown", "ArrowUp");
+  after(0.4);
+  // ↓ pressed over ↑: away. ↑ let go: still away, for ↓ is the one held.
+  press("keydown", "ArrowDown");
+  press("keyup", "ArrowUp");
+  expect(after(3)).toBeCloseTo(0, 4);
+  // The window loses the keys with ↑ held: the key's coming up is never told, and the camera stops and is kept.
+  press("keydown", "ArrowUp");
+  after(0.8);
+  localStorage.removeItem(CAMERA_KEY);
+  globalThis.dispatchEvent(new Event("blur"));
+  expect(Number(localStorage.getItem(CAMERA_KEY))).toBeCloseTo(0.5, 2);
+  expect(after(2)).toBeCloseTo(0.5, 3);
+  // With no key held, losing the keys is nothing to keep.
+  localStorage.removeItem(CAMERA_KEY);
+  globalThis.dispatchEvent(new Event("blur"));
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+  // Another key let go is not the camera's.
+  press("keyup", "ArrowLeft");
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+});
+
+it("writes nothing for an arrow that was never the camera's: let go in a field, on a slider, or with a modifier", () => {
+  keys = cameraKeys();
+  const field = document.createElement("input");
+  const slider = document.createElement("div");
+  slider.setAttribute("role", "slider");
+  document.body.append(field, slider);
+  for (const target of [field, slider]) {
+    press("keydown", "ArrowUp", {}, target);
+    press("keyup", "ArrowUp", {}, target);
+    press("keydown", "ArrowDown", {}, target);
+    press("keyup", "ArrowDown", {}, target);
+  }
+  press("keydown", "ArrowUp", { metaKey: true });
+  press("keyup", "ArrowUp", { metaKey: true });
+  press("keyup", "ArrowDown");
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+  // Pressed as the ride's and let go in a field, to which the keys went meanwhile: the camera stops all the same.
+  press("keydown", "ArrowUp");
+  after(0.8);
+  press("keyup", "ArrowUp", {}, field);
+  expect(Number(localStorage.getItem(CAMERA_KEY))).toBeCloseTo(0.5, 2);
+  expect(after(2)).toBeCloseTo(0.5, 3);
+});
+
+it("goes no farther than wanted in a long frame: a frame of a quarter of a second does not throw the camera past its place", () => {
+  keys = cameraKeys();
+  press("keydown", "z");
+  for (let i = 0; i < 6; i++) {
+    const near = keys.move(0.25);
+    expect(near).toBeLessThanOrEqual(1);
+    expect(near).toBeGreaterThan(0);
+  }
+  expect(keys.move(0.25)).toBe(1);
+});
+
+it("goes to the end that is farther off with Z, by the key's place on a keyboard with no Latin letters", () => {
+  keys = cameraKeys();
+  expect(press("keydown", "z").defaultPrevented).toBe(true);
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("1.000");
+  // Smoothly, as with the arrows.
+  const soon = keys.move(0.05);
+  expect(soon).toBeGreaterThan(0);
+  expect(soon).toBeLessThan(1);
+  expect(after(2)).toBeCloseTo(1, 4);
+  // A held Z does not go back and forth.
+  press("keydown", "z", { repeat: true });
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("1.000");
+  // The Russian layout has "я" on that key.
+  press("keydown", "я", { code: "KeyZ" });
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("0.000");
+  expect(after(2)).toBeCloseTo(0, 4);
+  // From nearer the far end, to the near one; from the middle on, to the far one.
+  press("keydown", "ArrowUp");
+  after(0.8);
+  press("keyup", "ArrowUp");
+  press("keydown", "Z");
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("0.000");
+});
+
+it("leaves alone the keys that are not the ride's: with a modifier, taken by another, typed into a field; and other keys", () => {
+  keys = cameraKeys();
+  const field = document.createElement("input");
+  document.body.append(field);
+  for (const more of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+    expect(press("keydown", "ArrowUp", more).defaultPrevented).toBe(false);
+    expect(press("keydown", "z", more).defaultPrevented).toBe(false);
+  }
+  expect(press("keydown", "ArrowUp", {}, field).defaultPrevented).toBe(false);
+  expect(press("keydown", "z", {}, field).defaultPrevented).toBe(false);
+  // The gears' keys and any other.
+  for (const key of ["ArrowLeft", "ArrowRight", "x", "Enter"]) expect(press("keydown", key).defaultPrevented).toBe(false);
+  expect(after(1)).toBe(0);
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+});
+
+it("keeps the place of a camera stopped on its way: the view closed with the key held", () => {
+  keys = cameraKeys();
+  press("keydown", "ArrowUp");
+  after(0.8);
+  keys.off();
+  expect(Number(localStorage.getItem(CAMERA_KEY))).toBeCloseTo(0.5, 2);
+  // The next view starts there, and not at the far end.
+  const next = cameraKeys();
+  expect(next.move(0.05)).toBeCloseTo(0.5, 2);
+  next.off();
+  // Told off, the first hears nothing: not the window losing the keys, not the key let go.
+  localStorage.removeItem(CAMERA_KEY);
+  globalThis.dispatchEvent(new Event("blur"));
+  press("keyup", "ArrowUp");
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+});
+
+it("listens no more once told off", () => {
+  keys = cameraKeys();
+  keys.off();
+  expect(press("keydown", "ArrowUp").defaultPrevented).toBe(false);
+  press("keydown", "z");
+  globalThis.dispatchEvent(new Event("blur"));
+  press("keyup", "ArrowUp");
+  expect(after(1)).toBe(0);
+  expect(localStorage.getItem(CAMERA_KEY)).toBeNull();
+});
+
+it("goes on with ↓ held when another key is let go: a gear's key, the pause's", () => {
+  localStorage.setItem(CAMERA_KEY, "1");
+  keys = cameraKeys();
+  press("keydown", "ArrowDown");
+  after(0.4);
+  press("keyup", "ArrowLeft");
+  press("keyup", " ");
+  expect(localStorage.getItem(CAMERA_KEY)).toBe("1");
+  expect(after(3)).toBeCloseTo(0, 4);
+});

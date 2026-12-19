@@ -31,6 +31,7 @@ import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
+import { LOOK_OVER, cameraAt, cameraKeys } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
@@ -46,11 +47,6 @@ import { falling, flakeScale, weathered, type Falling, type Weather } from "./we
 /** The modelled rider's parts that are the bike's (#470), by their names. */
 const BIKE = /^(bike|cranks|wheel-|pedal-)/;
 
-/** The chase camera: this far behind the rider and above the road, metres,
- * looking at the road this far ahead. */
-const BACK = 10;
-const ABOVE = 3.6;
-const LOOK_AHEAD = 16;
 /** How far ahead the road's direction is taken for the camera. */
 const AIM_AHEAD = 30;
 /** How fast the camera turns with the road, a second. */
@@ -206,6 +202,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const same = report.current.distance === rider.distance_m && report.current.speed === rider.speed_kmh;
     report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: same ? report.current.at : performance.now() };
   }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm]);
+
+  // The camera's keys (#482) are the view's and not a world's: a world built anew for another style finds the
+  // camera where it was.
+  const keys = useRef<ReturnType<typeof cameraKeys> | null>(null);
+  useEffect(() => {
+    const mine = cameraKeys();
+    keys.current = mine;
+    return () => mine.off();
+  }, []);
 
   useEffect(() => {
     const el = box.current;
@@ -504,12 +509,14 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       // What of the road is under snow has no pools, and mirrors nothing.
       layMirror(glass, told, bike, road, d, here, damp, world.snow(d));
 
-      const cx = here.x - fx * BACK;
-      const cz = here.z - fz * BACK;
-      const wantY = Math.max(here.y + ABOVE, ground.height(cx, cz) + CLEARANCE);
+      // Behind the rider and over the road, as near as the rider has it with ↑ and ↓ (#482).
+      const eye = cameraAt(keys.current!.move(dt));
+      const cx = here.x - fx * eye.back;
+      const cz = here.z - fz * eye.back;
+      const wantY = Math.max(here.y + eye.above, ground.height(cx, cz) + CLEARANCE);
       camY = camY === null ? wantY : camY + (wantY - camY) * Math.min(1, dt * 6);
       camera.position.set(cx, camY, cz);
-      camera.lookAt(here.x + fx * LOOK_AHEAD, here.y + 1.1, here.z + fz * LOOK_AHEAD);
+      camera.lookAt(here.x + fx * eye.ahead, here.y + LOOK_OVER, here.z + fz * eye.ahead);
       sky.position.copy(camera.position);
       // The clouds hang over the land and not over the rider: they are left behind as the rider goes, and drift.
       blown[0] += CLOUD_DRIFT[0] * dt;

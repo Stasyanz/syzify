@@ -35,6 +35,7 @@ import { builtModels } from "../../../test/glb";
 import type { Models } from "./models";
 import { layRoad } from "./road";
 import { NATURAL, STYLES, type Style } from "./style";
+import { FAR, LOOK_OVER, NEAR } from "./camera";
 import { toned } from "./daylight";
 
 const h = vi.hoisted(() => ({
@@ -1653,4 +1654,43 @@ it("draws no line round the rider in a style that has none (#440)", async () => 
   });
   expect(lines).toBe(0);
   view.unmount();
+});
+
+it("brings the camera nearer with ↑ held, to the near end and no nearer, and on with the key held through a world built anew (#482)", async () => {
+  builds(fakeWorld());
+  const at = (props: Partial<Parameters<typeof World3D>[0]>) => <World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} {...props} />;
+  const view = render(at({}));
+  await settle();
+  await step(16);
+  const back = () => bike().position.x - camera().position.x;
+  /** How steeply the camera looks down: the fall of its look over its run. */
+  const fall = () => {
+    const d = camera().getWorldDirection(new Vector3());
+    return d.y / Math.hypot(d.x, d.z);
+  };
+  // The far end, unless the rider picked: 10 m behind, 3.6 m over the road, looking at the road 16 m on.
+  expect(back()).toBeCloseTo(FAR.back, 3);
+  expect(camera().position.y).toBeCloseTo(100 + FAR.above, 2);
+  expect(fall()).toBeCloseTo((LOOK_OVER - FAR.above) / (FAR.ahead + FAR.back), 3);
+  const press = (type: string, key: string) => act(() => void globalThis.dispatchEvent(new KeyboardEvent(type, { key, code: key, cancelable: true })));
+  press("keydown", "ArrowUp");
+  for (let i = 0; i < 4; i++) await step(100);
+  // On its way.
+  expect(back()).toBeLessThan(FAR.back - 0.5);
+  expect(back()).toBeGreaterThan(NEAR.back + 2);
+  // Another style is another world, with the key still held: the camera goes on, for the keys are the view's.
+  view.rerender(at({ look: "cyberpunk" }));
+  await settle();
+  for (let i = 0; i < 40; i++) await step(100);
+  // Held long enough, the near end, and no nearer; the height comes down with it, and the look is at the road nearer the rider.
+  expect(back()).toBeCloseTo(NEAR.back, 2);
+  expect(camera().position.y).toBeCloseTo(100 + NEAR.above, 1);
+  expect(fall()).toBeCloseTo((LOOK_OVER - NEAR.above) / (NEAR.ahead + NEAR.back), 2);
+  press("keyup", "ArrowUp");
+  expect(localStorage.getItem("syzify.world.camera")).toBe("1.000");
+  // Closed, the keys are the view's no more.
+  view.unmount();
+  localStorage.removeItem("syzify.world.camera");
+  press("keydown", "z");
+  expect(localStorage.getItem("syzify.world.camera")).toBeNull();
 });
