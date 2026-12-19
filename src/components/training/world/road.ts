@@ -2,6 +2,7 @@ import type { CourseSample } from "../../../lib/types";
 import { pointAt } from "../courseCamera";
 import { toX, toZ, type Frame } from "./geo";
 import { untie } from "./knots";
+import { rejoin, valueAt } from "./twins";
 
 /** A station of the road every this many metres of the course. */
 export const STEP = 5;
@@ -25,6 +26,11 @@ export interface Road {
   /** The unit vector to the road's left at each station. */
   nx: Float32Array;
   nz: Float32Array;
+  /** Where the course passes a road it passed before (#476), the station of the earlier pass each station
+   * lies on, with the part of the way to the next (NaN on its own), and how much it is on that line, 0…1.
+   * A stretch all on it has no asphalt of its own: the earlier pass's is drawn. */
+  twin: Float32Array;
+  joined: Float32Array;
 }
 
 /** `passes` of a 1-2-1 average over `v`, the ends held. */
@@ -69,6 +75,8 @@ export function layRoad(points: CourseSample[], frame: Frame): Road {
     elevation: new Float32Array(n),
     nx: new Float32Array(n),
     nz: new Float32Array(n),
+    twin: new Float32Array(0),
+    joined: new Float32Array(0),
   };
   for (let i = 0; i < n; i++) {
     const p = pointAt(points, start + i * STEP);
@@ -97,8 +105,13 @@ export function layRoad(points: CourseSample[], frame: Frame): Road {
   smooth(road.x, 1);
   smooth(road.z, 1);
   smooth(road.elevation, 8);
+  // A pass along an earlier one goes on that one's line: one road for both (#476).
+  const { twin, joined, way } = rejoin(road.x, road.z, road.elevation);
+  road.twin = twin;
+  road.joined = joined;
   road.y.set(road.elevation);
   for (let i = 0; i < n; i++) {
+    if (joined[i] === 1) continue;
     const a = Math.max(0, i - 1);
     const b = Math.min(n - 1, i + 1);
     const tx = road.x[b] - road.x[a];
@@ -108,7 +121,25 @@ export function layRoad(points: CourseSample[], frame: Frame): Road {
     road.nx[i] = tz / len;
     road.nz[i] = -tx / len;
   }
+  // All on an earlier pass's line, the road's left is that pass's, or its right coming back: read from stations a
+  // step apart on one line it would turn about with every wander of the receiver.
+  for (let i = 0; i < n; i++) {
+    if (joined[i] !== 1) continue;
+    const nx = valueAt(road.nx, twin[i]) * way[i];
+    const nz = valueAt(road.nz, twin[i]) * way[i];
+    // Between two stations of a bend the two lefts' mean is a little short of a unit.
+    const len = Math.max(Math.hypot(nx, nz), 1e-6);
+    road.nx[i] = nx / len;
+    road.nz[i] = nz / len;
+  }
   return road;
+}
+
+/** A pass on an earlier one's line is at that one's height: two passes of one road are recorded metres apart in
+ * height too. The grade the rider feels is the ride's own, and is not touched. */
+function level(road: Road): void {
+  const { twin, joined } = road;
+  for (let i = 0; i < road.n; i++) if (joined[i] > 0) road.y[i] += (valueAt(road.y, twin[i]) - road.y[i]) * joined[i];
 }
 
 /** How far along the road the terrain's offset is averaged, stations. */
@@ -134,6 +165,7 @@ export function settle(road: Road, terrain: (x: number, z: number) => number): v
   }
   blur(off, SETTLE_RADIUS);
   for (let i = 0; i < road.n; i++) road.y[i] = road.elevation[i] + off[i];
+  level(road);
 }
 
 /** A place on the road: station `i` and the part `t` of the way to the next. */

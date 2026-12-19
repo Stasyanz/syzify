@@ -162,7 +162,8 @@ it("stands no lamp where the road passes on both sides of it, and lights that st
   expect(nearestPost(road, lamps)).toBeGreaterThan(HALF_WIDTH);
   // Every post is outside the three: south of the southern pass or north of the northern one.
   const posts = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[0], i).at);
-  for (const [x, , z] of posts) if (x > 20 && x < 380) expect(Math.abs(z)).toBeGreaterThan(3 + HALF_WIDTH);
+  // The three passes are one road (#476), and the posts stand by it.
+  for (const [x, , z] of posts) if (x > 20 && x < 380) expect(Math.abs(z)).toBeGreaterThan(HALF_WIDTH + 1);
   // And the road is lit all the same: a lamp to every 45 m of it, or nearly.
   expect(lamps.count).toBeGreaterThanOrEqual(7);
   expect(lamps.count).toBeLessThanOrEqual(11);
@@ -170,10 +171,10 @@ it("stands no lamp where the road passes on both sides of it, and lights that st
 });
 
 it("lights every leg of a hairpin road: the next leg, 10 m to the side, is another road", () => {
-  // Four legs of 300 m, 10 m apart, on the flat: it is the room between them that tells them apart.
+  // Four legs of 300 m, 10 m apart, each climbing 15 m: it is the climb that tells them from one road ridden there and back (#476).
   const legs = [0, 1, 2, 3].flatMap((k): [number, number, number][] => {
     const from = k % 2 === 0 ? 0 : 300;
-    return [[from, 10 * k, 100], [300 - from, 10 * k, 100]];
+    return [[from, 10 * k, 100 + 15 * k], [300 - from, 10 * k, 115 + 15 * k]];
   });
   const road = roadOf(legs);
   const lamps = along(road, "#ffd9a0");
@@ -199,7 +200,8 @@ it("counts as the same road one beside it at the same height only", () => {
 it("keeps a post off another pass's shoulder, and no farther from it than that", () => {
   /** Where the post of the lamp 112.5 m along stands, with the way back `beside` metres north of the road. */
   const postWith = (beside: number) => {
-    const road = roadOf([[0, 0, 100], [300, 0, 100], [300, -beside, 100], [0, -beside, 100]]);
+    // The other pass 6 m higher: another road, not this one ridden back (#476).
+    const road = roadOf([[0, 0, 100], [300, 0, 100], [300, -beside, 106], [0, -beside, 106]]);
     const lamps = along(road, "#ffd9a0");
     const post = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[0], i).at).find(([x, , z]) => Math.abs(x - 112.5) < 0.01 && Math.abs(z) < 5)!;
     lamps.dispose();

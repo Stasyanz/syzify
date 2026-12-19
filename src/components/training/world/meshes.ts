@@ -108,7 +108,10 @@ export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): 
       const x = road.x[s] + road.nx[s] * off;
       const z = road.z[s] + road.nz[s] * off;
       const spot = ground.spot(x, z, 1.5);
-      const others = ring > 2 && spot.road < reach * OTHERS;
+      // And a point by the asphalt that is on another pass's asphalt is that pass's: where the way back comes
+      // to the way out's line from another height (#476), or the road crosses itself, the verge of one would
+      // lie over the other's asphalt.
+      const others = spot.road < (ring > 2 ? reach * OTHERS : HALF_WIDTH - 0.2);
       pos[k] = x;
       pos[k + 1] = spot.y - (others ? SINK : ring === RINGS.length - 1 ? LIP_DROP : 0);
       pos[k + 2] = z;
@@ -221,6 +224,10 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
 /** The asphalt's pattern repeats every this many metres of road. */
 const ROAD_TILE = 13;
 
+/** Where a pass comes to an earlier pass's line (#476) its asphalt lies this far under that one's, metres:
+ * two sheets at one height flicker, and show two sets of lines. */
+export const RAMP_UNDER = 0.05;
+
 /** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide. */
 export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
   const rows = s1 - s0 + 1;
@@ -230,7 +237,7 @@ export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
   for (let s = s0, k = 0, u = 0; s <= s1; s++) {
     for (const side of [-1, 1]) {
       pos[k] = road.x[s] + road.nx[s] * HALF_WIDTH * side;
-      pos[k + 1] = road.y[s];
+      pos[k + 1] = road.y[s] - RAMP_UNDER * Math.min(1, 4 * road.joined[s]);
       pos[k + 2] = road.z[s] + road.nz[s] * HALF_WIDTH * side;
       normal[k + 1] = 1;
       k += 3;

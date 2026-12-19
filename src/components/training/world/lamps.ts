@@ -65,6 +65,8 @@ export function lampsAlong(road: Road, index: RoadIndex, light: string): Lamps {
   let count = 0;
   for (let i = 0; i < most; i++) {
     const d = road.start + (i + 0.5) * LAMP_GAP;
+    // On an earlier pass's line (#476) that pass's lamps light the road.
+    if (road.joined[Math.floor(((i + 0.5) * LAMP_GAP) / STEP)] === 1) continue;
     const at = placeAt(road, d);
     // Forward is (fx, fz); left of it is (fz, −fx). Lamps stand left and right
     // in turn: one on the right is one on the left turned about, not mirrored.

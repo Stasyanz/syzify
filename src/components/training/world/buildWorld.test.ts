@@ -162,6 +162,32 @@ it("joins the road's pieces end to end, and sets a road with no fine tiles on th
   world.dispose();
 });
 
+it("draws one road for a course ridden there and back: the way back has no asphalt and no verge of its own (#476)", async () => {
+  /** 600 m east, and back `aside` metres to the south. */
+  const thereAndBack = (aside: number): CourseSample[] => {
+    const out = course(500);
+    const back = out.map((_, i) => ({ ...out[60 - i], lat: 45 - aside / 111_320, distance_m: 600 + aside + i * 10 }));
+    return [...out, ...back];
+  };
+  const roadsOf = (world: World) => world.group.children.filter((c) => c instanceof Mesh && (c.material as { map?: unknown }).map) as Mesh[];
+  const long = (meshes: Mesh[]) => meshes.reduce((sum, m) => sum + (m.geometry.getAttribute("position").count / 2 - 1) * 5, 0);
+  // 60 m aside the way back is another road: 1.2 km of asphalt.
+  const two = (await buildWorld(thereAndBack(60), tilesAt(500), 4, () => false, () => {}))!;
+  expect(long(roadsOf(two))).toBeGreaterThan(1200);
+  const verges = (world: World) => world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.geometry.getAttribute("position").count % 14 === 0 && c.geometry.getAttribute("position").count <= 65 * 14).length;
+  // 8 m aside it is the same road: its asphalt, and a few steps of the way back's at the turn.
+  const one = (await buildWorld(thereAndBack(8), tilesAt(500), 4, () => false, () => {}))!;
+  expect(long(roadsOf(one))).toBeGreaterThan(600);
+  expect(long(roadsOf(one))).toBeLessThan(700);
+  expect(one.road.joined[one.road.n - 20]).toBe(1);
+  expect(verges(one)).toBeLessThan(verges(two));
+  expect(one.stats.triangles).toBeLessThan(two.stats.triangles);
+  // And half the lamps: the way out's light the road.
+  expect(one.lamps.count).toBeLessThan(two.lamps.count * 0.7);
+  two.dispose();
+  one.dispose();
+});
+
 it("shows a wood by its own size, and lets the woods and the asphalt's picture go", async () => {
   const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}))!;
   const wood = world.group.children.find((c): c is InstancedMesh => c instanceof InstancedMesh)!;

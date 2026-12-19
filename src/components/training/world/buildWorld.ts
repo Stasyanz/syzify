@@ -13,6 +13,7 @@ import { bared, frosted, recoloured, type Season } from "./seasons";
 import { NATURAL, styleFaults, type Style } from "./style";
 import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, type Wet } from "./meshes";
 import { RoadIndex, layRoad, settle, type Road } from "./road";
+import { ownRuns } from "./twins";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
 const NEAR_ZOOM = 13;
@@ -332,8 +333,11 @@ export async function buildWorld(
   const seen = new Set<number>();
   for (let s0 = 0; s0 < road.n - 1; s0 += CHUNK) {
     const s1 = Math.min(road.n - 1, s0 + CHUNK);
-    add(vergeChunk(road, ground, s0, s1), groundMat);
-    add(roadChunk(road, s0, s1), roadMat);
+    // Not where the course is on an earlier pass's line: that pass's road is there (#476).
+    for (const [from, to] of ownRuns(road.joined, s0, s1)) {
+      add(vergeChunk(road, ground, from, to), groundMat);
+      add(roadChunk(road, from, to), roadMat);
+    }
     const trees = treesBeside(road, ground, s0, s1, seen);
     for (const kinds of [conifers, broadleaves]) {
       kinds.forEach((model, variant) => {

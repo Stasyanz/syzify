@@ -132,6 +132,18 @@ function stopped(lat0: number, lon0: number): { lat: number; lon: number }[] {
   return out;
 }
 
+/** A bending road ridden 1.5 km out and back (#476), the way back recorded 9 m to the side: one road is
+ * drawn for both, and the rider comes back on the other lane. */
+function outAndBack(lat0: number, lon0: number): { lat: number; lon: number }[] {
+  const at = (x: number, z: number) => ({ lat: lat0 - z / 111_000, lon: lon0 + x / (111_000 * Math.cos((lat0 * Math.PI) / 180)) });
+  const bend = (x: number) => 60 * Math.sin(x / 250);
+  const out: { lat: number; lon: number }[] = [];
+  for (let x = 0; x <= 1500; x += 10) out.push(at(x, bend(x)));
+  for (const [x, z] of [[1504, 2], [1505, 5], [1503, 8]]) out.push(at(x, bend(1500) + z));
+  for (let x = 1500; x >= 0; x -= 10) out.push(at(x, bend(x) + 9));
+  return out;
+}
+
 const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: number }[] | Promise<{ lat: number; lon: number }[]> }> = {
   climb: { name: "Mountain road (made up, 14 km at 6 %)", line: () => climb(46.2, 10.9, 14, 0.5, () => 0.06) },
   hills: { name: "Rolling hills (made up, 12 km)", line: () => wander(43.47, 11.28, 12, 0.6) },
@@ -141,6 +153,7 @@ const PRESETS: Record<string, { name: string; line: () => { lat: number; lon: nu
   shore: { name: "Along a sea shore (made up, straight, 9 km)", line: () => straight(36.541, 32.01, 36.495, 32.09) },
   quay: { name: "On the land by a sea shore (made up, straight, 9 km)", line: () => straight(36.5455, 32.0156, 36.4995, 32.0956) },
   stop: { name: "A road with a rider's stop in it (made up, 2.5 km)", line: () => stopped(43.47, 11.28) },
+  back: { name: "A road ridden out and back (made up, 3 km)", line: () => outAndBack(43.47, 11.28) },
   long: { name: "Long mountain road (made up, 60 km)", line: () => climb(46.2, 10.9, 60, 0.5, (s) => 0.055 * Math.sin(s / 2600), 11) },
 };
 

@@ -6,7 +6,7 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
 import { RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
@@ -315,6 +315,37 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   // A program of its own: not a plain lit material's, nor a tree's.
   expect(material.customProgramCacheKey()).toBe("road");
   expect(material.customProgramCacheKey()).not.toBe(treeMaterial().customProgramCacheKey());
+});
+
+it("lays the asphalt of a pass that comes to an earlier pass's line just under that one's (#476)", () => {
+  // 600 m east and back 8 m to the south.
+  const { road } = worldOf([[0, 0, 600], [600, 0, 600], [603, 4, 600], [600, 8, 600], [0, 8, 600]], 600);
+  const first = Array.from(road.joined).indexOf(1);
+  expect(first).toBeGreaterThan(120);
+  const g = roadChunk(road, first - 8, first);
+  // On its own it is at the road's height; from a quarter of the way to the line on, 5 cm under.
+  expect(road.joined[first - 8]).toBe(0);
+  expect(at(g, 0).y).toBe(road.y[first - 8]);
+  expect(at(g, 2 * 3).y).toBeCloseTo(road.y[first - 5] - RAMP_UNDER, 3);
+  expect(at(g, 2 * 8).y).toBeCloseTo(road.y[first] - RAMP_UNDER, 3);
+  expect(at(g, 2 * 1).y).toBeLessThan(road.y[first - 7]);
+  expect(at(g, 2 * 1).y).toBeGreaterThan(road.y[first - 7] - RAMP_UNDER);
+  expect(RAMP_UNDER).toBe(0.05);
+});
+
+it("keeps the verge by the asphalt off another pass's asphalt: where the road crosses itself, under it (#476)", () => {
+  // East through the middle, round, and south across it again, 2.5 m east of the middle.
+  const { road, ground } = worldOf([[-300, 0, 600], [300, 0, 600], [300, -300, 600], [2.5, -300, 600], [2.5, 300, 600]], 600);
+  const g = vergeChunk(road, ground, 56, 60);
+  // A row is 14 points: the rings to the right from the lip in, then to the left from the asphalt out.
+  const row = (s: number) => Array.from({ length: 14 }, (_, c) => at(g, (s - 56) * 14 + c));
+  // 20 m before the crossing the verge by the asphalt is at the road's height, give or take the bed.
+  for (const c of [4, 5, 6, 7, 8, 9]) expect(Math.abs(row(56)[c].y - 600)).toBeLessThan(0.5);
+  // At the crossing every point of the row is on the other pass's asphalt, 2.5 m from its middle, and under it.
+  expect(Math.abs(row(60)[6].x)).toBeLessThan(0.2);
+  for (const c of [4, 5, 6, 7, 8, 9]) expect(row(60)[c].y).toBeLessThan(600 - 2);
+  // 5 m before it the points are still beside that asphalt, and stay.
+  for (const c of [4, 5, 6, 7, 8, 9]) expect(Math.abs(row(59)[c].y - 600)).toBeLessThan(0.5);
 });
 
 it("turns the verge's triangles up where its rows cross inside a tight bend", () => {
