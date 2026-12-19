@@ -54,6 +54,14 @@ export function offersRoute(live: TrainingLive): boolean {
   return live.sim == null && live.erg == null && (live.workout == null || live.workout.done);
 }
 
+/** Whether the trainer's screen offers a route to pick before the ride: the
+ * devices are connected, the ride is not begun, nothing else drives the
+ * trainer. One rule for that screen and for the way to it from an
+ * activity's page (#487). */
+export function routeBeforeRide(live: TrainingLive): boolean {
+  return live.phase === "pairing" && offersRoute(live);
+}
+
 /** A formatted value's number and its unit ("182 bpm" → "182", "bpm"), the
  * last space apart; one with no unit ("1:23:45", "--") is a number alone. */
 export function splitUnit(value: string): [string, string | null] {

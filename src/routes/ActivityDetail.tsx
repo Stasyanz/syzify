@@ -17,6 +17,7 @@ import { formatDateTime, useT } from "../lib/i18n";
 import { displayTitle } from "../lib/activityTitle";
 import { SportBadge } from "../components/activity/SportBadge";
 import { SummaryPanel } from "../components/activity/SummaryPanel";
+import { RideCourse, ridesAsCourse } from "../components/activity/RideCourse";
 import { RouteMap } from "../components/activity/RouteMap";
 import { ChartPanel } from "../components/activity/ChartPanel";
 import { SegmentEffortsPanel } from "../components/activity/SegmentEffortsPanel";
@@ -179,6 +180,8 @@ export function ActivityDetailPage() {
   }
 
   const { activity, trackpoints, laps } = data;
+  // Its course can be ridden on the trainer (#487).
+  const rideable = ridesAsCourse(activity.sport_type, trackpoints);
   // A merged triathlon container: its legs link back to standalone activities
   // and it owns no track. Its map/charts/laps live on the legs' pages.
   const isMergedContainer = data.legs.some((l) => l.source_activity_id);
@@ -470,6 +473,7 @@ export function ActivityDetailPage() {
                     : null
                 }
                 locationName={activity.location_name}
+                corner={rideable ? <RideCourse activityId={activity.id} /> : undefined}
               />
 
               {/* Charts — key forces uPlot remount on navigation */}

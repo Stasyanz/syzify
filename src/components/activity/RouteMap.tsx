@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -39,6 +39,8 @@ interface Props {
   location?: [number, number] | null;
   /** The location's name, for the flag's tooltip. */
   locationName?: string | null;
+  /** What the page puts in the map's corner, beside the full-screen button. */
+  corner?: ReactNode;
 }
 
 // No Leaflet default markers anywhere (every marker is a CSS divIcon), so
@@ -402,6 +404,7 @@ function RouteMapCanvas({
   activityId,
   location,
   locationName,
+  corner,
 }: Props & {
   positions: L.LatLngExpression[];
   lines: L.LatLngExpression[][];
@@ -560,9 +563,10 @@ function RouteMapCanvas({
         <div className="absolute bottom-2 left-2 z-[1000] pointer-events-none rounded bg-card px-1.5 py-0.5 text-xs text-muted">
           {t("activity.map.simulated")}
         </div>
-      ) : (
-        <LayerSwitcher layers={layers} layer={layer} onSelect={handleLayerSelect} />
-      )}
+      ) : null}
+      {/* Left of the layers' button where there is one, and before it: its menu opens over this. */}
+      {corner != null && <div className={`absolute top-2 z-[1000] ${simulated ? "right-12" : "right-[5.5rem]"}`}>{corner}</div>}
+      {!simulated && <LayerSwitcher layers={layers} layer={layer} onSelect={handleLayerSelect} />}
       <button
         onClick={() => setIsFullscreen((f) => !f)}
         className="absolute top-2 right-2 z-[1000] bg-card rounded-md shadow-md p-1.5 hover:bg-card-2 border border-border-2"

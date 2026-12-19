@@ -88,7 +88,7 @@ function renderPicker(pairing = false) {
 beforeEach(() => {
   vi.clearAllMocks();
   act(() => useLanguageStore.getState().setPref("en"));
-  useSimCourseStore.setState({ course: null, chosen: null, choosing: false });
+  useSimCourseStore.setState({ course: null, chosen: null, choosing: false, asked: null });
   mocked.trainingCourseCandidates.mockResolvedValue([galibier]);
   mocked.trainingCourse.mockResolvedValue(preview());
   mocked.trainingStartCourse.mockResolvedValue(undefined);
@@ -299,5 +299,43 @@ describe("CoursePicker", () => {
     renderPicker();
     const list = await screen.findByRole("list", { name: "Rides with a GPS track" });
     expect(within(list).getAllByText(/2026/).length).toBe(2);
+  });
+});
+
+describe("CoursePicker opened from an activity's page (#487)", () => {
+  it("opens on the course asked for, with no list, and takes it once: opened again it starts from the list", async () => {
+    useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
+    const first = renderPicker(true);
+    await screen.findByText("Col du Galibier");
+    expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" });
+    expect(mocked.trainingCourseCandidates).not.toHaveBeenCalled();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // It is the route Start rides.
+    await waitFor(() => expect(useSimCourseStore.getState().chosen?.source).toEqual({ kind: "activity", id: "r7" }));
+    expect(useSimCourseStore.getState().asked).toBeNull();
+    // Another route may be picked, as after any pick.
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await screen.findByRole("searchbox");
+    first.unmount();
+    renderPicker(true);
+    await screen.findByRole("searchbox");
+    expect(mocked.trainingCourse).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why the course asked for cannot be ridden, and gives the list back", async () => {
+    mocked.trainingCourse.mockRejectedValue(commandError("course.tooShort", "The route is too short to ride"));
+    useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
+    renderPicker(true);
+    expect((await screen.findByRole("alert")).textContent).not.toBe("");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Another route" }));
+    await screen.findByRole("searchbox");
+  });
+
+  it("is not opened on it during a ride: the course asked for is for before one", async () => {
+    useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
+    renderPicker(false);
+    await screen.findByRole("searchbox");
+    expect(mocked.trainingCourse).not.toHaveBeenCalled();
   });
 });

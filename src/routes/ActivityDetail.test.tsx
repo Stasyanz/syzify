@@ -63,6 +63,7 @@ import { api } from "../lib/tauri";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useToastStore } from "../stores/toastStore";
 import { ActivityDetailPage } from "./ActivityDetail";
+import { RideCourse } from "../components/activity/RideCourse";
 import { useLanguageStore } from "../lib/i18n";
 import { commandError } from "../test/commandError";
 
@@ -410,4 +411,35 @@ describe("ActivityDetailPage refusals (#182)", () => {
       expect(api.updateActivity).toHaveBeenCalledWith("tri", { title: "Renamed" });
     });
   }
+});
+
+describe("ActivityDetailPage's way to the trainer (#487)", () => {
+  const ride = (sport: string, lat: (number | null)[], over: Partial<ActivityDetail> = {}) =>
+    detail({
+      is_multisport: false,
+      activity: { ...detail().activity, id: "r1", sport_type: sport, title: "Route" } as Activity,
+      trackpoints: { ...columns(), lat, lon: lat } as TrackPointColumns,
+      ...over,
+    });
+  const corner = () => routeMap.props[routeMap.props.length - 1].corner as { type: unknown; props: { activityId: string } } | undefined;
+
+  it("offers a ride's route in the map's corner", async () => {
+    routeMap.props.length = 0;
+    vi.mocked(api.getActivityDetail).mockResolvedValue(ride("virtual_ride", [45.1, 45.2]));
+    renderPage();
+    await waitFor(() => expect(routeMap.props.length).toBeGreaterThan(0));
+    expect(corner()!.type).toBe(RideCourse);
+    expect(corner()!.props).toEqual({ activityId: "r1" });
+  });
+
+  it("offers none for a run, nor for a ride with no track", async () => {
+    for (const [sport, lat] of [["run", [45.1, 45.2]], ["indoor_ride", [null, null]]] as const) {
+      routeMap.props.length = 0;
+      vi.mocked(api.getActivityDetail).mockResolvedValue(ride(sport, [...lat]));
+      renderPage();
+      await waitFor(() => expect(routeMap.props.length).toBeGreaterThan(0));
+      expect(corner()).toBeUndefined();
+      cleanup();
+    }
+  });
 });

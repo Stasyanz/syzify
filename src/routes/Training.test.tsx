@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { StrictMode } from "react";
 import { render, cleanup, fireEvent, screen, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
@@ -1489,5 +1490,48 @@ describe("Workouts (#276)", () => {
     expect(screen.getByText("Sweet spot is over: riding free.")).toBeTruthy();
     expect(screen.getByText("Hold a power")).toBeTruthy();
     expect(await screen.findByRole("region", { name: "Workouts" })).toBeTruthy();
+  });
+});
+
+describe("Training opened from an activity's page (#487)", () => {
+  const strict = () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = () => (
+      <StrictMode>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/training"]}>
+            <Routes>
+              <Route path="/training" element={<Training />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </StrictMode>
+    );
+    const view = render(tree());
+    return () => view.rerender(tree());
+  };
+
+  it("opens the picker on the course asked for once the session is known, in a development build too", async () => {
+    mocked.trainingCourse.mockResolvedValue({ name: "Loop", total_m: 2_000, has_elevation: true, simulated: false, points: [0, 1, 2, 3, 4].map((i) => ({ distance_m: i * 500, lat: 45 + i * 0.004, lon: 7, elevation_m: 100, grade_pct: 0 })) });
+    useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
+    // Whether a session runs is not known at first: no picker yet, and the course asked for waits.
+    hook.live = undefined;
+    const again = strict();
+    expect(useSimCourseStore.getState().asked).toEqual({ kind: "activity", id: "r7" });
+    hook.live = null;
+    again();
+    await waitFor(() => expect(mocked.trainingCourse).toHaveBeenCalledWith({ kind: "activity", id: "r7" }));
+    expect(mocked.trainingCourseCandidates).not.toHaveBeenCalled();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // Taken once.
+    expect(useSimCourseStore.getState().asked).toBeNull();
+  });
+
+  it("does not keep a course asked for that no picker took: a ride was going on", () => {
+    useSimCourseStore.setState({ asked: { kind: "activity", id: "r7" } });
+    hook.live = live({ phase: "riding", erg: { target_w: 150, state: "ready" } });
+    renderPage();
+    expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
+    expect(useSimCourseStore.getState().asked).toBeNull();
   });
 });

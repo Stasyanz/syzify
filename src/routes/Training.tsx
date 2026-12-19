@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useT } from "../lib/i18n";
-import { offersRoute, trainingSupported } from "../lib/training";
+import { routeBeforeRide, trainingSupported } from "../lib/training";
 import { useTrainingLive } from "../hooks/useTrainingLive";
 import { CoursePicker } from "../components/training/CoursePicker";
 import { DevicesCorner } from "../components/training/DevicesCorner";
@@ -37,6 +37,14 @@ export function Training() {
   const live = useTrainingLive();
   useTrainingPageShown();
   const supported = trainingSupported();
+  // A course asked for from an activity's page (#487) waits until the session is known: the picker, if one is
+  // shown then, has read it as it was drawn. Taken or not, it is dropped then and not kept for another day.
+  // Not on leaving the screen: a development build leaves and comes back at once, before any picker.
+  const ask = useSimCourseStore((s) => s.ask);
+  const known = live !== undefined;
+  useEffect(() => {
+    if (known) ask(null);
+  }, [known, ask]);
   const [devicesOpen, setDevicesOpen] = useState(false);
   // Covered by full screen: Tab must not reach what is not seen.
   const covered = useRideViewStore((s) => s.fullscreen) && live?.sim != null;
@@ -62,7 +70,7 @@ export function Training() {
           {(live === null || live?.phase === "pairing") && <PendingRides />}
           {/* One picker before the devices are connected and after: a route
               picked is kept as they connect. */}
-          {live !== undefined && (live ? live.phase === "pairing" && offersRoute(live) : supported) && <CoursePicker pairing />}
+          {live !== undefined && (live ? routeBeforeRide(live) : supported) && <CoursePicker pairing />}
           {live && <LiveRide live={live} />}
           {/* Elsewhere the page is reached from Settings, for rides a Mac
               left in the vault. */}

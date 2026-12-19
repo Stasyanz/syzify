@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
+import { render, cleanup, waitFor, fireEvent, act, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import L from "leaflet";
 
@@ -652,5 +652,31 @@ describe("RouteMap in Russian (#234)", () => {
       </QueryClientProvider>,
     );
     getByText("Тренировка в помещении — нет данных маршрута");
+  });
+});
+
+describe("RouteMap's corner (#487)", () => {
+  const places = (el: Element) => el.className.split(" ").filter((c) => c.startsWith("right-") || c.startsWith("top-"));
+
+  it("shows what the page puts there left of the layers' button, not over it, and under the layers' menu", () => {
+    const { container } = mount({ corner: <button>ride it</button> });
+    const slot = screen.getByText("ride it").parentElement!;
+    const layers = container.querySelector('[title="Change map layer"]')!.parentElement!;
+    const full = container.querySelector('[title="Fullscreen map"]')!;
+    // Three in a row at the top, each in a place of its own.
+    expect(places(slot)).toEqual(["top-2", "right-[5.5rem]"]);
+    expect(places(layers)).toEqual(["top-2", "right-12"]);
+    expect(places(full)).toEqual(["top-2", "right-2"]);
+    // The layers' menu opens leftwards, over the corner: the layers come later, at the same height.
+    expect(slot.compareDocumentPosition(layers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows it beside the full-screen button on a simulated course, which has no layers; and nothing with nothing to show", () => {
+    const { container, unmount } = mount({ sport: "virtual_ride", corner: <button>ride it</button> });
+    expect(places(screen.getByText("ride it").parentElement!)).toEqual(["top-2", "right-12"]);
+    expect(container.querySelector('[title="Change map layer"]')).toBeNull();
+    unmount();
+    mount();
+    expect(screen.queryByText("ride it")).toBeNull();
   });
 });

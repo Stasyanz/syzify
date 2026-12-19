@@ -26,6 +26,10 @@ interface SimCourseState {
    * refused): Start waits rather than ride free. */
   choosing: boolean;
   setChoosing: (choosing: boolean) => void;
+  /** A course asked for from elsewhere (an activity's page, #487): the
+   * picker opens on it, and takes it once. */
+  asked: CourseSource | null;
+  ask: (asked: CourseSource | null) => void;
 }
 
 export const useSimCourseStore = create<SimCourseState>((set) => ({
@@ -35,4 +39,6 @@ export const useSimCourseStore = create<SimCourseState>((set) => ({
   setChosen: (chosen) => set({ chosen }),
   choosing: false,
   setChoosing: (choosing) => set({ choosing }),
+  asked: null,
+  ask: (asked) => set({ asked }),
 }));

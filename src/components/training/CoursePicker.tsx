@@ -67,7 +67,12 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
     const id = setTimeout(() => setSearch(query.trim()), SEARCH_AFTER_MS);
     return () => clearTimeout(id);
   }, [query]);
-  const [source, setSource] = useState<CourseSource | null>(null);
+  // A course asked for from an activity's page (#487) is the one picked, once: read as the picker opens, and
+  // dropped then, so that the picker opened again starts from the list. Before the ride only: the picker of a
+  // ride under way does not take it (the page's button is not to be pressed then, but may not know it yet).
+  const ask = useSimCourseStore((s) => s.ask);
+  const [source, setSource] = useState<CourseSource | null>(() => (pairing ? useSimCourseStore.getState().asked : null));
+  useEffect(() => ask(null), [ask]);
   // What the rider moved; until then the whole course (worked out as it
   // is drawn: an effect would leave the first click a zero-length ride).
   const [moved, setMoved] = useState<{ start: number; finish: number } | null>(null);
