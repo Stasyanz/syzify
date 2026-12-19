@@ -15,7 +15,7 @@ fi
 mkdir -p "$out"
 # Blender ends well even when its script fails, unless told otherwise.
 # A file a style: the script builds the models of the style its file is named for.
-for style in natural cyberpunk; do
+for style in natural cyberpunk cartoon; do
   "$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/$style.glb"
 done
 # The rider and the bike (#470): one for every style, in parts the app moves.

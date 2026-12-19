@@ -1360,6 +1360,7 @@ export const ru: Messages = {
   "training.world.style": "Стиль: {which}. Клавиша I меняет его.",
   "training.world.style.natural": "природный",
   "training.world.style.cyberpunk": "киберпанк",
+  "training.world.style.cartoon": "мультяшный",
   "training.view.satelliteKeyDead": "Esri больше не принимает ключ спутника: он истёк или отозван. Снова карта. Новый ключ вводится в Настройках → Общие.",
   "training.view.satelliteRefused": "Esri не отдаёт снимки ({detail}). Возможно, кончились бесплатные тайлы за месяц: это видно в аккаунте Esri. Снова карта.",
   "training.sim.gears": "Виртуальные передачи",

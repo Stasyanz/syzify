@@ -3,6 +3,7 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground, snowAlong } from "./ground";
+import { inkMaterial, inked, inkedInstances } from "./ink";
 import { lampsAlong, type Lamps } from "./lamps";
 import { leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
@@ -84,6 +85,8 @@ export interface WorldLook {
 interface Piece {
   near: Object3D;
   far: Object3D | null;
+  /** The line round the near ones (#440), if the style has one: seen in detail only. */
+  line: Object3D | null;
   x: number;
   z: number;
   radius: number;
@@ -225,6 +228,18 @@ export async function buildWorld(
   );
   const instanced: InstancedMesh[] = [];
   const pieces: Piece[] = [];
+  // A line round the models near the camera, in a style that has one (#440): a hull a model, made once.
+  const inkMat = style.ink ? inkMaterial(style.ink.color) : null;
+  const hulls = new Map<BufferGeometry, BufferGeometry>();
+  const hullOf = (shape: BufferGeometry) => {
+    let hull = hulls.get(shape);
+    if (!hull) {
+      hull = inked(shape, style.ink!.width);
+      hulls.set(shape, hull);
+      geometries.push(hull);
+    }
+    return hull;
+  };
   const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
   /** Instances in the scene, in two details where the model has two. */
   const stand = (model: Model, make: (shape: BufferGeometry) => InstancedMesh, detail: number, view: number, shaded = false) => {
@@ -238,9 +253,11 @@ export async function buildWorld(
       group.add(mesh);
     }
     if (far) far.visible = false;
+    const line = inkMat ? inkedInstances(near, hullOf(model.near), inkMat) : null;
+    if (line) instanced.push(line);
     const sphere = near.boundingSphere!;
-    pieces.push({ near, far, x: sphere.center.x, z: sphere.center.z, radius: sphere.radius, detail, view });
-    stats.triangles += triangles(model.near) * near.count;
+    pieces.push({ near, far, line, x: sphere.center.x, z: sphere.center.z, radius: sphere.radius, detail, view });
+    stats.triangles += (triangles(model.near) + (line ? triangles(line.geometry) : 0)) * near.count;
   };
   const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, houses: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
   const add = (g: BufferGeometry, material: MeshLambertMaterial) => {
@@ -274,6 +291,8 @@ export async function buildWorld(
         const inDetail = away < piece.detail || piece.far === null;
         piece.near.visible = inDetail && away < piece.view;
         if (piece.far) piece.far.visible = !inDetail && away < piece.view;
+        // A model of one detail is drawn far away too (a bare tree, a tree by rule): its line is not.
+        if (piece.line) piece.line.visible = away < piece.detail;
       }
     },
     dispose() {
@@ -284,6 +303,7 @@ export async function buildWorld(
       roadMat.map?.dispose();
       roadMat.emissiveMap?.dispose();
       for (const m of [groundMat, roadMat, treeMat, houseMat]) m.dispose();
+      inkMat?.dispose();
     },
   };
   ready(world);

@@ -31,6 +31,7 @@ import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
+import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { modelledRider, readRider } from "./riderParts";
@@ -41,6 +42,9 @@ import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
 import { housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
 import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
+
+/** The modelled rider's parts that are the bike's (#470), by their names. */
+const BIKE = /^(bike|cranks|wheel-|pedal-)/;
 
 /** The chase camera: this far behind the rider and above the road, metres,
  * looking at the road this far ahead. */
@@ -317,6 +321,12 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     scene.add(sea);
     // A figure of a few shapes, until the modelled rider is read (#470), and where it is not.
     let model = riderModel();
+    // A line round the rider, in a style that has one (#440).
+    const ink = style.ink;
+    // Round the rider and not round the bike: its parts are thin and many (a chain, spokes), and a line makes a
+    // blot of them; a wheel's would go under the road and be cut off by it.
+    const lined = (figure: Group) => (ink ? inkFigure(figure, ink.width * FIGURE_LINE, ink.color, (part) => BIKE.test(part.name)) : () => {});
+    let unlined = lined(model.group);
     const bike = new Group();
     bike.name = "rider";
     bike.add(model.group);
@@ -366,8 +376,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
           if (!closed) {
             const read = modelledRider(shapes);
             bike.remove(model.group);
+            unlined();
             model.dispose();
             model = read;
+            unlined = lined(model.group);
             bike.add(model.group);
             glass.remove(twin.group);
             twin.dispose();
@@ -575,6 +587,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       cancelAnimationFrame(frameId);
       watch.disconnect();
       world?.dispose();
+      unlined();
       model.dispose();
       twin.dispose();
       falls?.dispose();

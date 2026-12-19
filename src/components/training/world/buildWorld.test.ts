@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { type BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, type MeshLambertMaterial, Vector3 } from "three";
+import { BackSide, type BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, type MeshBasicMaterial, type MeshLambertMaterial, Vector3 } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { buildWorld, type World } from "./buildWorld";
@@ -984,6 +984,99 @@ it("builds a style that glows with materials that glow, and a road whose lines a
   expect(materials(plain).map((m) => m.customProgramCacheKey()).filter((key) => key.includes("glow"))).toEqual([]);
   expect(road(plain).emissiveMap).toBeNull();
   plain.dispose();
+});
+
+it("draws a line round the models near the camera in a style that has one: a hull a model, where the models stand (#440)", async () => {
+  const toon = STYLES.cartoon;
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const built = async (style: Style) => {
+    const models = await readModels(await builtModels(style.models!.file), style.models!);
+    return { models, world: (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style, models: Promise.resolve(models) }))! };
+  };
+  const lines = (mesh: InstancedMesh) => mesh.children.filter((c): c is InstancedMesh => c instanceof InstancedMesh);
+  const { models, world } = await built(toon);
+  expect(world.stats.houses).toBe(6);
+  const all = instanced(world);
+  const nearOf = new Set([...models.conifer, ...models.broadleaf, ...models.houses].map((m) => m.near));
+  const near = all.filter((mesh) => nearOf.has(mesh.geometry));
+  const far = all.filter((mesh) => !nearOf.has(mesh.geometry));
+  expect(near.length).toBeGreaterThan(3);
+  expect(far.length).toBe(near.length);
+  // Far away there is no line: it would be thinner than a pixel.
+  for (const mesh of far) expect(lines(mesh)).toEqual([]);
+  const hulls = new Map<BufferGeometry, BufferGeometry>();
+  for (const mesh of near) {
+    const [line, ...others] = lines(mesh);
+    expect(others).toEqual([]);
+    expect(line.name).toBe("ink");
+    // As many, where they stand: the very same list.
+    expect(line.count).toBe(mesh.count);
+    expect(line.instanceMatrix).toBe(mesh.instanceMatrix);
+    // One hull a model, however many pieces of the world draw it.
+    expect(hulls.get(mesh.geometry) ?? line.geometry).toBe(line.geometry);
+    hulls.set(mesh.geometry, line.geometry);
+    // The hull is the model, the line's width fatter and no more.
+    const [own, fat] = [mesh.geometry.getAttribute("position"), line.geometry.getAttribute("position")];
+    expect(fat.count).toBe(own.count);
+    let most = 0;
+    for (let i = 0; i < own.count; i++) most = Math.max(most, Math.hypot(fat.getX(i) - own.getX(i), fat.getY(i) - own.getY(i), fat.getZ(i) - own.getZ(i)));
+    expect(most).toBeCloseTo(toon.ink!.width, 5);
+  }
+  expect(new Set(hulls.values()).size).toBe(hulls.size);
+  // All in one material: inside out, in the line's colour.
+  const inks = new Set(near.map((mesh) => lines(mesh)[0].material as MeshBasicMaterial));
+  expect(inks.size).toBe(1);
+  const [ink] = inks;
+  expect([ink.side, `#${ink.color.getHexString()}`]).toEqual([BackSide, toon.ink!.color]);
+  // A piece seen far away shows no line: the line is the near model's own.
+  world.look(1e6, 1e6);
+  expect(near.every((mesh) => !mesh.visible)).toBe(true);
+  expect(lines(near[0])[0].parent).toBe(near[0]);
+
+  // The hulls and their material go with the world; the lines too.
+  const gone = vi.fn();
+  for (const hull of hulls.values()) hull.addEventListener("dispose", gone);
+  ink.addEventListener("dispose", gone);
+  const linesGone = vi.fn();
+  for (const mesh of near) lines(mesh)[0].addEventListener("dispose", linesGone);
+  world.dispose();
+  expect(gone).toHaveBeenCalledTimes(hulls.size + 1);
+  expect(linesGone).toHaveBeenCalledTimes(near.length);
+
+  // Winter: a bare tree is one model near and far, seen as far as trees are; its line near the camera only.
+  const models2 = await readModels(await builtModels(toon.models!.file), toon.models!);
+  const winter = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: toon, models: Promise.resolve(models2), season: "winter" }))!;
+  const trees = instanced(winter).filter((mesh) => lines(mesh).length > 0);
+  expect(trees.length).toBeGreaterThan(3);
+  const single = trees.filter((mesh) => {
+    winter.look(mesh.boundingSphere!.center.x + mesh.boundingSphere!.radius + 1000, mesh.boundingSphere!.center.z);
+    return mesh.visible;
+  });
+  // Some pieces are still drawn a kilometre off: the bare trees. None of them with its line.
+  expect(single.length).toBeGreaterThan(0);
+  for (const mesh of single) {
+    winter.look(mesh.boundingSphere!.center.x + mesh.boundingSphere!.radius + 1000, mesh.boundingSphere!.center.z);
+    expect([mesh.visible, lines(mesh)[0].visible]).toEqual([true, false]);
+    // Just inside the detail's reach the line is drawn; just outside, not.
+    winter.look(mesh.boundingSphere!.center.x + mesh.boundingSphere!.radius + 149, mesh.boundingSphere!.center.z);
+    expect([mesh.visible, lines(mesh)[0].visible]).toEqual([true, true]);
+    winter.look(mesh.boundingSphere!.center.x + mesh.boundingSphere!.radius + 151, mesh.boundingSphere!.center.z);
+    expect([mesh.visible, lines(mesh)[0].visible]).toEqual([true, false]);
+  }
+  // The lines' triangles are counted with the models': the same world with no line has that many fewer.
+  const models3 = await readModels(await builtModels(toon.models!.file), toon.models!);
+  const unlined = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: { ...toon, ink: undefined }, models: Promise.resolve(models3), season: "winter" }))!;
+  const inLines = trees.reduce((sum, mesh) => sum + faces(lines(mesh)[0].geometry) * mesh.count, 0);
+  expect(inLines).toBeGreaterThan(0);
+  expect(winter.stats.triangles - unlined.stats.triangles).toBe(inLines);
+  unlined.dispose();
+  winter.dispose();
+
+  // The natural style has no line: nothing stands on what stands.
+  const plain = await built(NATURAL);
+  expect(instanced(plain.world).length).toBeGreaterThan(3);
+  for (const mesh of instanced(plain.world)) expect(mesh.children).toEqual([]);
+  plain.world.dispose();
 });
 
 it("tells how much snow lies on the road at a distance of the course, counted from where its stretch begins (#478)", async () => {

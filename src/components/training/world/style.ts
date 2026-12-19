@@ -136,6 +136,9 @@ export interface Style {
   /** How bright what glows of its models is, in their own colour's worth
    * (#440). Left out: nothing glows. */
   glow?: number;
+  /** A line round its models and the rider (#440): its colour, and how
+   * wide it is, metres, no more than half a one. Left out: none. */
+  ink?: { color: string; width: number };
   sky: { horizon: string; zenith: string };
   /** The sky's light and the ground's, and the sun: its colour, its
    * strength, and where it shines from (east, up, south) when the world is
@@ -202,6 +205,8 @@ const WEATHERS = ["cloudy", "fog", "rain", "snow"];
 const FALLS = ["rain", "snow"];
 /** No more drops than this: each is drawn every frame. */
 const MOST_FALL = 20_000;
+/** No wider a line than this, metres: wider, it is a blot (0.06 written as 6). */
+const MOST_INK = 0.5;
 const TONES = ["neutral", "aces", "linear", "none"];
 const TIMES = ["morning", "noon", "sunset", "night"];
 const isNumber = (v: unknown) => typeof v === "number" && Number.isFinite(v);
@@ -225,6 +230,7 @@ export function styleFaults(style: Style): string[] {
   need(style.daytime === undefined || TIMES.includes(style.daytime as string), "daytime");
   need(some(style.glow), "glow");
   need(some(s.road?.glow), "road.glow");
+  need(style.ink === undefined || (!!style.ink && isHex(s.ink!.color) && isNumber(s.ink!.width) && (s.ink!.width as number) > 0 && (s.ink!.width as number) <= MOST_INK), "ink");
   for (const key of ["horizon", "zenith"]) need(isHex(s.sky?.[key]), `sky.${key}`);
   for (const key of ["sky", "ground", "sun"]) need(isHex(s.light?.[key]), `light.${key}`);
   for (const key of ["ambient", "sunStrength"]) need(isNumber(s.light?.[key]), `light.${key}`);

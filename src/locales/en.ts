@@ -1298,6 +1298,7 @@ export const en = {
   "training.world.style": "Style: {which}. I changes it.",
   "training.world.style.natural": "natural",
   "training.world.style.cyberpunk": "cyberpunk",
+  "training.world.style.cartoon": "cartoon",
   "training.view.satelliteKeyDead": "Esri no longer takes the satellite key: it has expired or was withdrawn. Back to the map. A new key goes into Settings → General.",
   "training.view.satelliteRefused": "Esri refused the satellite imagery ({detail}). Perhaps the month's free tiles are used up: your Esri account shows it. Back to the map.",
   "training.sim.gears": "Virtual gears",

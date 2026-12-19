@@ -204,6 +204,9 @@ def house(
     balcony: bool = False,
     frame: Rgb = FRAME,
     shop: bool = False,
+    glass: Rgb = GLASS,
+    door: Rgb = DOOR,
+    parapet: float = 0.0,
 ) -> None:
     """A house, its long side and its ridge along X. `pitch` is the roof's rise over its run.
 
@@ -211,7 +214,9 @@ def house(
     `over` is how far the roof reaches past the walls. `upper` is the walls' colour over the
     ground floor, where it is another (timber over stone). `shutters` is their colour, by every
     window of the long walls; `balcony` puts one along the front of the first floor; `shop`
-    makes the front of the ground floor a row of shop windows."""
+    makes the front of the ground floor a row of shop windows. `parapet` is how thick a flat
+    roof's parapet is: with none it is a sheet, and a line drawn round the model (#440) has
+    nothing to stand on along the roof's edge."""
     shape = Shape()
     hx, hy = length / 2, width / 2
     storey = 2.9
@@ -240,12 +245,19 @@ def house(
         deck = eaves + 0.1
         shape.face([(-hx, -hy, deck), (hx, -hy, deck), (hx, hy, deck), (-hx, hy, deck)], roof)
         if not far:
-            for y, flip in ((-hy, True), (hy, False)):
-                face = [(-hx, y, deck), (hx, y, deck), (hx, y, top), (-hx, y, top)]
+            ix, iy = hx - parapet, hy - parapet
+            for y, flip in ((-iy, True), (iy, False)):
+                face = [(-ix, y, deck), (ix, y, deck), (ix, y, top), (-ix, y, top)]
                 shape.face(face[::-1] if flip else face, shade(last, 0.8))
-            for x, flip in ((hx, True), (-hx, False)):
-                face = [(x, -hy, deck), (x, hy, deck), (x, hy, top), (x, -hy, top)]
+            for x, flip in ((ix, True), (-ix, False)):
+                face = [(x, -iy, deck), (x, iy, deck), (x, iy, top), (x, -iy, top)]
                 shape.face(face[::-1] if flip else face, shade(last, 0.8))
+            if parapet > 0:
+                # The parapet's top, round the roof.
+                shape.face([(-hx, -hy, top), (hx, -hy, top), (ix, -iy, top), (-ix, -iy, top)], last)
+                shape.face([(hx, -hy, top), (hx, hy, top), (ix, iy, top), (ix, -iy, top)], last)
+                shape.face([(hx, hy, top), (-hx, hy, top), (-ix, iy, top), (ix, iy, top)], last)
+                shape.face([(-hx, hy, top), (-hx, -hy, top), (-ix, -iy, top), (-ix, iy, top)], last)
     elif kind == "hip":
         # Four slopes: the ridge is shorter than the house by the roof's run at either end.
         inset = min(hy, hx * 0.6)
@@ -302,8 +314,8 @@ def house(
     if barn:
         opening(0, 0.5, 3.4, 3.2, -1, TIMBER, None)
         for x in (-hx * 0.6, hx * 0.6):
-            opening(x, 2.4, 0.9, 0.7, -1, GLASS)
-            opening(x, 2.4, 0.9, 0.7, 1, GLASS)
+            opening(x, 2.4, 0.9, 0.7, -1, glass)
+            opening(x, 2.4, 0.9, 0.7, 1, glass)
         gable_opening(eaves - 0.4, 1.2, 1.0, 1, TIMBER)
     else:
         bays = max(2, round(length / 3.2))
@@ -313,18 +325,18 @@ def house(
                 x = -hx + length * (bay + 0.5) / bays
                 for side in (-1, 1):
                     if floor == 0 and side < 0 and bay == bays // 2:
-                        opening(x, 0.5, 1.0, 2.1, side, DOOR)
+                        opening(x, 0.5, 1.0, 2.1, side, door)
                     elif floor == 0 and side < 0 and shop:
                         # A shop's window: nearly the bay's width, from the plinth up.
-                        opening(x, 0.75, length / bays * 0.78, 2.0, side, shade(GLASS, 0.8))
+                        opening(x, 0.75, length / bays * 0.78, 2.0, side, shade(glass, 0.8))
                     else:
-                        opening(x, sill, 1.05, 1.25, side, GLASS, shut=True)
+                        opening(x, sill, 1.05, 1.25, side, glass, shut=True)
             for end in (-1, 1):
-                gable_opening(sill, 1.0, 1.25, end, GLASS)
+                gable_opening(sill, 1.0, 1.25, end, glass)
         if kind == "gable" and hy * pitch > 2.2:
             # A window under the ridge.
-            gable_opening(eaves + 0.3, 0.8, 0.9, 1, GLASS)
-            gable_opening(eaves + 0.3, 0.8, 0.9, -1, GLASS)
+            gable_opening(eaves + 0.3, 0.8, 0.9, 1, glass)
+            gable_opening(eaves + 0.3, 0.8, 0.9, -1, glass)
     if balcony and floors > 1:
         # Along the front of the first floor: its floor, and a rail of boards.
         z0 = 0.5 + storey + 0.1
@@ -527,6 +539,90 @@ def cyberpunk() -> None:
         neon_block("neon_block_five" + tail, 22.0, 13.0, 5, far, 68, sign=True)
 
 
+# The cartoon style's models (#440): the same kinds of thing, standing where the natural ones stand, in
+# few big shapes and bright colours. The app draws a dark line round them.
+BARK: Rgb = (0.5, 0.31, 0.17)
+FIR: Rgb = (0.1, 0.52, 0.32)
+CROWN: Rgb = (0.4, 0.74, 0.2)
+PANES: Rgb = (0.45, 0.78, 0.95)
+CREAM: Rgb = (1.0, 0.94, 0.78)
+CHERRY: Rgb = (0.86, 0.2, 0.18)
+SKY: Rgb = (0.5, 0.78, 0.95)
+SUN: Rgb = (1.0, 0.8, 0.25)
+ROSE: Rgb = (0.98, 0.62, 0.66)
+MINT: Rgb = (0.62, 0.9, 0.72)
+NAVY: Rgb = (0.2, 0.3, 0.62)
+PLUM: Rgb = (0.5, 0.26, 0.56)
+TANGERINE: Rgb = (0.96, 0.5, 0.14)
+TEAL: Rgb = (0.1, 0.55, 0.55)
+COCOA: Rgb = (0.42, 0.24, 0.14)
+
+
+def toon_fir(name: str, seed: int, height: float, width: float, tiers: int, far: bool) -> None:
+    """Where a conifer stands: a thick trunk and a few fat cones, one over another."""
+    rng = random.Random(seed)
+    shape = Shape()
+    bare = height * 0.16
+    shape.frustum(4 if far else 8, width * 0.17, width * 0.13, 0, bare + 0.5, BARK)
+    sides = 6 if far else 10
+    tiers = 2 if far else tiers
+    for tier in range(tiers):
+        part = tier / tiers
+        z0 = bare + (height - bare) * part * 0.8
+        z1 = height if tier == tiers - 1 else z0 + (height - bare) / tiers * 1.5
+        radius = width * (1 - part * 0.6)
+        turn = rng.random()
+        # A rounded skirt, then the cone over it.
+        shape.frustum(sides, radius * 0.8, radius, z0 - 0.3, z0, shade(FIR, 0.8 + part * 0.2), turn=turn, leaf=True, closed=not far)
+        shape.frustum(sides, radius, 0, z0, z1, shade(FIR, 0.95 + part * 0.25), turn=turn, leaf=True)
+    shape.add(name)
+
+
+def toon_tree(name: str, seed: int, height: float, width: float, crowns: int, far: bool) -> None:
+    """Where a broadleaf stands: a thick trunk and round crowns, nearly smooth."""
+    rng = random.Random(seed)
+    shape = Shape()
+    stem = height * 0.34
+    main = width * 0.86
+    heart = height - main * 0.84
+    shape.frustum(4 if far else 8, width * 0.15, width * 0.1, 0, heart, BARK)
+    if far:
+        shape.blob(width, (0, 0, stem + (height - stem) * 0.5), CROWN, rng, 0.03, False, (height - stem) / (2 * width))
+    else:
+        shape.blob(main, (0, 0, heart), CROWN, rng, 0.04, True, 0.92)
+        for i in range(crowns):
+            a = 2 * math.pi * (i + rng.random() * 0.4) / crowns
+            r = main * (0.55 + rng.random() * 0.1)
+            reach = width - r * 0.75
+            at = (math.cos(a) * reach, math.sin(a) * reach, stem + r * 0.8 + rng.random() * 0.5)
+            shape.blob(r, at, shade(CROWN, 0.92 + rng.random() * 0.16), rng, 0.04, True, 0.92)
+            # A bough into this crown: seen when the leaves are gone.
+            shape.frustum(5, width * 0.07, width * 0.045, stem * 0.75, at[2], BARK, lean=(at[0] * 0.85, at[1] * 0.85))
+    shape.add(name)
+
+
+def cartoon() -> None:
+    for far in (False, True):
+        tail = "_far" if far else ""
+        toon_fir("toon_fir_a" + tail, 71, 9.6, 2.5, 3, far)
+        toon_fir("toon_fir_b" + tail, 72, 12.5, 2.3, 4, far)
+        toon_fir("toon_fir_c" + tail, 73, 7.2, 2.6, 2, far)
+        toon_tree("toon_tree_a" + tail, 81, 7.6, 3.0, 2, far)
+        toon_tree("toon_tree_b" + tail, 82, 9.4, 3.6, 3, far)
+        toon_tree("toon_tree_c" + tail, 83, 6.0, 2.6, 1, far)
+        look = {"far": far, "over": 0.7, "frame": WHITE, "glass": PANES, "door": COCOA}
+        # Of the natural houses' sizes and floors, so a building is the model it would be there.
+        house("toon_cottage" + tail, 9.0, 7.0, 1, 0.85, CHERRY, CREAM, shutters=TEAL, **look)
+        house("toon_two" + tail, 10.5, 8.0, 2, 0.8, NAVY, SUN, shutters=WHITE, **look)
+        house("toon_long" + tail, 15.0, 7.5, 1, 0.7, TANGERINE, SKY, shutters=WHITE, **look)
+        house("toon_three" + tail, 12.0, 9.5, 3, 0.65, PLUM, ROSE, shutters=WHITE, **look)
+        house("toon_barn" + tail, 17.0, 9.0, 1, 0.6, (0.3, 0.3, 0.36), CHERRY, chimney=False, barn=True, **look)
+        flat = {**look, "over": 0.3, "chimney": False, "shop": True}
+        house("toon_block_three" + tail, 14.0, 11.0, 3, 0.0, (0.55, 0.5, 0.6), MINT, kind="flat", parapet=0.25, **flat)
+        house("toon_block_four" + tail, 18.0, 12.0, 4, 0.0, (0.55, 0.5, 0.6), ROSE, kind="flat", parapet=0.25, **flat)
+        house("toon_block_five" + tail, 22.0, 13.0, 5, 0.3, TEAL, CREAM, kind="hip", **flat)
+
+
 def natural() -> None:
     for far in (False, True):
         tail = "_far" if far else ""
@@ -545,7 +641,7 @@ def natural() -> None:
 
 
 # A style's models are those of the function of its name: the file is `<style>.glb`.
-STYLES = {"natural": natural, "cyberpunk": cyberpunk}
+STYLES = {"natural": natural, "cyberpunk": cyberpunk, "cartoon": cartoon}
 
 
 def build(out: str) -> None:

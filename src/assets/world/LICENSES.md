@@ -4,6 +4,7 @@
 | --------------- | ------------------------------------------------------ | ----------------------- | ------------------------------------- |
 | `natural.glb`   | `assets/world/build.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
 | `cyberpunk.glb` | `assets/world/build.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
+| `cartoon.glb`   | `assets/world/build.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
 | `rider.glb`     | `assets/world/rider.py`, run by `npm run build:assets` | Nothing but that script | The repository's own (see `/LICENSE`) |
 
 All are built: change the script and build it again, do

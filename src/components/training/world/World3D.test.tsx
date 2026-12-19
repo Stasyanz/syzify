@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   ACESFilmicToneMapping,
+  BackSide,
   BufferGeometry,
   Color,
   DirectionalLight,
@@ -21,6 +22,7 @@ import {
   ShaderMaterial,
   type Camera,
   type Fog,
+  type MeshBasicMaterial,
   type MeshLambertMaterial,
   type Object3D,
   type Scene,
@@ -1566,5 +1568,89 @@ it("asks for the snow at the rider's distance of the course, not of the stretch 
   await settle();
   await step(16);
   expect(glass().visible).toBe(true);
+  view.unmount();
+});
+
+it("draws a line round the rider in a style that has one, a third of the style's wide, and round the modelled rider once read (#440)", async () => {
+  const bytes = await builtModels("rider.glb");
+  h.riderUrl = "/assets/rider.glb";
+  builds(fakeWorld());
+  let come = (_bytes: ArrayBuffer) => {};
+  const file = new Promise<ArrayBuffer>((done) => {
+    come = done;
+  });
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} fetchModels={() => file} look="cartoon" />);
+  await settle();
+  await step(16);
+  const meshes = (of: Object3D) => {
+    const found: Mesh[] = [];
+    of.traverse((part) => {
+      if (part instanceof Mesh && part.name !== "ink") found.push(part);
+    });
+    return found;
+  };
+  const lineOf = (part: Mesh) => part.children.filter((c) => c.name === "ink") as Mesh[];
+  // The figure that stands in: every mesh of it has its line, in the style's colour, inside out.
+  const standIn = meshes(bike());
+  expect(standIn.length).toBeGreaterThan(8);
+  for (const part of standIn) expect(lineOf(part).length).toBe(1);
+  const ink = lineOf(standIn[0])[0].material as MeshBasicMaterial;
+  expect([ink.side, `#${ink.color.getHexString()}`]).toEqual([BackSide, STYLES.cartoon.ink!.color]);
+  expect(new Set(standIn.map((part) => lineOf(part)[0].material)).size).toBe(1);
+  // The road's picture of the rider has none: a wet road mirrors the rider, not a drawing.
+  expect(meshes(glass()).length).toBeGreaterThan(8);
+  for (const part of meshes(glass())) expect(lineOf(part)).toEqual([]);
+  const first = lineOf(standIn[0])[0].geometry;
+  const firstGone = vi.fn();
+  first.addEventListener("dispose", firstGone);
+  const inkGone = vi.fn();
+  ink.addEventListener("dispose", inkGone);
+
+  come(bytes);
+  await vi.waitFor(() => expect(bike().getObjectByName("thigh-left")).toBeDefined());
+  // The stand-in's lines are let go of with it; the model has its own.
+  expect(firstGone).toHaveBeenCalledTimes(1);
+  expect(inkGone).toHaveBeenCalledTimes(1);
+  for (const part of standIn) expect(lineOf(part)).toEqual([]);
+  const model = meshes(bike());
+  expect(model.length).toBe(13);
+  // Round the rider, not round the bike: a line makes a blot of a chain, and a wheel's is cut off by the road.
+  const lined = model.filter((part) => lineOf(part).length > 0).map((part) => part.name);
+  expect(lined.sort()).toEqual(["body", "foot-left", "foot-right", "shin-left", "shin-right", "thigh-left", "thigh-right"]);
+  expect(model.filter((part) => lineOf(part).length === 0).map((part) => part.name).sort()).toEqual(["bike", "cranks", "pedal-left", "pedal-right", "wheel-front", "wheel-rear"]);
+  for (const part of model) expect(lineOf(part).length).toBeLessThan(2);
+  const body = bike().getObjectByName("body") as Mesh;
+  const ink2 = lineOf(body)[0].material as MeshBasicMaterial;
+  expect(ink2).not.toBe(ink);
+  expect(`#${ink2.color.getHexString()}`).toBe(STYLES.cartoon.ink!.color);
+  // Round the rider as a whole (a part's line does not cut the part beside it): the stencil of the view's renderer.
+  expect((renderer().asked as { stencil?: boolean }).stencil).toBe(true);
+  expect(ink2.stencilWrite).toBe(true);
+  for (const part of meshes(glass())) expect(lineOf(part)).toEqual([]);
+  // A third of the style's line: the body's hull is that much fatter than the body, and no more.
+  const frame = body;
+  const [own, fat] = [frame.geometry.getAttribute("position"), lineOf(frame)[0].geometry.getAttribute("position")];
+  let most = 0;
+  for (let i = 0; i < own.count; i++) most = Math.max(most, Math.hypot(fat.getX(i) - own.getX(i), fat.getY(i) - own.getY(i), fat.getZ(i) - own.getZ(i)));
+  expect(most).toBeCloseTo(STYLES.cartoon.ink!.width / 3, 5);
+
+  // Closed: the lines' hulls and their material go.
+  const gone = vi.fn();
+  lineOf(frame)[0].geometry.addEventListener("dispose", gone);
+  ink2.addEventListener("dispose", gone);
+  view.unmount();
+  expect(gone).toHaveBeenCalledTimes(2);
+});
+
+it("draws no line round the rider in a style that has none (#440)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  let lines = 0;
+  bike().traverse((part) => {
+    if (part.name === "ink") lines++;
+  });
+  expect(lines).toBe(0);
   view.unmount();
 });

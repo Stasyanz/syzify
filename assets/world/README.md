@@ -49,6 +49,15 @@ models of its own (and its name in `STYLES` there and in `build.sh`). No other
 code changes, but for the rider to pick it: its name in `LOOKS` in
 `RideMap.tsx` and in the dictionaries.
 
+A style may have a line drawn round its models and the rider (`ink`: its
+colour and its width, metres; the cartoon style has). The app makes it of the
+models themselves: nothing in the file is for it. What a model must be for it:
+no sheet seen from both sides along its outline (a flat roof's parapet has a
+thickness, `parapet` in `house`), for a sheet's two sides push the line
+against each other. The line is drawn near the camera only, where the models
+are in detail, and comes with the detail; a house stretched to its building
+has its line stretched with it.
+
 A style's models stand where the natural ones stand: the placement is not a
 style's. So a style's houses are of the natural houses' sizes and floors (the
 cyberpunk style's neon blocks are), and what it has for a conifer and for a

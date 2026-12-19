@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { BufferGeometry } from "three";
+import { inked } from "./ink";
 import { expect, it, vi } from "vitest";
 import { builtModels, glb } from "../../../test/glb";
 import { readModels } from "./models";
@@ -273,6 +274,58 @@ it("builds every house the way it is seen: its roof's kind and pitch, what is on
   let ridge = 0;
   for (let i = 0; i < p.count; i++) if (p.getY(i) > top) ridge = Math.max(ridge, Math.abs(p.getX(i)));
   expect(ridge).toBeCloseTo(5 - 3, 3);
+});
+
+it("reads the cartoon style's models as built: trees with leaves to repaint and wood under them, houses of the natural ones' sizes (#440)", async () => {
+  const names = STYLES.cartoon.models!;
+  const models = await readModels(await builtModels(names.file), names);
+  const natural = await readModels(await builtModels(NATURAL.models!.file), { ...NATURAL.models!, regions: undefined });
+  expect([models.conifer.length, models.broadleaf.length, models.houses.length]).toEqual([3, 3, 8]);
+  const marks = (shape: BufferGeometry, name: string) => new Set(Array.from(shape.getAttribute(name).array));
+  for (const model of [...models.conifer, ...models.broadleaf, ...models.houses]) {
+    expect(model.far).not.toBe(model.near);
+    expect(model.far.getAttribute("position").count).toBeLessThan(model.near.getAttribute("position").count);
+    // Nothing of it glows.
+    for (const shape of [model.near, model.far]) expect(marks(shape, "glow")).toEqual(new Set([0]));
+  }
+  // A tree is leaves and wood, near and far: a season repaints the one and leaves the other.
+  for (const tree of [...models.conifer, ...models.broadleaf]) for (const shape of [tree.near, tree.far]) expect(marks(shape, "leaf")).toEqual(new Set([0, 1]));
+  for (const house of models.houses) expect(marks(house.near, "leaf")).toEqual(new Set([0]));
+  // A house is the natural one it stands for: as long, as wide, its plinth as deep, a block from as high.
+  const size = (h: { length: number; width: number; plinth: number; from?: number }) => [h.length, h.width, h.plinth, h.from].map((n) => (n === undefined ? n : Math.round(n * 100) / 100));
+  expect(models.houses.map(size)).toEqual(natural.houses.map(size));
+  // And a tree about as tall as the natural one.
+  const high = (m: { near: BufferGeometry }) => {
+    m.near.computeBoundingBox();
+    return m.near.boundingBox!.max.y;
+  };
+  models.conifer.forEach((fir, i) => expect(Math.abs(high(fir) - high(natural.conifer[i]))).toBeLessThan(1.5));
+  models.broadleaf.forEach((tree, i) => expect(Math.abs(high(tree) - high(natural.broadleaf[i]))).toBeLessThan(1.5));
+  // A line can be drawn round every one of them (#440): along its top, where it stands against the sky, every
+  // corner is pushed out by the line's whole width. A sheet seen from both sides there would push nowhere.
+  for (const model of [...models.conifer, ...models.broadleaf, ...models.houses]) {
+    const own = model.near.getAttribute("position");
+    const fat = inked(model.near, 0.06).getAttribute("position");
+    model.near.computeBoundingBox();
+    const top = model.near.boundingBox!.max.y;
+    let corners = 0;
+    for (let i = 0; i < own.count; i++) {
+      if (own.getY(i) < top - 0.001) continue;
+      corners++;
+      expect(Math.hypot(fat.getX(i) - own.getX(i), fat.getY(i) - own.getY(i), fat.getZ(i) - own.getZ(i))).toBeCloseTo(0.06, 5);
+    }
+    expect(corners).toBeGreaterThan(0);
+  }
+  // Brighter than the natural ones: a crown's green has more colour in it.
+  const greenest = (shape: BufferGeometry) => {
+    const color = shape.getAttribute("color");
+    let most = 0;
+    for (let i = 0; i < color.count; i++) most = Math.max(most, color.getY(i) - Math.min(color.getX(i), color.getZ(i)));
+    return most;
+  };
+  expect(greenest(models.broadleaf[0].near)).toBeGreaterThan(greenest(natural.broadleaf[0].near) * 1.5);
+  models.dispose();
+  natural.dispose();
 });
 
 it("reads the cyberpunk style's models as built: poles and holograms for the trees, blocks of the houses' own sizes, all alight (#440)", async () => {

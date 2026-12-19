@@ -269,13 +269,13 @@ it("I picks the world's style, round and round, names the pick and keeps it (#44
   expect(screen.getByTestId("world").dataset.look).toBe("natural");
   const seen: (string | undefined)[] = [];
   const said: (string | null)[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     press(i % 2 ? "I" : "i");
     seen.push(screen.getByTestId("world").dataset.look);
     said.push(screen.getByRole("status").textContent);
   }
-  expect(seen).toEqual(["cyberpunk", "natural", "cyberpunk"]);
-  expect(said).toEqual(["cyberpunk", "natural", "cyberpunk"].map((which) => `Style: ${which}. I changes it.`));
+  expect(seen).toEqual(["cyberpunk", "cartoon", "natural", "cyberpunk"]);
+  expect(said).toEqual(["cyberpunk", "cartoon", "natural", "cyberpunk"].map((which) => `Style: ${which}. I changes it.`));
   expect(localStorage.getItem("syzify.world.style")).toBe("cyberpunk");
   // The time of day, the season and the weather are not touched by it: a style's own night is the world's to know.
   const world = screen.getByTestId("world").dataset;
@@ -307,6 +307,8 @@ it("names the style picked in the rider's language, by its name there and not by
   await screen.findByTestId("world");
   press("i");
   expect(screen.getByRole("status").textContent).toBe("Стиль: киберпанк. Клавиша I меняет его.");
+  press("i");
+  expect(screen.getByRole("status").textContent).toBe("Стиль: мультяшный. Клавиша I меняет его.");
   press("i");
   expect(screen.getByRole("status").textContent).toBe("Стиль: природный. Клавиша I меняет его.");
 });

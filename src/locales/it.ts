@@ -1263,6 +1263,7 @@ export const it: Messages = {
   "training.world.style": "Stile: {which}. I lo cambia.",
   "training.world.style.natural": "naturale",
   "training.world.style.cyberpunk": "cyberpunk",
+  "training.world.style.cartoon": "cartone animato",
   "training.view.satelliteKeyDead": "Esri non accetta più la chiave del satellite: è scaduta o è stata revocata. Di nuovo la mappa. Una nuova chiave va in Impostazioni → Generali.",
   "training.view.satelliteRefused": "Esri ha rifiutato le immagini satellitari ({detail}). Forse i tile gratuiti del mese sono finiti: lo mostra il tuo account Esri. Di nuovo la mappa.",
   "training.sim.gears": "Rapporti virtuali",

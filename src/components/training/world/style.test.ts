@@ -22,8 +22,8 @@ it("has every style whole: all that the natural one says, colours that are colou
     expect(style.id).toBe(id);
     expect(styleFaults(style)).toEqual([]);
     // Its models and its seasons aside, which a style may do without, and what only some styles say:
-    // a time of day of their own, and what glows.
-    const said = (s: Style) => shape({ ...s, models: null, seasons: null, daytime: null, glow: null, road: { asphalt: s.road.asphalt, line: s.road.line } }).sort();
+    // a time of day of their own, what glows, and a line round what stands.
+    const said = (s: Style) => shape({ ...s, models: null, seasons: null, daytime: null, glow: null, ink: null, road: { asphalt: s.road.asphalt, line: s.road.line } }).sort();
     expect(said(style)).toEqual(said(NATURAL));
     for (const hex of [style.sky.horizon, style.sky.zenith, style.light.sky, style.light.ground, style.light.sun, style.sea]) {
       expect(hex).toMatch(/^#[0-9a-f]{6}$/);
@@ -265,7 +265,7 @@ it("says what is wrong with a style's weather (#439)", () => {
 
 it("has a cyberpunk style (#440): a night's by itself, its models' neon and its road's lines alight", () => {
   const cyber = STYLES.cyberpunk;
-  expect(Object.keys(STYLES).sort()).toEqual(["cyberpunk", "natural"]);
+  expect(Object.keys(STYLES).sort()).toEqual(["cartoon", "cyberpunk", "natural"]);
   expect([cyber.daytime, cyber.glow, cyber.road.glow]).toEqual(["night", 1.8, 1.6]);
   // The natural one has none of these: the clock's time, nothing glows.
   expect([NATURAL.daytime, NATURAL.glow, NATURAL.road.glow]).toEqual([undefined, undefined, undefined]);
@@ -278,6 +278,42 @@ it("has a cyberpunk style (#440): a night's by itself, its models' neon and its 
   expect([cyber.weather!.rain!.wet, cyber.weather!.snow!.wet]).toEqual([1, 0.35]);
   // No seasons of its own: a city of light is the same all the year.
   expect(cyber.seasons).toBeUndefined();
+});
+
+it("has a cartoon style (#440): a line round what stands, bright colours, the day's own time", () => {
+  const toon = STYLES.cartoon;
+  // The line: dark, and a few centimetres wide. The other styles have none.
+  expect(toon.ink).toEqual({ color: "#1d1830", width: 0.06 });
+  expect([NATURAL.ink, STYLES.cyberpunk.ink]).toEqual([undefined, undefined]);
+  // The clock's time, and nothing glows.
+  expect([toon.daytime, toon.glow, toon.road.glow]).toEqual([undefined, undefined, undefined]);
+  // Its own models, of the kinds there are, and a town's blocks from three floors up as the natural one has them.
+  expect(toon.models!.file).toBe("cartoon.glb");
+  expect([toon.models!.conifer.length, toon.models!.broadleaf.length, toon.models!.houses.length]).toEqual([3, 3, 5]);
+  expect(toon.models!.town).toEqual({ from: NATURAL.models!.town!.from, houses: ["toon_block_three", "toon_block_four", "toon_block_five"] });
+  // Houses of anywhere: no regions.
+  expect(toon.models!.regions).toBeUndefined();
+  // The same weathers and seasons as the natural one, snow where it has it.
+  expect(Object.keys(toon.weather!)).toEqual(Object.keys(NATURAL.weather!));
+  expect(Object.keys(toon.seasons!)).toEqual(Object.keys(NATURAL.seasons!));
+  expect(toon.seasons!.winter!.snow).toEqual(NATURAL.seasons!.winter!.snow);
+  expect(toon.seasons!.winter!.bare).toBe(true);
+  // Bright: its grass and its sky have more colour in them than the natural one's.
+  const colour = ([r, g, b]: number[]) => Math.max(r, g, b) - Math.min(r, g, b);
+  for (const key of ["grassA", "grassB", "forest", "lawn", "water"] as const) expect(colour(toon.ground[key]), key).toBeGreaterThan(colour(NATURAL.ground[key]));
+  const sky = (hex: string) => colour(new Color(hex).toArray());
+  expect(sky(toon.sky.zenith)).toBeGreaterThan(sky(NATURAL.sky.zenith));
+  // Its name, in every language.
+  for (const words of [en, italian, ru]) expect(words["training.world.style.cartoon"]).toBeTruthy();
+});
+
+it("says what is wrong with a style's line (#440)", () => {
+  for (const value of [null, "black", {}, { color: "#000000" }, { width: 0.05 }, { color: "black", width: 0.05 }, { color: "#000000", width: 0 }, { color: "#000000", width: -0.1 }, { color: "#000000", width: "thin" }, { color: "#000000", width: "0.05" }, { color: "#000000", width: true }, { color: "#000000", width: 0.51 }, { color: "#000000", width: 6 }]) {
+    expect(styleFaults(with_("ink", value)), JSON.stringify(value)).toEqual(["ink"]);
+  }
+  expect(styleFaults(with_("ink", { color: "#000000", width: 0.05 }))).toEqual([]);
+  expect(styleFaults(with_("ink", { color: "#000000", width: 0.5 }))).toEqual([]);
+  expect(styleFaults(with_("ink", undefined))).toEqual([]);
 });
 
 it("finds a style by its name, and the natural one for a name that is none (#440)", () => {

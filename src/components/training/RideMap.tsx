@@ -72,8 +72,8 @@ const SEASONS: SeasonPick[] = ["now", "spring", "summer", "autumn", "winter"];
 /** The weathers U goes through, in turn (#439). */
 const WEATHERS: Weather[] = ["clear", "cloudy", "fog", "rain", "snow"];
 /** The styles I goes through, in turn (#440): by their names, for the styles themselves are the world's. */
-type Look = "natural" | "cyberpunk";
-const LOOKS: Look[] = ["natural", "cyberpunk"];
+type Look = "natural" | "cyberpunk" | "cartoon";
+const LOOKS: Look[] = ["natural", "cyberpunk", "cartoon"];
 /** How long a newly made pick is named, ms. */
 const SAY_PICK_MS = 3000;
 

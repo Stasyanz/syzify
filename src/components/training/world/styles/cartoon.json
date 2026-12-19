@@ -1,0 +1,234 @@
+{
+  "id": "cartoon",
+  "ink": {
+    "color": "#1d1830",
+    "width": 0.06
+  },
+  "sky": {
+    "horizon": "#cdeeff",
+    "zenith": "#2f9bff"
+  },
+  "light": {
+    "sky": "#eaf4ff",
+    "ground": "#7c8a4a",
+    "ambient": 1.45,
+    "sun": "#fff6dc",
+    "sunStrength": 2.4,
+    "sunFrom": [-0.55, 0.64, 0.54]
+  },
+  "times": {
+    "low": {
+      "sky": {
+        "horizon": "#f0b98a",
+        "zenith": "#5b79b0",
+        "glow": "#ff9a4d"
+      },
+      "light": {
+        "sky": "#c9c4e0",
+        "ground": "#57503a",
+        "ambient": 0.85,
+        "sun": "#ffb070",
+        "sunStrength": 1.9
+      },
+      "exposure": 1
+    },
+    "night": {
+      "sky": {
+        "horizon": "#1b2740",
+        "zenith": "#070b18",
+        "glow": "#1b2740"
+      },
+      "light": {
+        "sky": "#5f78b0",
+        "ground": "#141a22",
+        "ambient": 0.3,
+        "sun": "#9fb6e8",
+        "sunStrength": 0.32
+      },
+      "exposure": 1.15
+    }
+  },
+  "lamps": {
+    "light": "#ffe27a"
+  },
+  "fog": {
+    "near": 1500,
+    "far": 30000
+  },
+  "sea": "#2aa6e0",
+  "post": {
+    "tone": "neutral",
+    "exposure": 1
+  },
+  "road": {
+    "asphalt": "#4a4a58",
+    "line": "#fff7d6"
+  },
+  "trees": {
+    "tint": [
+      [0.9, 0.95, 0.85],
+      [1.1, 1.08, 0.95]
+    ]
+  },
+  "ground": {
+    "grassA": [0.209, 0.483, 0.063],
+    "grassB": [0.36, 0.58, 0.086],
+    "dry": [0.661, 0.607, 0.113],
+    "rock": [0.56, 0.52, 0.56],
+    "snow": [0.93, 0.95, 0.97],
+    "verge": [0.78, 0.66, 0.42],
+    "sand": [0.906, 0.833, 0.503],
+    "forest": [0.136, 0.337, 0.081],
+    "fieldA": [0.731, 0.64, 0.128],
+    "fieldB": [0.446, 0.611, 0.099],
+    "lawn": [0.306, 0.617, 0.104],
+    "yard": [0.553, 0.534, 0.388],
+    "marsh": [0.283, 0.393, 0.173],
+    "water": [0.16, 0.6, 0.86]
+  },
+  "buildings": {
+    "walls": [
+      [1.0, 0.94, 0.78],
+      [0.98, 0.62, 0.66],
+      [0.5, 0.78, 0.95],
+      [1.0, 0.8, 0.25],
+      [0.62, 0.9, 0.72]
+    ],
+    "roofLow": [0.86, 0.2, 0.18],
+    "roofHigh": [0.2, 0.3, 0.62],
+    "tints": [
+      [1, 1, 1],
+      [1, 0.95, 0.9],
+      [0.95, 1, 0.95],
+      [0.95, 0.95, 1]
+    ]
+  },
+  "weather": {
+    "cloudy": {
+      "clouds": 0.55,
+      "grey": 0.25,
+      "dark": 0.15,
+      "sun": 0.7,
+      "air": 1.05
+    },
+    "fog": {
+      "clouds": 1,
+      "grey": 0.8,
+      "dark": 0.1,
+      "sun": 0.12,
+      "air": 1.25,
+      "veil": 1,
+      "fog": {
+        "near": 15,
+        "far": 380
+      }
+    },
+    "rain": {
+      "clouds": 1,
+      "grey": 0.75,
+      "dark": 0.7,
+      "sun": 0.08,
+      "air": 0.95,
+      "fog": {
+        "near": 60,
+        "far": 3200
+      },
+      "wet": 1,
+      "fall": {
+        "kind": "rain",
+        "count": 5000,
+        "color": "#b9c6d6",
+        "opacity": 0.32
+      }
+    },
+    "snow": {
+      "clouds": 1,
+      "grey": 0.7,
+      "dark": 0.3,
+      "sun": 0.12,
+      "air": 1.15,
+      "fog": {
+        "near": 40,
+        "far": 1800
+      },
+      "wet": 0.35,
+      "fall": {
+        "kind": "snow",
+        "count": 4500,
+        "color": "#ffffff",
+        "opacity": 0.9
+      }
+    }
+  },
+  "seasons": {
+    "spring": {
+      "ground": {
+        "grassA": [0.214, 0.58, 0.031],
+        "grassB": [0.403, 0.733, 0.056],
+        "dry": [0.53, 0.677, 0.091],
+        "fieldA": [0.397, 0.288, 0.141],
+        "fieldB": [0.385, 0.733, 0.074],
+        "lawn": [0.304, 0.743, 0.085]
+      },
+      "leaves": [
+        [0.34, 0.639, 0.101],
+        [0.414, 0.713, 0.115],
+        [0.293, 0.562, 0.099],
+        [0.362, 0.691, 0.108],
+        [1.0, 0.644, 0.764],
+        [1.0, 0.922, 0.952]
+      ]
+    },
+    "autumn": {
+      "ground": {
+        "grassA": [0.347, 0.402, 0.054],
+        "grassB": [0.533, 0.496, 0.057],
+        "dry": [0.683, 0.5, 0.079],
+        "forest": [0.421, 0.238, 0.037],
+        "fieldA": [0.402, 0.274, 0.127],
+        "fieldB": [0.616, 0.507, 0.104],
+        "marsh": [0.421, 0.366, 0.11]
+      },
+      "leaves": [
+        [1.0, 0.674, 0.0],
+        [1.0, 0.398, 0.0],
+        [0.83, 0.143, 0.0],
+        [0.655, 0.536, 0.028],
+        [0.543, 0.274, 0.034]
+      ]
+    },
+    "winter": {
+      "ground": {
+        "grassA": [0.373, 0.392, 0.191],
+        "grassB": [0.457, 0.439, 0.201],
+        "dry": [0.543, 0.47, 0.214],
+        "forest": [0.311, 0.238, 0.147],
+        "snow": [0.92, 0.96, 1.0],
+        "verge": [0.72, 0.76, 0.84]
+      },
+      "snow": {
+        "from": -2000,
+        "steep": 0.42,
+        "shore": 30
+      },
+      "bare": true,
+      "frost": [0.96, 0.98, 1.0]
+    }
+  },
+  "models": {
+    "file": "cartoon.glb",
+    "conifer": ["toon_fir_a", "toon_fir_b", "toon_fir_c"],
+    "broadleaf": ["toon_tree_a", "toon_tree_b", "toon_tree_c"],
+    "houses": [
+      "toon_cottage",
+      "toon_two",
+      "toon_long",
+      "toon_three",
+      "toon_barn"
+    ],
+    "town": {
+      "from": 9,
+      "houses": ["toon_block_three", "toon_block_four", "toon_block_five"]
+    }
+  }
+}
