@@ -6,7 +6,7 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools } from "./meshes";
 import { RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
@@ -298,7 +298,10 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   expect(drawn).toContain("#include <fog_fragment>");
   // Pools over the road's own metres, 6 m across and 13 m a tile; far away, their mean.
   expect(drawn).toContain("vec2 metres = vMapUv * vec2(6.0, 13.0);");
-  expect(drawn).toContain("float pool = smoothstep(0.42, 0.62, 0.65 * wetNoise(metres * 0.45) + 0.35 * wetNoise(metres * 1.7 + 31.0));");
+  expect(drawn).toContain("float wetPool(vec2 metres) { return smoothstep(0.42, 0.62, 0.65 * wetNoise(metres * 0.45) + 0.35 * wetNoise(metres * 1.7 + 31.0)); }");
+  expect(drawn).toContain("float pool = wetPool(metres);");
+  // Whatever is mirrored in the road asks for the same pools, under its own name (#468).
+  expect(pools("mirror")).toBe(pools("wet").split("wet").join("mirror"));
   expect(drawn).toContain("pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));");
   // Darker where wet, a little more so in a pool; between the pools the sky's mirror hardly from above, wholly along the road.
   expect(drawn).toContain("float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);");

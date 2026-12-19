@@ -260,19 +260,27 @@ function softNoise(name: string): string {
   );
 }
 
+/** Where water stands on a wet road, for a shader: `<name>Pool(metres)` is
+ * 0…1 at the road's own metres, from its right edge and along the course.
+ * Soft noise; whatever is mirrored in the road asks it the same. */
+export function pools(name: string): string {
+  return (
+    softNoise(name) +
+    `float ${name}Pool(vec2 metres) { return smoothstep(0.42, 0.62, 0.65 * ${name}Noise(metres * 0.45) + 0.35 * ${name}Noise(metres * 1.7 + 31.0)); }\n`
+  );
+}
+
 /** A wet road (#439), in the road's shader: `wet` of it is wet, 0…1. Wet
  * asphalt is darker, and it mirrors the sky: hardly when looked down at,
  * wholly along it, so the road ahead shines and the road underfoot is
  * dark. Water stands in pools, soft noise over the road's own metres: a
  * pool mirrors a good part of the sky from above too, and between the
  * pools the road is only damp. */
-const WET_PARS =
-  "uniform float wet; uniform vec3 wetSky;\n" +
-  softNoise("wet");
+const WET_PARS = "uniform float wet; uniform vec3 wetSky;\n" + pools("wet");
 const WET =
   "if (wet > 0.0) {\n" +
   `  vec2 metres = vMapUv * vec2(${(2 * HALF_WIDTH).toFixed(1)}, ${ROAD_TILE.toFixed(1)});\n` +
-  "  float pool = smoothstep(0.42, 0.62, 0.65 * wetNoise(metres * 0.45) + 0.35 * wetNoise(metres * 1.7 + 31.0));\n" +
+  "  float pool = wetPool(metres);\n" +
   // Far away a pool is smaller than a pixel: there the road is the mean of its pools, and does not glitter.
   "  pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));\n" +
   "  float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);\n" +

@@ -31,6 +31,7 @@ import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
+import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
 import { modelledRider, readRider } from "./riderParts";
 import { LAMP_HIGH } from "./lamps";
@@ -207,7 +208,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     if (!el || points.length < 2) return;
     let renderer: WebGLRenderer;
     try {
-      renderer = new WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      renderer = new WebGLRenderer({ antialias: true, powerPreference: "high-performance", stencil: true });
     } catch (e) {
       fail.current(errorText(e));
       return;
@@ -322,6 +323,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The heading, then the road's climb, then the lean into a turn.
     bike.rotation.order = "YXZ";
     scene.add(bike);
+    // The rider once more, as a wet road mirrors them (#468): the same figure, turned over about the road.
+    const told = mirrorTold();
+    let twin = mirrored(riderModel(), told);
+    const glass = new Group();
+    glass.name = "mirror";
+    glass.matrixAutoUpdate = false;
+    glass.visible = false;
+    glass.add(twin.group);
+    scene.add(glass);
 
     const resize = () => {
       renderer.setSize(el.clientWidth, el.clientHeight);
@@ -359,6 +369,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
             model.dispose();
             model = read;
             bike.add(model.group);
+            glass.remove(twin.group);
+            twin.dispose();
+            twin = mirrored(modelledRider(shapes), told);
+            glass.add(twin.group);
           }
           // The model drew its own shapes in its colours: the file's are done with.
           for (const shape of Object.values(shapes)) shape.dispose();
@@ -474,6 +488,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       bike.rotation.z = tilt.bank;
       crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
       model.pose(crank, d - window.start);
+      twin.pose(crank, d - window.start);
+      layMirror(glass, told, bike, road, d, here, damp);
 
       const cx = here.x - fx * BACK;
       const cz = here.z - fz * BACK;
@@ -559,6 +575,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       watch.disconnect();
       world?.dispose();
       model.dispose();
+      twin.dispose();
       falls?.dispose();
       // The console's hook does not keep a closed world's terrain and meshes.
       const hooks = globalThis as { __world?: World | null };

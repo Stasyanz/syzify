@@ -37,12 +37,16 @@ import { toned } from "./daylight";
 
 const h = vi.hoisted(() => ({
   noWebGL: false,
-  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; localClippingEnabled: boolean; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
+  renderers: [] as { frames: number; scene: unknown; camera: unknown; disposed: boolean; lost: boolean; localClippingEnabled: boolean; asked: unknown; domElement: HTMLCanvasElement; setSize: (w: number, h: number) => void }[],
   build: (..._args: unknown[]): Promise<unknown> => Promise.resolve(null),
   fetchTerrarium: (_url: string): Promise<Float32Array | null> => Promise.resolve(null),
   /** Every pose the rider's model was given: the cranks' angle, the metres rolled. */
   poses: [] as [number, number][],
   ridersFreed: 0,
+  // Every view makes the figure twice: the rider, then the road's picture of them (#468).
+  ridersMade: 0,
+  twinPoses: [] as [number, number][],
+  twinsFreed: 0,
   /** Where the style's models are served from; none unless a test says. */
   modelsUrl: null as string | null,
   /** And the rider's model; none unless a test says. */
@@ -65,8 +69,10 @@ vi.mock("three", async (original) => {
     disposed = false;
     lost = false;
     setSize = vi.fn();
-    constructor() {
+    asked: unknown;
+    constructor(asked?: unknown) {
       if (h.noWebGL) throw new Error("no WebGL here");
+      this.asked = asked;
       h.renderers.push(this);
     }
     setPixelRatio() {}
@@ -91,14 +97,16 @@ vi.mock("./rider", async (original) => {
     ...rider,
     riderModel: () => {
       const model = rider.riderModel();
+      const twin = h.ridersMade++ % 2 === 1;
       return {
         group: model.group,
         pose(crank: number, rolled: number) {
-          h.poses.push([crank, rolled]);
+          (twin ? h.twinPoses : h.poses).push([crank, rolled]);
           model.pose(crank, rolled);
         },
         dispose() {
-          h.ridersFreed++;
+          if (twin) h.twinsFreed++;
+          else h.ridersFreed++;
           model.dispose();
         },
       };
@@ -159,6 +167,8 @@ const camera = () => renderer().camera as Camera;
 const bike = () => (renderer().scene as Scene).children.find((c: Object3D) => c.name === "rider")!;
 const note = () => document.querySelector("pre")!.textContent!;
 const lastPose = () => h.poses[h.poses.length - 1];
+/** What holds the road's picture of the rider (#468). */
+const glass = () => (renderer().scene as Scene).children.find((c: Object3D) => c.name === "mirror")!;
 
 beforeEach(() => {
   clock = 1000;
@@ -170,6 +180,9 @@ beforeEach(() => {
   h.renderers.length = 0;
   h.poses.length = 0;
   h.ridersFreed = 0;
+  h.ridersMade = 0;
+  h.twinPoses.length = 0;
+  h.twinsFreed = 0;
   h.modelsUrl = null;
   h.riderUrl = null;
   h.build = () => new Promise(() => {});
@@ -1317,6 +1330,14 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   expect(mine).toHaveBeenCalledWith("/assets/rider-9f8e.glb");
   await settle();
   await step(16);
+  // What the road's picture is told every frame, as its shader has it (#468).
+  const toldTo = (of: Object3D) => {
+    const part = of.children[0].children.find((c) => c instanceof Mesh) as Mesh;
+    const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "", fragmentShader: "" };
+    ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+    return shader.uniforms;
+  };
+  const standIn = toldTo(glass());
   // Until the file is read: the figure of a few shapes, on the road already.
   const holder = bike();
   expect(holder.children.length).toBe(1);
@@ -1329,6 +1350,18 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   expect(holder.children.length).toBe(1);
   expect(holder.children[0].children.length).toBe(13);
   expect(h.ridersFreed).toBe(1);
+  // The road's picture is of the model too, drawn from shapes of its own: one figure, the stand-in let go of (#468).
+  const picture = glass();
+  expect(picture.children.length).toBe(1);
+  expect(picture.children[0].children.length).toBe(13);
+  expect(h.twinsFreed).toBe(1);
+  const mirrored = picture.getObjectByName("bike") as Mesh;
+  expect(mirrored.geometry).not.toBe((holder.getObjectByName("bike") as Mesh).geometry);
+  expect([(mirrored.material as MeshLambertMaterial).stencilWrite, mirrored.castShadow]).toEqual([true, false]);
+  expect((holder.getObjectByName("bike") as Mesh).castShadow).toBe(true);
+  // Told through the very things the stand-in was: what a frame tells reaches the model's picture.
+  const now = toldTo(picture);
+  for (const name of ["mirrorPoint", "mirrorUp", "mirrorAlong", "mirrorShare"]) expect(now[name]).toBe(standIn[name]);
   // The file's own shapes are done with, the model's are drawn.
   const drawn = (holder.getObjectByName("bike") as Mesh).geometry;
   expect(drawn.getAttribute("color").itemSize).toBe(3);
@@ -1339,10 +1372,13 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   await step(100);
   await step(100);
   expect(foot.position.distanceTo(before)).toBeGreaterThan(0.01);
+  // And the picture's legs with them.
+  expect(picture.getObjectByName("foot-right")!.position.distanceTo(foot.position)).toBe(0);
   let freed = 0;
   drawn.addEventListener("dispose", () => freed++);
+  mirrored.geometry.addEventListener("dispose", () => freed++);
   view.unmount();
-  expect(freed).toBe(1);
+  expect(freed).toBe(2);
 });
 
 it("keeps the figure of shapes where the rider's model does not come, and says why in development (#470)", async () => {
@@ -1397,4 +1433,101 @@ it("takes no model that comes after the view is closed, and lets go of what was 
   expect(holder.children).toEqual([figure]);
   expect(h.ridersFreed).toBe(1);
   freed.mockRestore();
+});
+
+it("draws the rider once more as a wet road mirrors them: under the wheels, moving as they do, and not on a dry road (#468)", async () => {
+  builds(fakeWorld());
+  const show = (weather: "clear" | "rain" | "snow") => (
+    <World3D
+      points={points}
+      window={span}
+      rider={{ distance_m: 100, speed_kmh: 30, cadence_rpm: 90 }}
+      onFail={() => {}}
+      daytime="noon"
+      weather={weather}
+      clock={() => new Date("2026-06-21T03:00:00Z")}
+    />
+  );
+  const view = render(show("clear"));
+  await settle();
+  await step(16);
+  const picture = glass();
+  const holder = bike();
+  // A figure of its own, placed by the mirror and not by itself; on a dry road it is not drawn.
+  expect(picture.children.length).toBe(1);
+  expect(picture.children[0]).not.toBe(holder.children[0]);
+  expect(picture.matrixAutoUpdate).toBe(false);
+  expect(picture.visible).toBe(false);
+  // The picture's parts are drawn a point of the screen once: the renderer is asked for the stencil that takes.
+  expect(renderer().asked).toMatchObject({ stencil: true, antialias: true });
+  let shadows = 0;
+  picture.traverse((part) => {
+    if (part.castShadow) shadows++;
+  });
+  expect(shadows).toBe(0);
+
+  view.rerender(show("rain"));
+  await step(100);
+  await step(100);
+  expect(picture.visible).toBe(true);
+  // Its legs and wheels are the rider's, frame for frame.
+  expect(h.twinPoses.length).toBe(h.poses.length);
+  expect(h.twinPoses[h.twinPoses.length - 1]).toEqual(lastPose());
+  expect(lastPose()[0]).toBeGreaterThan(0);
+  // The wheels stand on their picture; the head is as far under the road as it is over it.
+  holder.updateMatrix();
+  const at = (of: Object3D, v: Vector3) => v.clone().applyMatrix4(of.matrix);
+  expect(at(picture, new Vector3()).distanceTo(holder.position)).toBeLessThan(1e-6);
+  const head = new Vector3(0, 1.7, 0);
+  expect(at(holder, head).y).toBeCloseTo(holder.position.y + 1.7, 6);
+  expect(at(picture, head).y).toBeCloseTo(holder.position.y - 1.7, 6);
+  // Its shader is told how wet the road is, and where on the road the rider is: the right lane, 100 m and more along.
+  const part = picture.children[0].children.find((c) => c instanceof Mesh) as Mesh;
+  const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "", fragmentShader: "" };
+  ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  expect(shader.uniforms.mirrorShare.value).toBe(1);
+  const along = shader.uniforms.mirrorAlong.value as { x: number; y: number; z: number; w: number };
+  expect(along.x).toBeCloseTo(1, 6);
+  expect(along.z).toBeCloseTo(1.5, 5);
+  expect(Math.abs(along.y)).toBeLessThan(1e-6);
+  expect(along.w).toBeGreaterThanOrEqual(100);
+  expect(along.w).toBeLessThan(103);
+  expect((shader.uniforms.mirrorPoint.value as Vector3).distanceTo(holder.position)).toBe(0);
+
+  // Snow: the road is damp and mirrors no rider.
+  view.rerender(show("snow"));
+  await step(16);
+  expect(picture.visible).toBe(false);
+  view.rerender(show("rain"));
+  await step(16);
+  expect(picture.visible).toBe(true);
+  // The rain is over: no picture.
+  view.rerender(show("clear"));
+  await step(16);
+  expect(picture.visible).toBe(false);
+  view.unmount();
+  expect([h.ridersFreed, h.twinsFreed]).toEqual([1, 1]);
+});
+
+it("tells the road's picture the asphalt where the rider is, not farther on (#468)", async () => {
+  // East 150 m, then south: at 100 m the asphalt still runs east.
+  const bent: CourseSample[] = [
+    [0, 0],
+    [150, 0],
+    [150, 150],
+  ].map(([x, z], i) => ({ distance_m: i * 150, lat: toLat(f, z), lon: toLon(f, x), elevation_m: 100, grade_pct: 0 }));
+  const world = fakeWorld();
+  (world as unknown as { road: ReturnType<typeof layRoad> }).road = layRoad(bent, f);
+  builds(world);
+  const view = render(<World3D points={bent} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} daytime="noon" weather="rain" clock={() => new Date("2026-06-21T03:00:00Z")} />);
+  await settle();
+  await step(16);
+  const part = glass().children[0].children.find((c) => c instanceof Mesh) as Mesh;
+  const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "", fragmentShader: "" };
+  ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  const along = shader.uniforms.mirrorAlong.value as { x: number; y: number; z: number; w: number };
+  expect(along.x).toBeCloseTo(1, 3);
+  expect(along.z).toBeCloseTo(1.5, 3);
+  expect(along.w).toBeCloseTo(100, 3);
+  view.unmount();
 });
