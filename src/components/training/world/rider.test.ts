@@ -2,7 +2,7 @@ import { Mesh, Vector3, type Object3D } from "three";
 import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, toLat, toLon } from "./geo";
-import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, pedalAt, riderModel, roadBend, roadPitch, type Side } from "./rider";
+import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, leanQuick, pedalAt, riderModel, roadBend, roadPitch, sprung, type Side } from "./rider";
 import { layRoad } from "./road";
 
 const f = frameAt(45, 7);
@@ -77,6 +77,16 @@ it("leans by the turn's balance: more for speed and for a tighter bend, to the b
   expect(bankFor(10, -1 / 30)).toBeCloseTo(-bankFor(10, 1 / 30), 9);
   expect(bankFor(15, 1 / 30)).toBeGreaterThan(bankFor(10, 1 / 30));
   expect(bankFor(10, 1 / 20)).toBeGreaterThan(bankFor(10, 1 / 30));
+  // A road hardly bent is ridden upright: no lean asked under a degree, the whole of it from four on.
+  expect(bankFor(10, 0.0015)).toBe(0);
+  expect(Math.abs(bankFor(10, -0.0015))).toBe(0);
+  expect(bankFor(10, 0.004)).toBeGreaterThan(0);
+  expect(bankFor(10, 0.004)).toBeLessThan(Math.atan(0.4 / 9.81));
+  expect(bankFor(10, 0.008)).toBeCloseTo(Math.atan(0.8 / 9.81), 9);
+  // Halfway between the two, half of what is asked: 0.045 radians asked, at 10 m/s.
+  const half = (Math.tan(0.045) * 9.81) / 100;
+  expect(bankFor(10, half)).toBeCloseTo(0.0225, 6);
+  expect(bankFor(10, -half)).toBeCloseTo(-0.0225, 6);
   // A hairpin taken far too fast: no further than a rider leans.
   expect(bankFor(20, 1 / 8)).toBe(MAX_BANK);
   expect(bankFor(20, -1 / 8)).toBe(-MAX_BANK);
@@ -103,6 +113,30 @@ it("reads the road's bend: none on a straight, left above zero, right below", ()
   expect(Math.abs(roadBend(straight, 0))).toBeLessThan(1e-6);
 });
 
+it("reads the bend more ahead of the rider than behind: a bend is leant for as it comes, and left as it ends (#495)", () => {
+  // East for 200 m, then round 40 m to the north for half a turn (126 m), then west.
+  const line: [number, number, number][] = [];
+  for (let x = 0; x <= 200; x += 5) line.push([x, 0, 100]);
+  for (let a = 1; a <= 30; a++) line.push([200 + 40 * Math.sin((a * Math.PI) / 30), -40 + 40 * Math.cos((a * Math.PI) / 30), 100]);
+  for (let x = 195; x >= 0; x -= 5) line.push([x, -80, 100]);
+  const road = layRoad(course(line), f);
+  const whole = roadBend(road, 263);
+  const begins = 200;
+  const ends = 200 + 40 * Math.PI;
+  // The road is laid smooth, so the bend comes in over some metres each way of where the line turns.
+  // Nothing of it 30 m before it begins; more of it the nearer.
+  expect(Math.abs(roadBend(road, begins - 30))).toBeLessThan(whole * 0.05);
+  expect(roadBend(road, begins - 4)).toBeGreaterThan(roadBend(road, begins - 8));
+  // Where it begins more of it is read than where it ends: the stretch reaches further ahead than behind.
+  expect(roadBend(road, begins) - roadBend(road, ends)).toBeGreaterThan(whole * 0.05);
+  // Half of it is read 2 m before it begins and 2 m before it ends: the stretch's middle is that far ahead.
+  expect(Math.abs(roadBend(road, begins - 2) / whole - 0.5)).toBeLessThan(0.02);
+  expect(Math.abs(roadBend(road, ends - 2) / whole - 0.5)).toBeLessThan(0.02);
+  // Whole 20 m into it, and gone 30 m after it.
+  expect(roadBend(road, begins + 20)).toBeGreaterThan(whole * 0.9);
+  expect(Math.abs(roadBend(road, ends + 30))).toBeLessThan(whole * 0.05);
+});
+
 it("reads the road's climb over a stretch, up above zero", () => {
   const up = layRoad(course([[0, 0, 100], [400, 0, 140]]), f);
   expect(roadPitch(up, 200)).toBeCloseTo(Math.atan(0.1), 3);
@@ -112,6 +146,48 @@ it("reads the road's climb over a stretch, up above zero", () => {
   const still: CourseSample[] = [0, 20].map((d) => ({ distance_m: d, lat: 45, lon: 7, elevation_m: 100, grade_pct: 0 }));
   expect(roadPitch(layRoad(still, f), 10)).toBe(0);
   expect(roadBend(layRoad(still, f), 10)).toBe(0);
+});
+
+it("throws the lean in as a spring: it gathers way and, from rest, comes to its aim without passing it, by time and not by frames (#495)", () => {
+  const still = { at: 0, rate: 0 };
+  expect(sprung(still, 0.4, 6, 0)).toEqual(still);
+  // It gathers way: slower than a share of what is left at first, then faster.
+  const soon = sprung(still, 0.4, 6, 0.05);
+  expect(soon.at).toBeGreaterThan(0);
+  expect(soon.at).toBeLessThan(eased(0, 0.4, 6, 0.05));
+  expect(soon.rate).toBeGreaterThan(0);
+  // Two frames of 50 ms come to the same as one of 100, in the lean and in its speed.
+  const one = sprung(still, 0.4, 6, 0.1);
+  const two = sprung(soon, 0.4, 6, 0.05);
+  expect(two.at).toBeCloseTo(one.at, 9);
+  expect(two.rate).toBeCloseTo(one.rate, 9);
+  // It never passes its aim, and never turns back on its way: one lean into a bend, not a sway.
+  let before = 0;
+  for (let ms = 10; ms <= 3000; ms += 10) {
+    const now = sprung(still, 0.4, 6, ms / 1000).at;
+    expect(now).toBeGreaterThanOrEqual(before);
+    expect(now).toBeLessThanOrEqual(0.4);
+    before = now;
+  }
+  expect(sprung(still, 0.4, 6, 2).at).toBeCloseTo(0.4, 3);
+  expect(sprung(still, 0.4, 6, 2).rate).toBeCloseTo(0, 2);
+  // The other way the same, and back from a lean held.
+  expect(sprung(still, -0.4, 6, 0.1).at).toBeCloseTo(-one.at, 9);
+  expect(sprung({ at: 0.4, rate: 0 }, 0, 6, 0.1).at).toBeCloseTo(0.4 - one.at, 9);
+  // A long frame with a quick spring does not throw the rider over.
+  const long = sprung(still, 0.6, 9, 0.25);
+  expect(long.at).toBeGreaterThan(0.3);
+  expect(long.at).toBeLessThan(0.6);
+  // The quicker the spring, the sooner there.
+  expect(sprung(still, 0.4, 7, 0.2).at).toBeGreaterThan(sprung(still, 0.4, 3, 0.2).at);
+});
+
+it("leans the quicker the faster the rider goes: unhurried up a climb, thrown in down a descent (#495)", () => {
+  expect(leanQuick(0)).toBe(3);
+  expect(leanQuick(15)).toBe(3);
+  expect(leanQuick(32.5)).toBeCloseTo(5, 9);
+  expect(leanQuick(50)).toBe(7);
+  expect(leanQuick(90)).toBe(7);
 });
 
 it("eases a value toward another by time, not by frames", () => {

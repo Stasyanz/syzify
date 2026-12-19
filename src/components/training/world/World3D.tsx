@@ -34,7 +34,7 @@ import type { PlacesFetch } from "./places";
 import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
-import { bankFor, crankRate, eased, riderModel, roadBend, roadPitch } from "./rider";
+import { bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung } from "./rider";
 import { modelledRider, readRider } from "./riderParts";
 import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
@@ -84,7 +84,7 @@ const CLOUD_HIGH = 1500;
  * Its strength in full night, candela, and how far it reaches, metres. */
 const LAMP_POWER = 60;
 const LAMP_REACH = 32;
-/** The rider's lean and climb reach the road's at this rate, 1/s. */
+/** The rider's climb reaches the road's at this rate, 1/s. */
 const TILT_RATE = 4;
 /** What a style's `post.tone` names. */
 const TONES = { neutral: NeutralToneMapping, aces: ACESFilmicToneMapping, linear: LinearToneMapping, none: NoToneMapping };
@@ -423,7 +423,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let camY: number | null = null;
     let shown: Followed | null = null;
     let crank = 0;
-    let tilt: { pitch: number; bank: number } | null = null;
+    let tilt: { pitch: number; bank: { at: number; rate: number } } | null = null;
     let last = performance.now();
     let flight = 0;
     const times: number[] = [];
@@ -493,12 +493,15 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       bike.position.set(here.x, here.y, here.z);
       bike.rotation.y = Math.atan2(-here.fx, -here.fz);
       // The road's stations are 5 m apart: its climb and its bend are read
-      // over a stretch and eased, or the rider would nod at every station.
+      // over a stretch, or the rider would nod at every station. The climb is
+      // eased; the lean is a spring, the quicker the faster the rider goes.
       const speedKmh = flying ? fly * 3.6 : report.current.speed;
       const want = { pitch: roadPitch(road, d), bank: bankFor(speedKmh / 3.6, roadBend(road, d)) };
-      tilt = tilt ? { pitch: eased(tilt.pitch, want.pitch, TILT_RATE, dt), bank: eased(tilt.bank, want.bank, TILT_RATE, dt) } : want;
+      tilt = tilt
+        ? { pitch: eased(tilt.pitch, want.pitch, TILT_RATE, dt), bank: sprung(tilt.bank, want.bank, leanQuick(speedKmh), dt) }
+        : { pitch: want.pitch, bank: { at: want.bank, rate: 0 } };
       bike.rotation.x = tilt.pitch;
-      bike.rotation.z = tilt.bank;
+      bike.rotation.z = tilt.bank.at;
       crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
       model.pose(crank, d - window.start);
       twin.pose(crank, d - window.start);

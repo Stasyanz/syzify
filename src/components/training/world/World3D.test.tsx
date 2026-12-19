@@ -34,6 +34,7 @@ import type { World } from "./buildWorld";
 import { frameAt, toLat, toLon } from "./geo";
 import { builtModels } from "../../../test/glb";
 import type { Models } from "./models";
+import { eased, leanQuick, sprung } from "./rider";
 import { layRoad } from "./road";
 import { NATURAL, STYLES, type Style } from "./style";
 import { FAR, LOOK_OVER, NEAR, NEAR_PLANE } from "./camera";
@@ -595,8 +596,8 @@ it("turns the rider's legs at the ride's cadence, and stops them when the rider 
   expect(h.ridersFreed).toBe(1);
 });
 
-it("tilts the rider with the road's climb and leans them into a turn, eased", async () => {
-  // 150 m east climbing 10 %, then a bend of 30 m in radius to the left (north), level.
+/** 150 m east climbing 10 %, then a bend of 30 m in radius to the left (north), level. */
+function climbThenBend(): CourseSample[] {
   const line: CourseSample[] = [];
   const put = (x: number, z: number, y: number) => {
     const last = line[line.length - 1];
@@ -607,6 +608,11 @@ it("tilts the rider with the road's climb and leans them into a turn, eased", as
   let lastAt: [number, number] = [0, 0];
   for (let x = 0; x <= 150; x += 5) put(x, 0, 100 + x * 0.1);
   for (let a = 1; a <= 24; a++) put(150 + 30 * Math.sin((a * Math.PI) / 24), -30 + 30 * Math.cos((a * Math.PI) / 24), 115);
+  return line;
+}
+
+it("tilts the rider with the road's climb and leans them into a turn, over frames", async () => {
+  const line = climbThenBend();
   const world = fakeWorld();
   (world as { road: unknown }).road = layRoad(line, f);
   builds(world);
@@ -630,6 +636,47 @@ it("tilts the rider with the road's climb and leans them into a turn, eased", as
   expect(bike().rotation.z).toBeGreaterThan(0.2);
   expect(bike().rotation.z).toBeLessThan(0.36);
   expect(Math.abs(bike().rotation.x)).toBeLessThan(0.03);
+});
+
+it("throws the rider into the turn as a spring, the quicker for their speed, and eases the climb as before (#495)", async () => {
+  const line = climbThenBend();
+  const world = fakeWorld();
+  (world as { road: unknown }).road = layRoad(line, f);
+  builds(world);
+  const stretch = { start: 0, finish: 240 };
+  const view = render(<World3D points={line} window={stretch} rider={{ distance_m: 60, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const climb = bike().rotation.x;
+  // Into the bend at 36 km/h, a jump there: upright, on a level road.
+  view.rerender(<World3D points={line} window={stretch} rider={{ distance_m: 195, speed_kmh: 36 }} onFail={() => {}} />);
+  const seen: number[] = [];
+  const pitch: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    await step(50);
+    seen.push(bike().rotation.z);
+    pitch.push(bike().rotation.x);
+  }
+  for (let i = 0; i < 30; i++) await step(50);
+  const whole = bike().rotation.z;
+  // The lean gathers way: more in each frame than in the one before (a share of what is left would be less).
+  expect(seen[1] - seen[0]).toBeGreaterThan(seen[0]);
+  expect(seen[2] - seen[1]).toBeGreaterThan(seen[1] - seen[0]);
+  // It is the spring, as quick as 36 km/h makes it.
+  expect(seen[0] / whole).toBeCloseTo(sprung({ at: 0, rate: 0 }, 1, leanQuick(36), 0.05).at, 2);
+  expect(seen[1] / whole).toBeCloseTo(sprung({ at: 0, rate: 0 }, 1, leanQuick(36), 0.1).at, 2);
+  // The climb goes by a share of what is left, at its own rate.
+  expect(pitch[0]).toBeCloseTo(eased(climb, 0, 4, 0.05), 3);
+  expect(pitch[1]).toBeCloseTo(eased(climb, 0, 4, 0.1), 3);
+  view.unmount();
+
+  // A rider first seen in the bend is leant at once: the spring is for what changes, not for the first frame.
+  builds(world);
+  const there = render(<World3D points={line} window={stretch} rider={{ distance_m: 200, speed_kmh: 36 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  expect(bike().rotation.z).toBeGreaterThan(0.2);
+  there.unmount();
 });
 
 it("takes a new cadence when nothing else of the report has changed", async () => {

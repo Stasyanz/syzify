@@ -1,4 +1,5 @@
 import { CapsuleGeometry, CylinderGeometry, Group, Mesh, MeshLambertMaterial, SphereGeometry, TorusGeometry, Vector3, type BufferGeometry, type Material } from "three";
+import { smoothstep } from "./geo";
 import { STEP, placeAt, type Road } from "./road";
 
 // The rider of a generated world (#435): a low-poly figure on a bike, built
@@ -37,11 +38,25 @@ const STANDING_KMH = 0.5;
 export const USUAL_RPM = 80;
 /** No rider leans further into a turn, radians (some 35°). */
 export const MAX_BANK = 0.6;
-/** The road's bend and its grade are read over this far each way, metres:
- * the road's stations are 5 m apart, and an angle taken between two of
- * them steps at each. */
-const BEND_SPAN = 10;
+/** The road's grade is read over this far each way, metres: the road's
+ * stations are 5 m apart, and an angle taken between two of them steps at
+ * each. */
 const GRADE_SPAN = 5;
+/** The road's bend is read from this far behind the rider to this far ahead,
+ * metres. Four stations' worth: over less a recorded track's noise is read
+ * as bends, and the rider sways on a straight and more than once round a
+ * hairpin. More of it ahead, as a rider leans for the bend they ride into,
+ * not the one they have left. */
+const BEND_BEHIND = 8;
+const BEND_AHEAD = 12;
+/** A rider does not lean for a bend that asks less than the first of these,
+ * radians, and leans as it asks from the second on. */
+const LEAN_NONE = 0.02;
+const LEAN_WHOLE = 0.07;
+/** The lean is a spring to the lean the bend asks, one that from rest does not pass
+ * its aim: how quick it is, radians a second, slow and fast (km/h). */
+const LEAN_SLOW = { kmh: 15, quick: 3 };
+const LEAN_FAST = { kmh: 50, quick: 7 };
 
 /** How fast the cranks turn, radians a second. A rider who stands does not
  * pedal; one who coasts (the sensor says 0) does not either; where no
@@ -77,15 +92,16 @@ export function kneeAt(hip: Side, foot: Side, thigh = THIGH, shin = SHIN): Side 
  * radians: the lean that balances the turn, and no more than a rider dares. */
 export function bankFor(speed: number, curvature: number): number {
   const lean = Math.atan((speed * speed * curvature) / 9.81);
-  return Math.min(MAX_BANK, Math.max(-MAX_BANK, lean));
+  // A road hardly bent is ridden upright: a degree of lean come and gone is a wobble.
+  return Math.min(MAX_BANK, Math.max(-MAX_BANK, lean)) * smoothstep(LEAN_NONE, LEAN_WHOLE, Math.abs(lean));
 }
 
-/** The stretch of the road `span` metres each way of a distance, cut at the
- * road's ends: where it begins and ends by the course's distance, or null
- * where nothing of it is left. */
-function stretch(road: Road, distance: number, span: number): { from: number; to: number } | null {
-  const from = Math.max(road.start, distance - span);
-  const to = Math.min(road.start + (road.n - 1) * STEP, distance + span);
+/** The stretch of the road from `behind` metres before a distance to `ahead`
+ * metres after it, cut at the road's ends: where it begins and ends by the
+ * course's distance, or null where nothing of it is left. */
+function stretch(road: Road, distance: number, behind: number, ahead: number): { from: number; to: number } | null {
+  const from = Math.max(road.start, distance - behind);
+  const to = Math.min(road.start + (road.n - 1) * STEP, distance + ahead);
   return to - from < 1 ? null : { from, to };
 }
 
@@ -95,7 +111,7 @@ function stretch(road: Road, distance: number, span: number): { from: number; to
  * read at once is a turn the other way, and the chord between them is far
  * shorter than the road. */
 export function roadBend(road: Road, distance: number): number {
-  const over = stretch(road, distance, BEND_SPAN);
+  const over = stretch(road, distance, BEND_BEHIND, BEND_AHEAD);
   if (!over) return 0;
   let turn = 0;
   let a = placeAt(road, over.from);
@@ -113,7 +129,7 @@ export function roadBend(road: Road, distance: number): number {
  * road's length, not the straight line between the stretch's ends: round a
  * hairpin that line is short, and the climb read over it too steep. */
 export function roadPitch(road: Road, distance: number): number {
-  const over = stretch(road, distance, GRADE_SPAN);
+  const over = stretch(road, distance, GRADE_SPAN, GRADE_SPAN);
   if (!over) return 0;
   return Math.atan2(placeAt(road, over.to).y - placeAt(road, over.from).y, over.to - over.from);
 }
@@ -121,6 +137,25 @@ export function roadPitch(road: Road, distance: number): number {
 /** A value on its way to another: `rate` a second of what is left. */
 export function eased(value: number, target: number, rate: number, dt: number): number {
   return value + (target - value) * (1 - Math.exp(-rate * dt));
+}
+
+/** How quick the lean's spring is at a speed, km/h, radians a second:
+ * unhurried on a climb, thrown in on a descent. */
+export function leanQuick(speedKmh: number): number {
+  const share = Math.min(1, Math.max(0, (speedKmh - LEAN_SLOW.kmh) / (LEAN_FAST.kmh - LEAN_SLOW.kmh)));
+  return LEAN_SLOW.quick + (LEAN_FAST.quick - LEAN_SLOW.quick) * share;
+}
+
+/** A lean and how fast it changes, a time on: a spring to the lean wanted,
+ * `quick` radians a second, damped so that it gathers way and, from rest,
+ * comes to its aim without passing it (an aim that moves away under it may
+ * be passed a little). Solved, not stepped: a long frame and a quick spring
+ * stepped would throw the rider over. */
+export function sprung(lean: { at: number; rate: number }, want: number, quick: number, dt: number): { at: number; rate: number } {
+  const off = lean.at - want;
+  const way = lean.rate + quick * off;
+  const left = Math.exp(-quick * dt);
+  return { at: want + left * (off + way * dt), rate: left * (lean.rate - quick * way * dt) };
 }
 
 export interface RiderLook {
