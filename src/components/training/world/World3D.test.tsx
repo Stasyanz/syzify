@@ -128,6 +128,7 @@ let groundY = 0;
 let seaLevel = 0;
 let placesFrom: "osm" | "terrain" = "terrain";
 let lampCount = 3;
+let roadSnow = (_distance: number) => 0;
 function fakeWorld() {
   const world = {
     group: new Group(),
@@ -138,6 +139,7 @@ function fakeWorld() {
     lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
     look: vi.fn(),
     wet: vi.fn(),
+    snow: (distance: number) => roadSnow(distance),
     dispose: vi.fn(),
   };
   return world as unknown as World & { look: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; lamps: { lit: ReturnType<typeof vi.fn> } };
@@ -183,6 +185,7 @@ beforeEach(() => {
   h.ridersMade = 0;
   h.twinPoses.length = 0;
   h.twinsFreed = 0;
+  roadSnow = () => 0;
   h.modelsUrl = null;
   h.riderUrl = null;
   h.build = () => new Promise(() => {});
@@ -1501,6 +1504,27 @@ it("draws the rider once more as a wet road mirrors them: under the wheels, movi
   view.rerender(show("rain"));
   await step(16);
   expect(picture.visible).toBe(true);
+  // Rain on a road under snow (#478): what is under snow has no pools and mirrors nothing. Snow at half the
+  // stations' share is in patches over half the road: half the pools are left, and half the picture.
+  roadSnow = () => 1;
+  await step(16);
+  expect(picture.visible).toBe(false);
+  roadSnow = () => 0.5;
+  await step(16);
+  expect(picture.visible).toBe(true);
+  ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  expect(shader.uniforms.mirrorShare.value).toBeCloseTo(0.5, 9);
+  // A little snow, in few patches: most of the picture is left.
+  roadSnow = () => 0.375;
+  await step(16);
+  ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  expect(shader.uniforms.mirrorShare.value).toBeCloseTo(0.84375, 9);
+  // Where the rider is, and nowhere else: snow that lies farther on, or behind, takes nothing from the picture.
+  roadSnow = (distance) => (distance < 90 || distance > 110 ? 1 : 0);
+  await step(16);
+  ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+  expect(shader.uniforms.mirrorShare.value).toBe(1);
+  roadSnow = () => 0;
   // The rain is over: no picture.
   view.rerender(show("clear"));
   await step(16);
@@ -1529,5 +1553,18 @@ it("tells the road's picture the asphalt where the rider is, not farther on (#46
   expect(along.x).toBeCloseTo(1, 3);
   expect(along.z).toBeCloseTo(1.5, 3);
   expect(along.w).toBeCloseTo(100, 3);
+  view.unmount();
+});
+
+it("asks for the snow at the rider's distance of the course, not of the stretch shown (#478)", async () => {
+  builds(fakeWorld());
+  // Snow lies on the course up to 80 m; the stretch shown begins at 60 m and the rider is 100 m into the course.
+  roadSnow = (distance) => (distance < 80 ? 1 : 0);
+  const view = render(
+    <World3D points={points} window={{ start: 60, finish: 300 }} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} daytime="noon" weather="rain" clock={() => new Date("2026-06-21T03:00:00Z")} />,
+  );
+  await settle();
+  await step(16);
+  expect(glass().visible).toBe(true);
   view.unmount();
 });

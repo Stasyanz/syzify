@@ -2,7 +2,7 @@ import { Group, InstancedMesh, Mesh, MeshLambertMaterial, Plane, Vector3, type B
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
-import { Ground } from "./ground";
+import { Ground, snowAlong } from "./ground";
 import { lampsAlong, type Lamps } from "./lamps";
 import { leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
@@ -12,8 +12,8 @@ import type { Model, Models } from "./models";
 import { bared, frosted, recoloured, type Season } from "./seasons";
 import { NATURAL, styleFaults, type Style } from "./style";
 import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, type Wet } from "./meshes";
-import { RoadIndex, layRoad, settle, type Road } from "./road";
-import { ownRuns } from "./twins";
+import { RoadIndex, STEP, layRoad, settle, type Road } from "./road";
+import { ownRuns, valueAt } from "./twins";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
 const NEAR_ZOOM = 13;
@@ -63,6 +63,8 @@ export interface World {
   look(x: number, z: number): void;
   /** How wet the road is, 0…1, and the sky it mirrors (#439). */
   wet(share: number, sky: Color): void;
+  /** How much snow lies on the road at a distance of the course, 0…1 (#478). */
+  snow(distance: number): number;
   dispose(): void;
 }
 
@@ -178,12 +180,19 @@ export async function buildWorld(
   // What the season changes of the style; summer, or a season the style has not, nothing.
   const season = look.season && look.season !== "summer" ? (style.seasons?.[look.season] ?? null) : null;
   ground.palette = season?.ground ? { ...style.ground, ...season.ground } : style.ground;
-  if (season?.snow && !look.mild) ground.snow = season.snow;
+  const snowy = season?.snow !== undefined && !look.mild;
+  if (snowy) ground.snow = season.snow!;
+  // In a season of snow the verge is its snow, grey with the road's dirt, if the season says so.
+  const dirty = snowy ? season.ground?.verge : undefined;
 
   const group = new Group();
   // The ground ends at the water: what is under its sheet is not drawn.
   const groundMat = new MeshLambertMaterial({ vertexColors: true, clippingPlanes: [new Plane(new Vector3(0, 1, 0), -(ground.sea + SEA_SHEET))] });
-  const roadMat = roadMaterial(anisotropy, style.road);
+  // What lies on the asphalt is the same as on the verge beside it. Elsewhere the verge is gravel, and the snow
+  // of the heights is the ground's own.
+  const roadMat = roadMaterial(anisotropy, style.road, dirty ?? ground.palette.snow);
+  // Snow lies on the road where it lies on the ground about it (#478).
+  const snowed = snowAlong(road, ground);
   // The models' material: colours in the corners, every face lit flat; a tree's tint is its leaves' alone.
   const treeMat = treeMaterial(style.glow);
   const houseMat = modelMaterial(style.glow);
@@ -255,6 +264,9 @@ export async function buildWorld(
       const told = roadMat.userData.wet as Wet;
       told.wet.value = share;
       told.wetSky.value.copy(sky);
+    },
+    snow(distance) {
+      return valueAt(snowed, Math.min(road.n - 1, Math.max(0, (distance - road.start) / STEP)));
     },
     look(x, z) {
       for (const piece of pieces) {
@@ -336,7 +348,7 @@ export async function buildWorld(
     // Not where the course is on an earlier pass's line: that pass's road is there (#476).
     for (const [from, to] of ownRuns(road.joined, s0, s1)) {
       add(vergeChunk(road, ground, from, to), groundMat);
-      add(roadChunk(road, from, to), roadMat);
+      add(roadChunk(road, from, to, snowed), roadMat);
     }
     const trees = treesBeside(road, ground, s0, s1, seen);
     for (const kinds of [conifers, broadleaves]) {

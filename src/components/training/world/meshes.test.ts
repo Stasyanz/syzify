@@ -6,7 +6,8 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing } from "./meshes";
+import { NATURAL } from "./style";
 import { RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
@@ -283,7 +284,11 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   // What three.js draws a lit thing with: the line the road's material writes before is there.
   expect(ShaderChunk.meshlambert_frag).toContain("#include <opaque_fragment>");
   expect(ShaderChunk.meshlambert_frag.indexOf("#include <opaque_fragment>")).toBeLessThan(ShaderChunk.meshlambert_frag.indexOf("#include <fog_fragment>"));
-  const shader = { uniforms: { diffuse: { value: 1 } } as Record<string, unknown>, fragmentShader: "void main() {\n#include <opaque_fragment>\n#include <fog_fragment>\n}" };
+  const shader = {
+    uniforms: { diffuse: { value: 1 } } as Record<string, unknown>,
+    vertexShader: "void main() {\n#include <begin_vertex>\n#include <project_vertex>\n}",
+    fragmentShader: "void main() {\n#include <map_fragment>\n#include <opaque_fragment>\n#include <fog_fragment>\n}",
+  };
   (material.onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
   // The shader is told through the very things the material keeps, and keeps what it had.
   expect(shader.uniforms.wet).toBe(wet.wet);
@@ -305,10 +310,20 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   expect(drawn).toContain("pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));");
   // Darker where wet, a little more so in a pool; between the pools the sky's mirror hardly from above, wholly along the road.
   expect(drawn).toContain("float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);");
-  expect(drawn).toContain("outgoingLight *= 1.0 - wet * mix(0.3, 0.36, pool);");
+  expect(drawn).toContain("outgoingLight *= 1.0 - damp * mix(0.3, 0.36, pool);");
+  // Water stands on a road more than half wet only: a damp one, as under falling snow, has no pools (#478).
+  // Nor where snow lies along the road: there is slush.
+  const pooled = drawn.indexOf("pool *= clamp((wet - 0.50) / 0.50, 0.0, 1.0) * (1.0 - snowAlong);");
+  expect(pooled).toBeGreaterThan(drawn.indexOf("pool = mix(pool, 0.5,"));
+  expect(pooled).toBeLessThan(drawn.indexOf("float mirror = mix(0.04, 0.3, pool);"));
+  // And nothing is wet where snow lies on the road.
+  expect(drawn).toContain("float damp = wet * (1.0 - snowLain);");
+  // The same rule for whatever asks how much water stands: none on a damp road, all of it on a wet one.
+  expect([standing(0), standing(0.35), standing(DAMP), standing(0.75), standing(1), standing(1.4)]).toEqual([0, 0, 0, 0.5, 1, 1]);
+  expect(DAMP).toBe(0.5);
   // A pool looked down at is water still, not a stain: it mirrors a good part of the sky from above too.
   expect(drawn).toContain("float mirror = mix(0.04, 0.3, pool);");
-  expect(drawn).toContain("outgoingLight = mix(outgoingLight, wetSky, wet * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));");
+  expect(drawn).toContain("outgoingLight = mix(outgoingLight, wetSky, damp * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));");
   expect(drawn).not.toMatch(/\bsin\(/);
   // The pools' noise is the clouds' own, under its own name: one text, mended once for both.
   const named = (text: string, name: string) => text.split("\n").filter((l) => l.startsWith(`float ${name}Hash(`) || l.startsWith(`float ${name}Noise(`)).join("\n").split(name).join("#");
@@ -318,6 +333,80 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   // A program of its own: not a plain lit material's, nor a tree's.
   expect(material.customProgramCacheKey()).toBe("road");
   expect(material.customProgramCacheKey()).not.toBe(treeMaterial().customProgramCacheKey());
+});
+
+it("lays snow on a road where its stations say it lies: along its edges, and a dusting on the rest (#478)", () => {
+  const { road } = straight(600);
+  // Every corner of the asphalt is told how much snow lies at its station; none unless told.
+  expect(Array.from(roadChunk(road, 10, 12).getAttribute("snow").array)).toEqual([0, 0, 0, 0, 0, 0]);
+  const snowed = Float32Array.from({ length: road.n }, (_, i) => (i === 11 ? 0.5 : i === 12 ? 1 : 0));
+  const g = roadChunk(road, 10, 12, snowed);
+  expect(g.getAttribute("snow").itemSize).toBe(1);
+  expect(Array.from(g.getAttribute("snow").array)).toEqual([0, 0, 0.5, 0.5, 1, 1]);
+  expect(g.getAttribute("snow").count).toBe(g.getAttribute("position").count);
+
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillStyle: "", fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const material = roadMaterial(1);
+  const winter = roadMaterial(1, NATURAL.road, [0.8, 0.84, 0.9]);
+  getContext.mockRestore();
+  for (const line of ["#include <begin_vertex>", "#include <map_fragment>"]) expect(ShaderChunk.meshlambert_vert + ShaderChunk.meshlambert_frag).toContain(line);
+  expect(ShaderChunk.meshlambert_frag.indexOf("#include <map_fragment>")).toBeLessThan(ShaderChunk.meshlambert_frag.indexOf("#include <lights_lambert_fragment>"));
+  expect(ShaderChunk.map_fragment).toContain("diffuseColor");
+  const compiled = (of: typeof material) => {
+    const shader = {
+      uniforms: {} as Record<string, { value: Color }>,
+      vertexShader: "void main() {\n#include <begin_vertex>\n#include <project_vertex>\n}",
+      fragmentShader: "void main() {\n#include <map_fragment>\n#include <emissivemap_fragment>\n#include <lights_lambert_fragment>\n#include <opaque_fragment>\n}",
+    };
+    (of.onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+    return shader;
+  };
+  const shader = compiled(material);
+  // The snow is the ground's, in the colour given: the style's own unless a season has another.
+  expect(shader.uniforms.snowTint.value.toArray()).toEqual(new Color(...NATURAL.ground.snow).toArray());
+  expect(compiled(winter).uniforms.snowTint.value.toArray().map((v) => Math.round(v * 100) / 100)).toEqual([0.8, 0.84, 0.9]);
+  // The corners' snow is handed on to every point of the asphalt.
+  expect(shader.vertexShader.startsWith("attribute float snow; varying float vSnow;\n")).toBe(true);
+  expect(shader.vertexShader.indexOf("vSnow = snow;")).toBeGreaterThan(shader.vertexShader.indexOf("#include <begin_vertex>"));
+  expect(shader.vertexShader.split("#include <begin_vertex>").length).toBe(2);
+  const drawn = shader.fragmentShader;
+  expect(drawn).toContain("varying float vSnow; uniform vec3 snowTint;\n");
+  // Laid over the asphalt's own colour before it is lit: snow is lit as the ground is, and dark at night.
+  const lain = drawn.indexOf("float snowLain = 0.0;");
+  expect(lain).toBeGreaterThan(drawn.indexOf("#include <map_fragment>"));
+  expect(lain).toBeLessThan(drawn.indexOf("#include <lights_lambert_fragment>"));
+  expect(drawn.split("#include <map_fragment>").length).toBe(2);
+  expect(drawn).toContain("if (vSnow > 0.0) {");
+  // In patches where it begins, as on the ground beside.
+  expect(drawn).toContain("float lain = smoothstep(0.25, 0.75, vSnow + (wetNoise(across * 0.6 + 17.0) - 0.5) * 0.5);");
+  // Along both edges of the road's 6 m, up to a metre in and short of where the rider rides, in drifts long along the road.
+  expect(drawn).toContain("float in_ = min(across.x, 6.0 - across.x);");
+  expect(drawn).toContain("float drift = 1.0 - smoothstep(0.35, 1.15, in_ + (wetNoise(across * vec2(1.3, 0.25) + 5.0) - 0.5) * 0.9);");
+  // A thin dusting on the rest; the asphalt between is dark with the damp.
+  expect(drawn).toContain("float dust = 0.18 * wetNoise(across * 0.9 + 40.0);");
+  // Far away, where a drift is narrower than a pixel, the mean of the road's snow.
+  expect(drawn).toContain("snowLain = lain * mix(max(drift, dust), 0.3, snowFar);");
+  // How far away is read before the road's snow is asked about, not inside that question.
+  const far = drawn.indexOf("float snowFar = clamp(fwidth(vMapUv.y * 13.0) * 1.2, 0.0, 1.0);");
+  expect(far).toBeGreaterThan(drawn.indexOf("#include <map_fragment>"));
+  expect(far).toBeLessThan(drawn.indexOf("if (vSnow > 0.0) {"));
+  // How much lies along the road, whatever the place across it, is kept for the pools: none under snow.
+  expect(drawn).toContain("float snowAlong = 0.0;");
+  expect(drawn.indexOf("snowAlong = lain;")).toBeGreaterThan(drawn.indexOf("float lain = smoothstep(0.25, 0.75,"));
+  expect(drawn.indexOf("snowAlong = lain;")).toBeLessThan(drawn.indexOf("(1.0 - snowAlong)"));
+  // The mean of those patches about a station, for what is not drawn by the road's shader: the rider's picture.
+  expect([snowedOver(0), snowedOver(0.25), snowedOver(0.5), snowedOver(0.75), snowedOver(1)]).toEqual([0, 0, 0.5, 1, 1]);
+  expect(snowedOver(0.375)).toBeCloseTo(0.15625, 9);
+  // Lines that glow do not glow through the snow on them: after the road's own light is read, and once.
+  expect(ShaderChunk.meshlambert_frag.indexOf("#include <emissivemap_fragment>")).toBeGreaterThan(ShaderChunk.meshlambert_frag.indexOf("#include <map_fragment>"));
+  expect(ShaderChunk.emissivemap_fragment).toContain("totalEmissiveRadiance");
+  const glow = drawn.indexOf("totalEmissiveRadiance *= 1.0 - snowLain;");
+  expect(glow).toBeGreaterThan(drawn.indexOf("#include <emissivemap_fragment>"));
+  expect(glow).toBeLessThan(drawn.indexOf("#include <lights_lambert_fragment>"));
+  expect(drawn.split("#include <emissivemap_fragment>").length).toBe(2);
+  expect(drawn).toContain("diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.25 * lain), snowTint, snowLain);");
+  // What the wet road reads of it is worked out by then.
+  expect(lain).toBeLessThan(drawn.indexOf("float damp = wet * (1.0 - snowLain);"));
 });
 
 it("lays the asphalt of a pass that comes to an earlier pass's line just under that one's (#476)", () => {

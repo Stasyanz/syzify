@@ -11,7 +11,7 @@
 
 import { CustomBlending, EqualStencilFunc, IncrementStencilOp, Matrix4, Mesh, Vector3, Vector4, type Material, type Object3D } from "three";
 
-import { pools } from "./meshes";
+import { pools, snowedOver, standing } from "./meshes";
 import type { RiderModel } from "./rider";
 import { HALF_WIDTH, STEP, placeAt, type Road } from "./road";
 import { valueAt } from "./twins";
@@ -33,10 +33,6 @@ const BROKEN = 0.45;
 /** The picture fades from the wheels up, to nothing at the shoulders: at this height of the rider,
  * metres, this much of it is left. */
 const FADE_AT = 1.3;
-/** A road no wetter than this, 0…1, mirrors no rider: it is damp, as under
- * snow, and water does not stand on it. From here to a road wholly wet
- * the picture comes in. */
-const DAMP = 0.5;
 /** A stretch this much on an earlier pass's line, 0…1, and more, has its
  * own asphalt under that pass's (#476): what is seen there is the earlier
  * pass's road, with that road's pools. */
@@ -204,9 +200,12 @@ export function asphaltAt(road: Road, distance: number, x: number, z: number, in
 }
 const earlier = new Vector4();
 
-/** How much a road mirrors the rider, 0…1, by how wet it is. */
-export function mirrorShare(wet: number): number {
-  return Math.max(0, (wet - DAMP) / (1 - DAMP));
+/** How much a road mirrors the rider, 0…1: as much as water stands on it,
+ * by how wet it is, where no snow lies; `snowed` is how much snow lies at
+ * the rider's station, 0…1 (#478). A road that is damp, as under falling
+ * snow, mirrors no rider. The road's own pools are worked out so. */
+export function mirrorShare(wet: number, snowed = 0): number {
+  return standing(wet) * (1 - snowedOver(snowed));
 }
 
 /** Lay the picture for this frame: `glass` holds the mirrored model and
@@ -220,8 +219,9 @@ export function layMirror(
   distance: number,
   place: { x: number; y: number; z: number },
   wet: number,
+  snowed = 0,
 ): void {
-  const share = mirrorShare(wet);
+  const share = mirrorShare(wet, snowed);
   glass.visible = share > 0;
   if (!glass.visible) return;
   roadUp(road, distance, up);

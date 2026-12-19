@@ -207,6 +207,12 @@ it("lays the picture under the rider every frame while the road is wet, and hide
   expect([mirrorShare(0), mirrorShare(0.35), mirrorShare(0.5)]).toEqual([0, 0, 0]);
   expect(mirrorShare(0.75)).toBeCloseTo(0.5, 9);
   expect(mirrorShare(1)).toBe(1);
+  // Snow along the road (#478) takes its share of the water that stands, as it does of the road's pools: a wet
+  // road half under snow mirrors half; a damp one nothing, whatever snow lies.
+  expect([mirrorShare(1, 0), mirrorShare(1, 0.5), mirrorShare(1, 1), mirrorShare(0.75, 0.5), mirrorShare(0.5, 0)]).toEqual([1, 0.5, 0, 0.25, 0]);
+  expect(mirrorShare(1, 0.375)).toBeCloseTo(0.84375, 9);
+  layMirror(glass, told, bike, road, at, place, 1, 1);
+  expect([glass.visible, glass.matrixWorldNeedsUpdate]).toEqual([false, false]);
   layMirror(glass, told, bike, road, at, place, 0.5);
   expect([glass.visible, glass.matrixWorldNeedsUpdate]).toEqual([false, false]);
 

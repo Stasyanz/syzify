@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
-import { BLEND_OUT, Ground, SHOULDER, SNOW, TREE_CELL, WARP_IN, WARP_OUT, groundColor, treeIn, type Spot } from "./ground";
+import { BLEND_OUT, Ground, SHOULDER, SNOW, TREE_CELL, WARP_IN, WARP_OUT, groundColor, snowAlong, snowLies, treeIn, type Spot } from "./ground";
 import { NATURAL, type GroundPalette } from "./style";
 import { Cover, type Places } from "./places";
 import { RoadIndex, layRoad, settle } from "./road";
@@ -380,4 +380,40 @@ it("lays the snow where a season says: from a height up, on ground no steeper th
   // Unless a season says another, on the heights: from 2800 m, on ground no steeper than 0.9.
   expect(SNOW).toEqual({ from: 2800, steep: 0.9 });
   expect(white(at(1600, 0, { from: 1000, steep: 0.9 }))).toBe(true);
+});
+
+it("tells how much snow lies at a place, as the ground is coloured by it: the road asks the same (#478)", () => {
+  // On the heights only, unless a season says another.
+  expect(snowLies(10, 20, 500, 0, 0, SNOW)).toBe(0);
+  expect(snowLies(10, 20, 3600, 0, 0, SNOW)).toBe(1);
+  // A winter: everywhere but where it is steep, and by the sea.
+  const winter = { from: -2000, steep: 0.42, shore: 30 };
+  expect(snowLies(10, 20, 500, 0, 0, winter)).toBe(1);
+  expect(snowLies(10, 20, 500, 1, 0, winter)).toBe(0);
+  expect(snowLies(10, 20, 20, 0, 0, winter)).toBe(0);
+  expect(snowLies(10, 20, 45, 0, 0, winter)).toBeCloseTo(0.5, 5);
+  // Over a sea that stands higher, the shore is higher too.
+  expect(snowLies(10, 20, 45, 0, 30, winter)).toBe(0);
+  // Where it begins it lies in patches: at one height, more here and less there.
+  const edge = Array.from({ length: 40 }, (_, i) => snowLies(i * 250, i * 90, 2975, 0, 0, SNOW));
+  expect(Math.max(...edge) - Math.min(...edge)).toBeGreaterThan(0.3);
+  expect(snowLies(0, 0, 2975, 0, 0, SNOW)).not.toBe(snowLies(0, 2000, 2975, 0, 0, SNOW));
+
+  // A road's stations ask the same, each at its own place and height, the sea where it is; a road is not steep.
+  const road = { n: 4, x: [0, 0, 2500, 10], y: [2975, 2975, 2975, 45], z: [0, 2000, 900, 20] };
+  expect(Array.from(snowAlong(road, { sea: 0, snow: SNOW }))).toEqual([0, 2000, 900].map((z, i) => Math.fround(snowLies(road.x[i], z, 2975, 0, 0, SNOW))).concat(0));
+  const byWinter = snowAlong(road, { sea: 0, snow: winter });
+  expect(Array.from(byWinter)).toEqual([1, 1, 1, 0.5]);
+  expect(Array.from(snowAlong(road, { sea: 30, snow: winter }))).toEqual([1, 1, 1, 0]);
+  expect(Array.from(snowAlong({ ...road, n: 2 }, { sea: 0, snow: winter }))).toEqual([1, 1]);
+  // Steep ground beside it has none; the road has.
+  expect(snowLies(0, 0, 500, 1, 0, winter)).toBe(0);
+  expect(snowAlong({ n: 1, x: [0], y: [500], z: [0] }, { sea: 0, snow: winter })[0]).toBe(1);
+  // The ground's colour there is that much of the way to the snow's.
+  const spot: Spot = { y: 45, gx: 0, gz: 0, slope: 0, road: BLEND_OUT };
+  const bare = groundColor(10, 20, { ...spot, y: 20 }, 0, NATURAL.ground, winter);
+  const half = groundColor(10, 20, spot, 0, NATURAL.ground, winter);
+  const none = groundColor(10, 20, spot, 0, NATURAL.ground, { from: 9000, steep: 0.42 });
+  expect(bare.some((c, k) => Math.abs(c - NATURAL.ground.snow[k]) > 0.2)).toBe(true);
+  half.forEach((c, k) => expect(c).toBeCloseTo((none[k] + NATURAL.ground.snow[k]) / 2, 5));
 });

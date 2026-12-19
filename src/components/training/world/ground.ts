@@ -227,6 +227,21 @@ function mix(out: Rgb, c: Rgb, t: number) {
 /** Where snow lies unless a season says another: on the heights. */
 export const SNOW: Snow = { from: 2800, steep: 0.9 };
 
+/** How much snow lies at a place, 0…1, by where `snow` says it does: from
+ * a height up, in patches at its edge, not where it is steep, not by the
+ * sea if the season says so. The ground and the road on it ask the same
+ * (#478). */
+export function snowLies(x: number, z: number, y: number, slope: number, sea: number, snow: Snow): number {
+  const inland = snow.shore === undefined ? 1 : smoothstep(snow.shore, snow.shore * 2, y - sea);
+  return smoothstep(snow.from, snow.from + 350, y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(snow.steep, snow.steep + 0.5, slope)) * inland;
+}
+
+/** How much snow lies at every station of a road, 0…1: what lies on the
+ * ground it runs over. A road is not steep. */
+export function snowAlong(road: { n: number; x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number> }, ground: { sea: number; snow: Snow }): Float32Array {
+  return Float32Array.from({ length: road.n }, (_, i) => snowLies(road.x[i], road.z[i], road.y[i], 0, ground.sea, ground.snow));
+}
+
 /** The ground's color at a place (linear RGB), of the style's palette `p`:
  * meadow in patches, rock where it is steep, snow where `snow` says (up high,
  * unless it is winter), gravel by the road. */
@@ -240,8 +255,7 @@ export function groundColor(x: number, z: number, spot: Spot, sea = 0, p: Ground
   mix(out, p.rock, smoothstep(2200, 2800, spot.y) * 0.6);
   mix(out, p.sand, 1 - smoothstep(0.5, 2.5, spot.y - sea));
   mix(out, p.rock, smoothstep(0.55, 0.95, spot.slope));
-  const inland = snow.shore === undefined ? 1 : smoothstep(snow.shore, snow.shore * 2, spot.y - sea);
-  mix(out, p.snow, smoothstep(snow.from, snow.from + 350, spot.y + (fbm(x / 300, z / 300) - 0.5) * 300) * (1 - smoothstep(snow.steep, snow.steep + 0.5, spot.slope)) * inland);
+  mix(out, p.snow, snowLies(x, z, spot.y, spot.slope, sea, snow));
   if (spot.cover === Cover.Water) mix(out, p.water, smoothstep(WATER_FROM, WATER_WHOLE, spot.road));
   mix(out, p.verge, 1 - smoothstep(SHOULDER - 0.5, SHOULDER + 2, spot.road));
   return out;

@@ -489,7 +489,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
       model.pose(crank, d - window.start);
       twin.pose(crank, d - window.start);
-      layMirror(glass, told, bike, road, d, here, damp);
+      // What of the road is under snow has no pools, and mirrors nothing.
+      layMirror(glass, told, bike, road, d, here, damp, world.snow(d));
 
       const cx = here.x - fx * BACK;
       const cz = here.z - fz * BACK;

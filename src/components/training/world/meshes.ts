@@ -228,9 +228,12 @@ const ROAD_TILE = 13;
  * two sheets at one height flicker, and show two sets of lines. */
 export const RAMP_UNDER = 0.05;
 
-/** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide. */
-export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
+/** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide.
+ * `snowed`: how much snow lies at every station of the road, 0…1 (#478);
+ * none if left out. */
+export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike<number>): BufferGeometry {
   const rows = s1 - s0 + 1;
+  const snow = new Float32Array(rows * 2);
   const pos = new Float32Array(rows * 2 * 3);
   const normal = new Float32Array(rows * 2 * 3);
   const uv = new Float32Array(rows * 2 * 2);
@@ -241,11 +244,12 @@ export function roadChunk(road: Road, s0: number, s1: number): BufferGeometry {
       pos[k + 2] = road.z[s] + road.nz[s] * HALF_WIDTH * side;
       normal[k + 1] = 1;
       k += 3;
+      snow[u / 2] = snowed?.[s] ?? 0;
       uv[u++] = side < 0 ? 0 : 1;
       uv[u++] = (s * STEP) / ROAD_TILE;
     }
   }
-  return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2) });
+  return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2), snow: new BufferAttribute(snow, 1) });
 }
 
 /** Soft noise for a shader, 0…1 at a place: `<name>Noise(vec2)`, and the
@@ -258,6 +262,28 @@ function softNoise(name: string): string {
     `float ${name}Hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n` +
     `float ${name}Noise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(${name}Hash(i), ${name}Hash(i + vec2(1.0, 0.0)), f.x), mix(${name}Hash(i + vec2(0.0, 1.0)), ${name}Hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n`
   );
+}
+
+/** A road no wetter than this, 0…1, is damp: water does not stand on it,
+ * as under falling snow, and it mirrors no rider. From here to a road
+ * wholly wet the pools come in. */
+export const DAMP = 0.5;
+
+/** How much water stands on a road, 0…1, by how wet it is. */
+export function standing(wet: number): number {
+  return Math.min(1, Math.max(0, (wet - DAMP) / (1 - DAMP)));
+}
+
+/** Along a road, snow comes in from this much of it lying at a station to
+ * this much, 0…1: in patches between. */
+const LAIN: [from: number, whole: number] = [0.25, 0.75];
+
+/** How much of a road is under snow about a station where `share` of it
+ * lies, 0…1: about the mean of the patches. What is under snow has no
+ * pools and mirrors nothing. */
+export function snowedOver(share: number): number {
+  const t = Math.min(1, Math.max(0, (share - LAIN[0]) / (LAIN[1] - LAIN[0])));
+  return t * t * (3 - 2 * t);
 }
 
 /** Where water stands on a wet road, for a shader: `<name>Pool(metres)` is
@@ -283,12 +309,47 @@ const WET =
   "  float pool = wetPool(metres);\n" +
   // Far away a pool is smaller than a pixel: there the road is the mean of its pools, and does not glitter.
   "  pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));\n" +
+  // Water stands on a road more than half wet only: one that is damp, as under falling snow, has no pools.
+  // Nor does it stand where snow lies along the road: there is slush.
+  `  pool *= clamp((wet - ${DAMP.toFixed(2)}) / ${(1 - DAMP).toFixed(2)}, 0.0, 1.0) * (1.0 - snowAlong);\n` +
+  // And not where snow lies on it.
+  "  float damp = wet * (1.0 - snowLain);\n" +
   "  float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);\n" +
   // A pool looked down at is water still: it mirrors a good part of the sky from above too, or it is a dark stain.
   "  float mirror = mix(0.04, 0.3, pool);\n" +
-  "  outgoingLight *= 1.0 - wet * mix(0.3, 0.36, pool);\n" +
-  "  outgoingLight = mix(outgoingLight, wetSky, wet * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));\n" +
+  "  outgoingLight *= 1.0 - damp * mix(0.3, 0.36, pool);\n" +
+  "  outgoingLight = mix(outgoingLight, wetSky, damp * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));\n" +
   "}\n";
+
+/** Snow on a road (#478), in the road's shader, where the road's stations
+ * say it lies (`snow`, 0…1 in every corner): the road is ridden clear, and
+ * snow is left along its edges, up to a metre in, in drifts of uneven
+ * width, with a thin dusting on the rest; the asphalt between is dark with
+ * the damp. Where the snow begins along the road it comes in patches, as
+ * on the ground beside. */
+const SNOW_VERTEX_PARS = "attribute float snow; varying float vSnow;\n";
+const SNOW_VERTEX = "vSnow = snow;\n";
+const SNOW_PARS = "varying float vSnow; uniform vec3 snowTint;\n";
+const SNOW =
+  "float snowLain = 0.0;\n" +
+  "float snowAlong = 0.0;\n" +
+  // Read before the road's snow is asked about: how fast a thing changes on the screen is not told inside an `if`.
+  `float snowFar = clamp(fwidth(vMapUv.y * ${ROAD_TILE.toFixed(1)}) * 1.2, 0.0, 1.0);\n` +
+  "if (vSnow > 0.0) {\n" +
+  `  vec2 across = vMapUv * vec2(${(2 * HALF_WIDTH).toFixed(1)}, ${ROAD_TILE.toFixed(1)});\n` +
+  `  float lain = smoothstep(${LAIN[0].toFixed(2)}, ${LAIN[1].toFixed(2)}, vSnow + (wetNoise(across * 0.6 + 17.0) - 0.5) * 0.5);\n` +
+  "  snowAlong = lain;\n" +
+  // How far in from the nearer edge; the drifts are long along the road.
+  `  float in_ = min(across.x, ${(2 * HALF_WIDTH).toFixed(1)} - across.x);\n` +
+  "  float drift = 1.0 - smoothstep(0.35, 1.15, in_ + (wetNoise(across * vec2(1.3, 0.25) + 5.0) - 0.5) * 0.9);\n" +
+  "  float dust = 0.18 * wetNoise(across * 0.9 + 40.0);\n" +
+  // Far away a drift is narrower than a pixel: there the road is the mean of its snow, and does not glitter.
+  "  snowLain = lain * mix(max(drift, dust), 0.3, snowFar);\n" +
+  "  diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.25 * lain), snowTint, snowLain);\n" +
+  "}\n";
+
+/** Lines that glow (#440) do not glow through the snow that lies on them. */
+const SNOW_GLOW = "totalEmissiveRadiance *= 1.0 - snowLain;\n";
 
 /** How wet a road's material is, and the sky it mirrors: the uniforms of its shader. */
 export interface Wet {
@@ -299,7 +360,7 @@ export interface Wet {
 /** Asphalt with its lines, drawn once in the style's colours: solid edges,
  * a broken middle (3 m of line in 13 m of road). Dry until its `userData.wet`
  * is told otherwise. */
-export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.road): MeshLambertMaterial {
+export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.road, snow: Rgb = NATURAL.ground.snow): MeshLambertMaterial {
   const w = 128;
   const h = 512;
   const canvas = document.createElement("canvas");
@@ -346,9 +407,18 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
   }
   const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) } };
   material.userData.wet = wet;
+  // The snow that lies on it, in the colour given: the ground's beside it.
+  const lain = { snowTint: { value: new Color(snow[0], snow[1], snow[2]) } };
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, wet);
-    shader.fragmentShader = WET_PARS + shader.fragmentShader.replace("#include <opaque_fragment>", `${WET}#include <opaque_fragment>`);
+    Object.assign(shader.uniforms, wet, lain);
+    shader.vertexShader = SNOW_VERTEX_PARS + shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>\n${SNOW_VERTEX}`);
+    shader.fragmentShader =
+      WET_PARS +
+      SNOW_PARS +
+      shader.fragmentShader
+        .replace("#include <map_fragment>", `#include <map_fragment>\n${SNOW}`)
+        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${SNOW_GLOW}`)
+        .replace("#include <opaque_fragment>", `${WET}#include <opaque_fragment>`);
   };
   // A program of its own: not the one a plain material of the same kind has. Every road shares it, each with its
   // own uniforms: nothing of a style may be written into the shader's text unless it is written into this key too.

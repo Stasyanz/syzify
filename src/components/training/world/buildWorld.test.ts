@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { type BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, Vector3 } from "three";
+import { type BufferGeometry, Color, InstancedMesh, Matrix4, Mesh, type MeshLambertMaterial, Vector3 } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { buildWorld, type World } from "./buildWorld";
@@ -984,4 +984,76 @@ it("builds a style that glows with materials that glow, and a road whose lines a
   expect(materials(plain).map((m) => m.customProgramCacheKey()).filter((key) => key.includes("glow"))).toEqual([]);
   expect(road(plain).emissiveMap).toBeNull();
   plain.dispose();
+});
+
+it("tells how much snow lies on the road at a distance of the course, counted from where its stretch begins (#478)", async () => {
+  // 600 m at the height where the snow begins, 1000 m into a longer course: more of it here, less there.
+  const from = course(2975).map((p) => ({ ...p, distance_m: p.distance_m + 1000 }));
+  const world = (await buildWorld(from, tilesAt(2975), 1, () => false, () => {}, null, { style: NATURAL, models: null }))!;
+  expect(world.road.start).toBe(1000);
+  const [near, far] = (world.group.children.filter((c) => c instanceof Mesh && (c.material as { map?: unknown }).map) as Mesh[]).map((r) => Array.from(r.geometry.getAttribute("snow").array));
+  // A station's snow, as its two corners of the asphalt have it: the first piece ends where the second begins.
+  const at = (s: number) => (s <= 64 ? near[s * 2] : far[(s - 64) * 2]);
+  expect(near.length).toBe(65 * 2);
+  expect(at(64)).toBe(far[0]);
+  const last = world.road.n - 1;
+  let k = 0;
+  for (let s = 1; s < last && k === 0; s++) if (Math.abs(at(s) - at(0)) > 0.05 && Math.abs(at(s) - at(last)) > 0.05) k = s;
+  expect(k).toBeGreaterThan(0);
+  expect(world.snow(1000 + k * 5)).toBeCloseTo(at(k), 6);
+  expect(world.snow(1000 + k * 5 + 2.5)).toBeCloseTo((at(k) + at(k + 1)) / 2, 6);
+  // Before the stretch and past it, its first and last stations'.
+  expect(world.snow(0)).toBeCloseTo(at(0), 6);
+  expect(world.snow(1000)).toBeCloseTo(at(0), 6);
+  expect(world.snow(50_000)).toBeCloseTo(at(last), 6);
+});
+
+it("lays snow on the road where it lies on the ground about it, in the colour of the verge's (#478)", async () => {
+  const roadsOf = (world: World) => world.group.children.filter((c) => c instanceof Mesh && (c.material as { map?: unknown }).map) as Mesh[];
+  const tint = (world: World) => {
+    const shader = { uniforms: {} as Record<string, { value: Color }>, vertexShader: "", fragmentShader: "" };
+    ((roadsOf(world)[0].material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+    return shader.uniforms.snowTint.value.toArray().map((v) => Math.round(v * 100) / 100);
+  };
+  const snowOn = (world: World) => roadsOf(world).flatMap((r) => Array.from(r.geometry.getAttribute("snow").array));
+
+  // Summer at 500 m: none on the road, none at any distance of the course.
+  const summer = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: null }))!;
+  expect(snowOn(summer).length).toBeGreaterThan(100);
+  expect(snowOn(summer).every((s) => s === 0)).toBe(true);
+  expect([summer.snow(0), summer.snow(250), summer.snow(9000)]).toEqual([0, 0, 0]);
+  expect(tint(summer)).toEqual(NATURAL.ground.snow.map((v) => Math.round(v * 100) / 100));
+
+  // Winter: the ground is under snow, and so is every station of the road. Its snow is as grey with the road's
+  // dirt as the verge's beside it: the winter's verge, and not the clean snow of the fields.
+  const winter = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: null, season: "winter" }))!;
+  expect(snowOn(winter).every((s) => s === 1)).toBe(true);
+  expect([winter.snow(-50), winter.snow(250), winter.snow(9000)]).toEqual([1, 1, 1]);
+  expect(tint(winter)).toEqual(NATURAL.seasons!.winter!.ground!.verge!.map((v) => Math.round(v * 100) / 100));
+  expect(tint(winter)).not.toEqual(NATURAL.seasons!.winter!.ground!.snow!.map((v) => Math.round(v * 100) / 100));
+  expect(tint(winter)).not.toEqual(tint(summer));
+
+  // A style whose winter has snow and no verge of its own: its verge is gravel still, and the road's snow is the ground's.
+  const { verge: _own, ...others } = NATURAL.seasons!.winter!.ground!;
+  const plain: Style = { ...NATURAL, seasons: { ...NATURAL.seasons, winter: { ...NATURAL.seasons!.winter!, ground: others } } };
+  const gravel = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: plain, models: null, season: "winter" }))!;
+  expect(snowOn(gravel).every((s) => s === 1)).toBe(true);
+  expect(tint(gravel)).toEqual(NATURAL.seasons!.winter!.ground!.snow!.map((v) => Math.round(v * 100) / 100));
+
+  // A winter of the south, without its snow: the road is bare too.
+  const mild = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, null, { style: NATURAL, models: null, season: "winter", mild: true }))!;
+  expect(snowOn(mild).every((s) => s === 0)).toBe(true);
+  // Its verge is no snow: what little may lie on a road up high is the ground's snow.
+  expect(tint(mild)).toEqual(NATURAL.seasons!.winter!.ground!.snow!.map((v) => Math.round(v * 100) / 100));
+  expect(mild.snow(250)).toBe(0);
+
+  // Summer on the heights, where the snow begins: more of it the higher the road is, read between its stations.
+  const high = (await buildWorld(course(2975), tilesAt(2975), 1, () => false, () => {}, null, { style: NATURAL, models: null }))!;
+  const some = snowOn(high);
+  expect(some.some((s) => s > 0.05 && s < 0.95)).toBe(true);
+  const { road } = high;
+  const between = high.snow(road.start + 12.5);
+  const [a, c] = [high.snow(road.start + 10), high.snow(road.start + 15)];
+  expect(between).toBeCloseTo((a + c) / 2, 5);
+  expect(a).toBeCloseTo(Array.from(roadsOf(high)[0].geometry.getAttribute("snow").array)[4], 5);
 });
