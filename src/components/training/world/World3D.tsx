@@ -41,6 +41,7 @@ import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
+import { NOT_DRAWN, shadowsStale, teachSecondShadow, type ShadowsDrawn } from "./shadows";
 import { housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
 import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
 
@@ -54,14 +55,32 @@ const TURN_RATE = 2.2;
 /** The rider keeps this far right of the road's middle. */
 const LANE = 1.5;
 /** Shadows fall within this far of the rider, metres, on a map this wide, pixels. */
-const SHADOW_REACH = 160;
-const SHADOW_MAP = 2048;
+const SHADOW_REACH = 480;
+const SHADOW_MAP = 4096;
+/** The rider's own shadow map (#515): this far each way of a point this high over the road, metres, on a map
+ * this wide, pixels: a point of it is 5 mm, and a wheel's spokes are told apart. */
+const RIDER_REACH = 2.4;
+const RIDER_MIDDLE = 0.9;
+const RIDER_MAP = 1024;
+/** Its lamp stands this far up the light from the rider, and its box ends this far from the lamp, metres: under
+ * the lowest sun that casts, the rider's shadow is as long as the rest of the box. */
+const RIDER_AWAY = 60;
+const RIDER_DEEP = 140;
+/** As the sun's own slack and lift, for a map of millimetres: what takes the rider's shadow is the road and
+ * the ground by their wheels. The rider takes no shadow, their own or the world's. */
+const RIDER_SLACK = 0.02;
+const RIDER_LIFT = 0.01;
+/** The rider is drawn on a layer of their own: the camera sees it, the world's shadow map does not, and the
+ * rider's shadow map sees nothing else. `WORLD_ONLY` is a layer nothing is on: a shadow map with it asked for
+ * goes by its own layers and not by the camera's. */
+const RIDER_LAYER = 1;
+const WORLD_ONLY = 3;
 const SHADOW_TEXEL = (2 * SHADOW_REACH) / SHADOW_MAP;
-/** What takes a shadow asks for it this far off its own face, metres: two
- * texels of the map, which is as wide as the map is read to soften an edge.
- * Less, and a house's roof and walls, which cast and take shadows both, are
- * striped with their own under a low sun; more, and a crown's shadow on the
- * ground ends that much short (it was 0.6 m, #460). */
+/** What takes a shadow asks for it this far off its own face, metres: more
+ * than a texel of the map, which is about as wide as the map is read to soften an edge.
+ * Less, and the edge of what takes a shadow, the ground by a wall or a trunk,
+ * is speckled where the map is too coarse to tell which side it is on; more,
+ * and a crown's shadow on the ground ends that much short (it was 0.6 m, #460). */
 const SHADOW_LIFT = 0.32;
 /** How much nearer the sun a thing must be to shade another, metres along the
  * light: under a trunk's width, or the ground just behind a trunk is lit and
@@ -236,16 +255,38 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     scene.add(skyLight);
     const sun = new DirectionalLight(style.light.sun, style.light.sunStrength);
     const sunFrom = new Vector3(...style.light.sunFrom).normalize();
-    sun.castShadow = true;
     sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
     Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: SHADOW_NEAR, far: SHADOW_DEEP });
     sun.shadow.bias = -SHADOW_SLACK / (SHADOW_DEEP - SHADOW_NEAR);
     sun.shadow.normalBias = SHADOW_LIFT;
+    // The world stands still: its shadows are drawn when the rider has gone a step from where they were drawn
+    // for, not every frame (#514).
+    sun.shadow.autoUpdate = false;
+    sun.shadow.camera.layers.enable(WORLD_ONLY);
     scene.add(sun, sun.target);
+    // The rider's shadow is a map of its own, fine and drawn every frame (#515): a light where the sun is, that
+    // gives none.
+    teachSecondShadow();
+    const shade = new DirectionalLight(0xffffff, 0);
+    /** Both cast or neither: three.js counts the lights that cast first, in the scene's order, and the sun is
+     * to stay the first of them: the first map is read as the world's, the second as the rider's. */
+    const casting = (on: boolean) => {
+      sun.castShadow = on;
+      shade.castShadow = on;
+    };
+    casting(true);
+    shade.shadow.mapSize.set(RIDER_MAP, RIDER_MAP);
+    Object.assign(shade.shadow.camera, { left: -RIDER_REACH, right: RIDER_REACH, top: RIDER_REACH, bottom: -RIDER_REACH, near: 1, far: RIDER_DEEP });
+    shade.shadow.camera.layers.set(RIDER_LAYER);
+    shade.shadow.bias = -RIDER_SLACK / (RIDER_DEEP - 1);
+    shade.shadow.normalBias = RIDER_LIFT;
+    scene.add(shade, shade.target);
+    let drawnFor: ShadowsDrawn = NOT_DRAWN;
     // With the lens of the place the rider left the camera in: the sky drawn before the world is built is seen
     // through it too.
     let placeLens = cameraAt(keptNear()).fov;
     const camera = new PerspectiveCamera(placeLens, 1, NEAR_PLANE, 90_000);
+    camera.layers.enable(RIDER_LAYER);
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
@@ -314,7 +355,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       }
       falls?.light(air.fallLight);
       damp = air.wet;
-      sun.castShadow = air.shadows;
+      casting(air.shadows);
     };
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
     // After the sky, before all else: the world is drawn over the water.
@@ -540,10 +581,20 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       sea.position.x = camera.position.x;
       sea.position.y = ground.sea + SEA_SHEET;
       sea.position.z = camera.position.z;
-      // The sun's shadow box goes with the rider, by whole texels of its map: the shadows' edges stay where they are.
-      const [aimX, aimY, aimZ] = shadowAim([here.x, here.y, here.z], [sunFrom.x, sunFrom.y, sunFrom.z], SHADOW_TEXEL);
-      sun.target.position.set(aimX, aimY, aimZ);
-      sun.position.set(aimX + sunFrom.x * SUN_AWAY, aimY + sunFrom.y * SUN_AWAY, aimZ + sunFrom.z * SUN_AWAY);
+      // The world's shadows are drawn where the rider is now and kept while they are near it (#514): the box is
+      // aimed by whole texels of its map, so what is drawn anew lies where it lay.
+      const asked: ShadowsDrawn = { x: here.x, z: here.z, sun: [sunFrom.x, sunFrom.y, sunFrom.z], casts: sun.castShadow, whole: built, at: performance.now() };
+      if (shadowsStale(drawnFor, asked)) {
+        drawnFor = asked;
+        const [aimX, aimY, aimZ] = shadowAim([here.x, here.y, here.z], [sunFrom.x, sunFrom.y, sunFrom.z], SHADOW_TEXEL);
+        sun.target.position.set(aimX, aimY, aimZ);
+        sun.position.set(aimX + sunFrom.x * SUN_AWAY, aimY + sunFrom.y * SUN_AWAY, aimZ + sunFrom.z * SUN_AWAY);
+        sun.shadow.needsUpdate = true;
+      }
+      // Whatever the rider is made of now (a model changed, a line drawn round it) is on the rider's layer.
+      bike.traverse((o) => o.layers.set(RIDER_LAYER));
+      shade.target.position.set(here.x, here.y + RIDER_MIDDLE, here.z);
+      shade.position.set(here.x + sunFrom.x * RIDER_AWAY, here.y + RIDER_MIDDLE + sunFrom.y * RIDER_AWAY, here.z + sunFrom.z * RIDER_AWAY);
       world.look(cx, cz);
       world.lamps.lit(night);
       lamp.intensity = world.lamps.count > 0 ? night * LAMP_POWER : 0;
@@ -612,6 +663,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const hooks = globalThis as { __world?: World | null };
       if (hooks.__world === world) delete hooks.__world;
       sun.shadow.dispose();
+      shade.shadow.dispose();
       renderer.dispose();
       // Disposing leaves the WebGL context alive, and a browser keeps only
       // some sixteen: every opening of this view would take one more.

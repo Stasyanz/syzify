@@ -10,6 +10,7 @@ import {
   HemisphereLight,
   LightShadow,
   LinearToneMapping,
+  ShaderChunk,
   LineSegments,
   Mesh,
   NeutralToneMapping,
@@ -468,12 +469,12 @@ it("moves the sun's shadow box with the rider by whole texels of its map, and as
   await settle();
   await step(16);
   const sun = (renderer().scene as Scene).children.find((c) => c instanceof DirectionalLight) as DirectionalLight;
-  // Half a metre of slack along the light left the ground behind a trunk lit; a lift of two texels keeps a roof clear of its own shadow.
+  // Half a metre of slack along the light left the ground behind a trunk lit; the lift keeps a roof clear of its own shadow.
   expect(sun.shadow.bias * (sun.shadow.camera.far - sun.shadow.camera.near)).toBeCloseTo(-0.06, 9);
   expect(sun.shadow.normalBias).toBeCloseTo(0.32, 9);
   // The map is read the one soft way three has: another lets light through a shadow.
   expect((renderer() as unknown as { shadowMap: { enabled: boolean; type: number } }).shadowMap).toEqual({ enabled: true, type: PCFShadowMap });
-  expect([sun.shadow.mapSize.x, sun.shadow.camera.right - sun.shadow.camera.left, sun.shadow.camera.far]).toEqual([2048, 320, 1200]);
+  expect([sun.shadow.mapSize.x, sun.shadow.camera.right - sun.shadow.camera.left, sun.shadow.camera.far]).toEqual([4096, 960, 1200]);
   /** Where a tree by the road falls on the shadow map, in texels, and where the box is aimed. */
   const seen = () => {
     sun.updateMatrixWorld();
@@ -481,7 +482,7 @@ it("moves the sun's shadow box with the rider by whole texels of its map, and as
     sun.shadow.camera.updateProjectionMatrix();
     sun.shadow.updateMatrices(sun);
     const at = new Vector3(7.3, 100.4, 90.1).applyMatrix4(sun.shadow.matrix);
-    return { u: at.x * 2048, v: at.y * 2048, aim: sun.target.position.clone(), from: sun.position.clone().sub(sun.target.position) };
+    return { u: at.x * 4096, v: at.y * 4096, aim: sun.target.position.clone(), from: sun.position.clone().sub(sun.target.position) };
   };
   const part = (n: number) => n - Math.floor(n);
   const apart = (a: number, b: number) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
@@ -497,11 +498,128 @@ it("moves the sun's shadow box with the rider by whole texels of its map, and as
     expect(apart(part(now.v), part(first.v))).toBeLessThan(1e-4);
     expect(now.from.distanceTo(first.from)).toBeLessThan(1e-6);
     expect(now.from.length()).toBeCloseTo(600, 6);
-    // And the box is with the rider: no farther from them than a texel, 16 cm.
-    expect(now.aim.distanceTo(bike().position)).toBeLessThan(0.2);
+    // And the box is where the rider was when it was last drawn, no farther than a texel, 23 cm: they have gone
+    // more than a step, so it was drawn anew for this place.
+    expect(now.aim.distanceTo(bike().position)).toBeLessThan(0.3);
     far = Math.max(far, now.aim.distanceTo(first.aim));
   }
   expect(far).toBeGreaterThan(20);
+});
+
+it("draws the world's shadows by steps and the rider's own every frame, each on a map of its own (#514, #515)", async () => {
+  builds(fakeWorld());
+  const show = (distance: number, weather?: "clear" | "fog") => (
+    <World3D points={points} window={span} rider={{ distance_m: distance, speed_kmh: 0 }} onFail={() => {}} daytime="noon" weather={weather} clock={() => new Date("2026-06-21T03:00:00Z")} />
+  );
+  const view = render(show(100, "clear"));
+  await settle();
+  await step(16);
+  const lights = () => (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  const [sun, shade] = lights();
+  expect(lights().length).toBe(2);
+  // The sun's map is the world's: wide, and not drawn unless asked for. It goes by layers of its own, which
+  // the rider is not on; the camera sees the rider all the same.
+  expect(sun.shadow.autoUpdate).toBe(false);
+  expect([sun.shadow.camera.layers.test(bike().layers), camera().layers.test(bike().layers)]).toEqual([false, true]);
+  expect(sun.shadow.camera.layers.mask & ~1).not.toBe(0);
+  // The second light gives no light and has the rider's map: fine, drawn every frame, of the rider alone.
+  expect([shade.intensity, shade.castShadow, shade.shadow.autoUpdate]).toEqual([0, true, true]);
+  expect([shade.shadow.mapSize.x, shade.shadow.camera.right - shade.shadow.camera.left, shade.shadow.camera.near, shade.shadow.camera.far]).toEqual([1024, 4.8, 1, 140]);
+  expect(shade.shadow.bias * (shade.shadow.camera.far - shade.shadow.camera.near)).toBeCloseTo(-0.02, 9);
+  expect(shade.shadow.normalBias).toBe(0.01);
+  // Three.js's lighting is taught the second map.
+  expect(ShaderChunk.lights_fragment_begin).toContain("directionalShadowMap[ 1 ]");
+
+  /** A frame, and whether the world's shadows were asked for in it. */
+  const drawn = async (ms: number) => {
+    sun.shadow.needsUpdate = false;
+    await step(ms);
+    return sun.shadow.needsUpdate;
+  };
+  // The world has come: drawn at the first frame, then kept.
+  expect(sun.shadow.needsUpdate).toBe(true);
+  expect(await drawn(16)).toBe(false);
+  const aimed = sun.target.position.clone();
+  // Every part of the rider is on the rider's layer alone, and the rider's map sees it and nothing of the world.
+  bike().traverse((part) => expect(part.layers.mask).toBe(2));
+  expect(shade.shadow.camera.layers.mask).toBe(2);
+  expect(shade.shadow.camera.layers.test(sun.layers)).toBe(false);
+  // The rider's lamp is over the rider, up the same light as the sun's, and looks at their middle.
+  const overRider = () => {
+    expect(shade.target.position.x).toBeCloseTo(bike().position.x, 6);
+    expect(shade.target.position.y).toBeCloseTo(bike().position.y + 0.9, 6);
+    expect(shade.target.position.z).toBeCloseTo(bike().position.z, 6);
+    const up = shade.position.clone().sub(shade.target.position);
+    expect(up.length()).toBeCloseTo(60, 6);
+    expect(up.normalize().distanceTo(sun.position.clone().sub(sun.target.position).normalize())).toBeLessThan(1e-6);
+  };
+  overRider();
+  // A short way on: the rider's lamp goes with them, the world's box stays, its shadows kept.
+  view.rerender(show(120, "clear"));
+  let asked = false;
+  for (let i = 0; i < 40; i++) asked = (await drawn(16)) || asked;
+  expect(bike().position.x).toBeGreaterThan(100.5);
+  expect(bike().position.x).toBeLessThan(121);
+  expect(asked).toBe(false);
+  expect(sun.target.position.equals(aimed)).toBe(true);
+  overRider();
+  // Seconds gone by, the rider where they were: the world stands whole, its shadows are kept.
+  for (let i = 0; i < 10; i++) asked = (await drawn(500)) || asked;
+  expect(asked).toBe(false);
+  expect(sun.target.position.equals(aimed)).toBe(true);
+  // More than a step on: drawn anew at once.
+  view.rerender(show(170, "clear"));
+  asked = false;
+  for (let i = 0; i < 40; i++) asked = (await drawn(16)) || asked;
+  expect(asked).toBe(true);
+  expect(sun.target.position.distanceTo(bike().position)).toBeLessThan(0.3);
+  // A fog leaves no shadows: both lights cease to cast together, or three.js would count the rider's first.
+  view.rerender(show(170, "fog"));
+  await settle();
+  await step(16);
+  expect([sun.castShadow, shade.castShadow]).toEqual([false, false]);
+  view.rerender(show(170, "clear"));
+  await settle();
+  expect(await drawn(16)).toBe(true);
+  expect([sun.castShadow, shade.castShadow]).toEqual([true, true]);
+});
+
+it("casts both shadows, the sun's first, when told neither the time nor a weather (#514, #515)", async () => {
+  builds(fakeWorld());
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const lights = (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  // The scene's order is three.js's order of the maps: the sun's map first, the rider's second.
+  expect(lights.map((light) => [light.intensity > 0, light.castShadow])).toEqual([[true, true], [false, true]]);
+});
+
+it("draws the shadows of a world still being built anew every second, and once more when it stands (#514)", async () => {
+  const world = fakeWorld();
+  let stands!: (w: World) => void;
+  h.build = (...args) => {
+    (args[4] as (w: World) => void)(world);
+    return new Promise<World>((done) => (stands = done));
+  };
+  render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const sun = (renderer().scene as Scene).children.find((c) => c instanceof DirectionalLight) as DirectionalLight;
+  const drawn = async (ms: number) => {
+    sun.shadow.needsUpdate = false;
+    await step(ms);
+    return sun.shadow.needsUpdate;
+  };
+  // The road and the ground have come: drawn. Its trees and houses come piece by piece: drawn anew each second.
+  expect(sun.shadow.needsUpdate).toBe(true);
+  expect(await drawn(500)).toBe(false);
+  expect(await drawn(499)).toBe(false);
+  expect(await drawn(2)).toBe(true);
+  expect(await drawn(1001)).toBe(true);
+  // All of it stands: once more, at once, and then kept.
+  await act(async () => stands(world));
+  expect(await drawn(16)).toBe(true);
+  expect(await drawn(5000)).toBe(false);
 });
 
 it("keeps the rider to the right going north too, with the sky and the sun over them", async () => {
@@ -555,7 +673,8 @@ it("holds the rider at the finish, and frees the sun's shadow and the console's 
   expect(bike().position.x).toBeCloseTo(200, 3);
   expect((globalThis as { __world?: unknown }).__world).toBe(world);
   view.unmount();
-  expect(freed).toHaveBeenCalledTimes(1);
+  // The sun's and the rider's own.
+  expect(freed).toHaveBeenCalledTimes(2);
   expect((globalThis as { __world?: unknown }).__world).toBeUndefined();
 });
 
@@ -1426,6 +1545,9 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   await step(100);
   await step(100);
   expect(foot.position.distanceTo(before)).toBeGreaterThan(0.01);
+  // The model that came is on the rider's layer as the stand-in was: in the rider's shadow map, not in the
+  // world's (#515).
+  holder.traverse((part) => expect(part.layers.mask).toBe(2));
   // And the picture's legs with them.
   expect(picture.getObjectByName("foot-right")!.position.distanceTo(foot.position)).toBe(0);
   let freed = 0;
