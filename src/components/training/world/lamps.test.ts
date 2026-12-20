@@ -16,7 +16,9 @@ function roadOf(points: [number, number, number][]) {
   });
   return layRoad(course, f);
 }
-const along = (road: Road, light: string) => lampsAlong(road, new RoadIndex(road), light);
+/** The lamps of a road 45 m apart: what these roads are measured for. */
+const GAP = 45;
+const along = (road: Road, light: string) => lampsAlong(road, new RoadIndex(road), light, GAP);
 const parts = (lamps: ReturnType<typeof lampsAlong>) => lamps.group.children as InstancedMesh[];
 const placed = (mesh: InstancedMesh, i: number) => {
   const m = new Matrix4();
@@ -28,17 +30,17 @@ const placed = (mesh: InstancedMesh, i: number) => {
 it("stands lamps along the road, left and right in turn, their heads over it and pools of light on it (#438)", () => {
   // East along z = 0 at 100 m: left of the road is north, −z.
   const lamps = along(roadOf([[0, 0, 100], [300, 0, 100]]), "#ffd9a0");
-  expect([LAMP_GAP, LAMP_HIGH]).toEqual([45, 6.5]);
+  expect(LAMP_HIGH).toBe(6.5);
   expect(lamps.count).toBe(6);
   const [posts, heads, pools] = parts(lamps);
   for (const mesh of parts(lamps)) expect(mesh.count).toBe(6);
-  // The post 4.4 m from the road's middle; the head from it 1.8 m toward the road; the pool 1.2 m off the middle, just over the asphalt.
+  // The post 4.4 m from the road's middle; the head from it 1.8 m toward the road; the pool in the middle of the road, just over the asphalt.
   expect(placed(posts, 0).at).toEqual([22.5, 100, -4.4]);
   expect(placed(heads, 0).at).toEqual([22.5, 106.5, -3.5]);
-  expect(placed(pools, 0).at).toEqual([22.5, 100.06, -1.2]);
+  expect(placed(pools, 0).at).toEqual([22.5, 100.02, 0]);
   expect(placed(posts, 1).at).toEqual([67.5, 100, 4.4]);
   expect(placed(heads, 1).at).toEqual([67.5, 106.5, 3.5]);
-  expect(placed(pools, 1).at).toEqual([67.5, 100.06, 1.2]);
+  expect(placed(pools, 1).at).toEqual([67.5, 100.02, 0]);
   expect(placed(posts, 5).at).toEqual([247.5, 100, 4.4]);
   // A lamp on the right is turned about, not mirrored: a mirrored one shows its inside.
   for (const mesh of parts(lamps)) for (let i = 0; i < 6; i++) expect(placed(mesh, i).m.determinant()).toBeCloseTo(1, 5);
@@ -48,17 +50,39 @@ it("stands lamps along the road, left and right in turn, their heads over it and
   posts.geometry.computeBoundingBox();
   // It goes under the road's height: the ground beside a bank is lower.
   expect([posts.geometry.boundingBox!.min.y, posts.geometry.boundingBox!.max.y]).toEqual([-1.5, 6.5]);
-  // The pool lies flat, 7 m about its middle, bright there and nothing at its rim.
+  // The pool lies flat on the asphalt and nowhere else: 3 m across the road from its middle, 12 m along it.
+  // Scattered light, bright in the middle, nothing at its rim, and falling off as a bell between (#530).
   pools.geometry.computeBoundingBox();
   const box = pools.geometry.boundingBox!;
-  expect([box.max.x, box.max.z, box.max.y - box.min.y].map((n) => Math.round(n * 1000) / 1000)).toEqual([7, 7, 0]);
+  expect([box.max.x, box.max.z, box.max.y - box.min.y].map((n) => Math.round(n * 1000) / 1000)).toEqual([3, 12, 0]);
   const shade = pools.geometry.getAttribute("color");
-  expect([shade.getX(0), shade.getY(0), shade.getZ(0)]).toEqual([1, 1, 1]);
-  for (let i = 1; i < shade.count; i++) expect(shade.getX(i) + shade.getY(i) + shade.getZ(i)).toBe(0);
+  const spot = pools.geometry.getAttribute("position");
+  // Along the road's line (x = 0) and across it (z = 0), each on its own: six rings, 2 m apart along the road
+  // and 0.5 m across it, (1 - r^2)^2 of the way out.
+  const alongIt = new Map<number, number>();
+  const acrossIt = new Map<number, number>();
+  for (let i = 0; i < shade.count; i++) {
+    expect([shade.getY(i), shade.getZ(i)]).toEqual([shade.getX(i), shade.getX(i)]);
+    const lit = Math.round(shade.getX(i) * 1e4) / 1e4;
+    if (Math.abs(spot.getX(i)) < 1e-6) alongIt.set(Math.round(Math.abs(spot.getZ(i)) * 100) / 100, lit);
+    if (Math.abs(spot.getZ(i)) < 1e-6) acrossIt.set(Math.round(Math.abs(spot.getX(i)) * 100) / 100, lit);
+  }
+  expect([...alongIt].sort((a, b) => a[0] - b[0])).toEqual([[0, 1], [2, 0.9452], [4, 0.7901], [6, 0.5625], [8, 0.3086], [10, 0.0934], [12, 0]]);
+  expect([...acrossIt].sort((a, b) => a[0] - b[0])).toEqual([[0, 1], [0.5, 0.9452], [1, 0.7901], [1.5, 0.5625], [2, 0.3086], [2.5, 0.0934], [3, 0]]);
+  expect(spot.count).toBe(17 * 7);
+  // As it lies in the world, by either side's lamp: on the asphalt and nowhere else, 3 m to each side of the
+  // road's middle (z = 0), and 12 m along the road each way.
+  for (const i of [0, 1]) {
+    const { m } = placed(pools, i);
+    const lain = Array.from({ length: spot.count }, (_, k) => new Vector3().fromBufferAttribute(spot, k).applyMatrix4(m));
+    const mid = 22.5 + 45 * i;
+    expect(Math.max(...lain.map((p) => Math.abs(p.z)))).toBeCloseTo(3, 6);
+    expect([Math.min(...lain.map((p) => p.x - mid)), Math.max(...lain.map((p) => p.x - mid))].map((n) => Math.round(n * 1e4) / 1e4)).toEqual([-12, 12]);
+  }
   const light = pools.material as MeshBasicMaterial;
   expect([light.blending, light.transparent, light.depthWrite, light.vertexColors, light.polygonOffset]).toEqual([AdditiveBlending, true, false, true, true]);
-  expect(light.polygonOffsetFactor).toBeLessThan(0);
-  expect(light.polygonOffsetUnits).toBeLessThan(0);
+  // Drawn over the asphalt it all but lies on: 2 cm up, where a wheel does not sink into it.
+  expect([light.polygonOffsetFactor, light.polygonOffsetUnits]).toEqual([-4, -4]);
   lamps.dispose();
 });
 
@@ -87,12 +111,12 @@ it("lights the lamps by how much of the night there is, and draws none by day", 
   lamps.lit(1);
   expect(lamps.group.visible).toBe(true);
   expect(glow().getHexString()).toBe("ffd9a0");
-  expect(pool()).toBe(0.5);
+  expect(pool()).toBe(0.25);
   expect((pools.material as MeshBasicMaterial).color.getHexString()).toBe("ffd9a0");
   lamps.lit(0.5);
   expect(lamps.group.visible).toBe(true);
   expect(glow().r).toBeCloseTo(new Color("#ffd9a0").r / 2, 6);
-  expect(pool()).toBe(0.25);
+  expect(pool()).toBe(0.125);
   lamps.lit(0.02);
   expect(lamps.group.visible).toBe(false);
   lamps.lit(0);
@@ -144,7 +168,7 @@ it("lights a lap ridden five times once", () => {
   // A lap of 1 km, each one 1 m off the last.
   const lap = (k: number): [number, number, number][] => [[k, k, 100], [300 + k, k, 100], [300 + k, 200 + k, 100], [k, 200 + k, 100]];
   const road = roadOf([0, 1, 2, 3, 4].flatMap(lap));
-  expect(Math.floor(((road.n - 1) * 5) / LAMP_GAP)).toBeGreaterThan(100);
+  expect(Math.floor(((road.n - 1) * 5) / GAP)).toBeGreaterThan(100);
   const lamps = along(road, "#ffd9a0");
   expect(lamps.count).toBeGreaterThanOrEqual(15);
   expect(lamps.count).toBeLessThanOrEqual(34);
@@ -233,4 +257,22 @@ it("lights a road ridden there and back once wherever the way back's lamps would
     expect([long, least > 30]).toEqual([long, true]);
     lamps.dispose();
   }
+});
+
+it("stands the lamps 90 m apart unless told otherwise: the road between them is dark (#530)", () => {
+  expect(LAMP_GAP).toBe(90);
+  // East along z = 0 at 100 m, 300 m of it: three lamps, at 45, 135 and 225 m, left and right in turn.
+  const road = roadOf([[0, 0, 100], [300, 0, 100]]);
+  const lamps = lampsAlong(road, new RoadIndex(road), "#ffd9a0");
+  expect(lamps.count).toBe(3);
+  const posts = parts(lamps)[0];
+  expect([0, 1, 2].map((i) => placed(posts, i).at)).toEqual([[45, 100, -4.4], [135, 100, 4.4], [225, 100, -4.4]]);
+  // A road that comes back and crosses itself at 60 degrees, 5 m past the first pass's lamp at x = 135: another
+  // pass, not the same road, with that lamp all but on its line. Its lamps 35 m before the crossing and 55 m after
+  // would be 38 m and 53 m from that one: by a lamp that lights the place already, which is one within 0.6 of the
+  // gap (54 m), so neither is stood. (Within 27 m, as when lamps were 45 m apart, both would be.)
+  const cross = roadOf([[0, 0, 100], [300, 0, 100], [220, 138.6, 100], [65, -129.9, 100]]);
+  const crossed = lampsAlong(cross, new RoadIndex(cross), "#ffd9a0");
+  const lit = Array.from({ length: crossed.count }, (_, i) => placed(parts(crossed)[2], i).at.map(Math.round));
+  expect(lit).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [292, 100, 13], [248, 100, 91], [203, 100, 108]]);
 });

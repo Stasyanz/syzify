@@ -937,9 +937,9 @@ it("cuts the ground at the water's sheet, 0.3 m over the sea's level, wherever t
 it("stands the lamps along the world's road, of the style's light, unlit until told, and frees them with the world (#438)", async () => {
   const seen: number[] = [];
   const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, (w) => seen.push(w.lamps.count), null, { style: { ...NATURAL, lamps: { light: "#ff0000" } } }))!;
-  // 600 m of road: a lamp every 45 m. They are there when the world is handed over.
-  expect(world.lamps.count).toBe(13);
-  expect(seen).toEqual([13]);
+  // 600 m of road: a lamp every 90 m. They are there when the world is handed over.
+  expect(world.lamps.count).toBe(6);
+  expect(seen).toEqual([6]);
   expect(world.group.children).toContain(world.lamps.group);
   expect(world.lamps.group.visible).toBe(false);
   world.lamps.lit(1);

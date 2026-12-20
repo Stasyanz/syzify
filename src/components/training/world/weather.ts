@@ -25,7 +25,7 @@ export interface Air {
  * shadows' own drawing, every frame, is saved. */
 const SHADOWS_FROM = 0.2;
 /** Rain and snow have no light of their own: at night they are this much
- * of what they are by day, and what is seen of them is a lamp's doing. */
+ * of what they are by day. */
 const FALL_BY_NIGHT = 0.12;
 /** Rain that falls this thick or thicker, drops in the air about the eye, lands on the road as thick as rain
  * does (#518); a thinner rain lands that much thinner. */

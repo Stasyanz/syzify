@@ -19,7 +19,6 @@ import {
   Points,
   Vector3,
   PlaneGeometry,
-  PointLight,
   ShaderMaterial,
   type Camera,
   type PerspectiveCamera,
@@ -136,7 +135,6 @@ let groundY = 0;
 let terrainY = 0;
 let seaLevel = 0;
 let placesFrom: "osm" | "terrain" = "terrain";
-let lampCount = 3;
 let roadSnow = (_distance: number) => 0;
 function fakeWorld(course: CourseSample[] = points) {
   const world = {
@@ -145,7 +143,7 @@ function fakeWorld(course: CourseSample[] = points) {
     ground: { height: () => groundY, land: () => terrainY, sea: seaLevel },
     places: { source: placesFrom },
     stats: { tiles: 3, tilesMs: 12, readyMs: 20, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
-    lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
+    lamps: { count: 3, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
     look: vi.fn(),
     night: vi.fn(),
     wet: vi.fn(),
@@ -1089,7 +1087,16 @@ it("draws the water after the sky and before the world, without depths, and lets
   expect(renderer().localClippingEnabled).toBe(true);
 });
 
-const lampLight = () => (renderer().scene as Scene).children.find((c) => c instanceof PointLight) as PointLight;
+/** Every light of the scene, wherever in it: each is counted for every pixel. The sky's, the sun's and the one
+ * that casts the rider's shadow, and no other: none is carried with the rider (#530). */
+function lampLights() {
+  const kinds: string[] = [];
+  (renderer().scene as Scene).traverse((o) => {
+    if ((o as { isLight?: boolean }).isLight) kinds.push(o.type);
+  });
+  return kinds.sort();
+}
+const LIGHTS = ["DirectionalLight", "DirectionalLight", "HemisphereLight"];
 const dome = () => ((renderer().scene as Scene).children.find((c) => c instanceof Mesh && c.material instanceof ShaderMaterial) as Mesh).material as ShaderMaterial;
 
 it("lights the world by the picked time of the course's day, and anew when another is picked, without building it again (#438)", async () => {
@@ -1111,9 +1118,7 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   expect(dome().uniforms.glowing.value).toBe(0);
   expect(world.lamps.lit).toHaveBeenLastCalledWith(0);
   expect(world.night).toHaveBeenLastCalledWith(0);
-  expect(lampLight().intensity).toBe(0);
-  // Unlit, it is no light of the scene: the shaders do not count it.
-  expect(lampLight().visible).toBe(false);
+  expect(lampLights()).toEqual(LIGHTS);
 
   view.rerender(show("night"));
   await step(16);
@@ -1128,15 +1133,11 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   });
   // The moon, 48° up: 600 m × sin 48°.
   expect(Math.abs(look().sunFrom[1] - 446)).toBeLessThan(2);
-  // The lamps are lit, and their light is carried over the rider, a lamp's height up.
+  // The lamps are lit: their pools on the road, the same wherever the rider is. No light is carried with the
+  // rider (#530): between the lamps the rider rides in the moon's light and the sky's.
   expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
   expect(world.night).toHaveBeenLastCalledWith(1);
-  expect(lampLight().intensity).toBe(60);
-  expect(lampLight().visible).toBe(true);
-  expect([lampLight().distance, lampLight().decay]).toEqual([32, 1.6]);
-  expect(`#${lampLight().color.getHexString()}`).toBe(NATURAL.lamps.light);
-  const rider = bike().position;
-  expect(lampLight().position.toArray()).toEqual([rider.x, rider.y + 6.5, rider.z]);
+  expect(lampLights()).toEqual(LIGHTS);
 
   view.rerender(show("sunset"));
   await step(16);
@@ -1150,36 +1151,28 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   expect(sunAt[0]).toBeLessThan(-0.5);
   expect(sunAt[2]).toBeLessThan(-0.3);
   expect(Math.abs(look().sunFrom[1] - 600 * Math.sin((4 * Math.PI) / 180))).toBeLessThan(1.5);
-  expect(lampLight().intensity).toBe(0);
-  expect(lampLight().visible).toBe(false);
 
   // Not told the time, the light stays as it was last set: the view is not built for that.
   expect(built).toHaveBeenCalledTimes(1);
   expect(world.dispose).not.toHaveBeenCalled();
 });
 
-it("follows the real time while the ride goes on, every twenty seconds, and lights no lamp where there are none (#438)", async () => {
-  lampCount = 0;
-  try {
-    const world = fakeWorld();
-    builds(world);
-    let nowIs = "2026-06-21T11:34:00Z";
-    render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime="now" clock={() => new Date(nowIs)} />);
-    await settle();
-    await step(16);
-    expect(look().background).toBe("#c3d6e6");
-    nowIs = "2026-06-21T23:30:00Z";
-    await step(19_900);
-    expect(look().background).toBe("#c3d6e6");
-    await step(120);
-    expect(look().background).toBe(NATURAL.times.night.sky.horizon);
-    expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
-    expect(world.night).toHaveBeenLastCalledWith(1);
-    expect(lampLight().intensity).toBe(0);
-    expect(lampLight().visible).toBe(false);
-  } finally {
-    lampCount = 3;
-  }
+it("follows the real time while the ride goes on, every twenty seconds (#438)", async () => {
+  const world = fakeWorld();
+  builds(world);
+  let nowIs = "2026-06-21T11:34:00Z";
+  render(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime="now" clock={() => new Date(nowIs)} />);
+  await settle();
+  await step(16);
+  expect(look().background).toBe("#c3d6e6");
+  nowIs = "2026-06-21T23:30:00Z";
+  await step(19_900);
+  expect(look().background).toBe("#c3d6e6");
+  await step(120);
+  expect(look().background).toBe(NATURAL.times.night.sky.horizon);
+  expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
+  expect(world.night).toHaveBeenLastCalledWith(1);
+  expect(lampLights()).toEqual(LIGHTS);
 });
 
 it("takes the time from the clock when given none, and keeps the style's own light when not told the time of day (#438)", async () => {
@@ -1191,7 +1184,6 @@ it("takes the time from the clock when given none, and keeps the style's own lig
   expect(look()).toMatchObject({ background: "#c3d6e6", sunFrom: [-329, 383, 323] });
   expect(world.lamps.lit).toHaveBeenLastCalledWith(0);
   expect(world.night).toHaveBeenLastCalledWith(0);
-  expect(lampLight().intensity).toBe(0);
   // A night is a night whatever today's date is.
   view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime="night" />);
   await step(16);
@@ -1414,7 +1406,7 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   // At night the weather is the night's: the lamps are lit as on a clear one.
   view.rerender(show("rain", "night"));
   await step(16);
-  expect(lampLight().intensity).toBeGreaterThan(0);
+  expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
   expect(fallen().length).toBe(1);
   // And the rain has no light of its own: an eighth of what it is by day.
   expect((fallen()[0].material as ShaderMaterial).uniforms.light.value).toBeCloseTo(0.12, 9);
@@ -1448,7 +1440,6 @@ it("lays a weather over the style's own light when not told the time, and lifts 
   expect(snowy.sky[2]).toBeCloseTo(1.25 * NATURAL.weather!.snow!.air, 9);
   expect(snowy.fog.slice(1)).toEqual([40, 1800]);
   expect(snowy.exposure).toBe(1);
-  expect(lampLight().intensity).toBe(0);
   expect(dome().uniforms.glowing.value).toBe(0);
   expect(fallen().length).toBe(1);
   // Not set anew while nothing changes: the style's light does not move with the clock.

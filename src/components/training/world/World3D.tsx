@@ -14,7 +14,6 @@ import {
   MeshLambertMaterial,
   PerspectiveCamera,
   PlaneGeometry,
-  PointLight,
   type ShaderMaterial,
   Scene,
   type Vector2,
@@ -36,7 +35,6 @@ import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung } from "./rider";
 import { modelledRider, readRider } from "./riderParts";
-import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
@@ -105,11 +103,6 @@ const RELIGHT_MS = 20_000;
 const CLOUD_DRIFT: [number, number] = [0.006, 0.0025];
 /** The clouds hang this high over the eye, metres: a kilometre ridden moves them that much of the sky's plane. */
 const CLOUD_HIGH = 1500;
-/** The lamps' light on the rider and on what is by them: one light carried
- * over the rider, as high as a lamp (a light per lamp would be a thousand).
- * Its strength in full night, candela, and how far it reaches, metres. */
-const LAMP_POWER = 60;
-const LAMP_REACH = 32;
 /** The rider's climb reaches the road's at this rate, 1/s. */
 const TILT_RATE = 4;
 /** What a style's `post.tone` names. */
@@ -297,10 +290,6 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
-    // Not seen until it shines: a light in the scene is counted for every pixel, lit or not.
-    const lamp = new PointLight(style.lamps.light, 0, LAMP_REACH, 1.6);
-    lamp.visible = false;
-    scene.add(lamp);
     // The sun over the middle of the course: across one course it stands the same to the eye.
     const place = points[Math.floor(points.length / 2)];
     let night = 0;
@@ -635,9 +624,6 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       world.look(cx, cz);
       world.lamps.lit(night);
       world.night(night);
-      lamp.intensity = world.lamps.count > 0 ? night * LAMP_POWER : 0;
-      lamp.visible = lamp.intensity > 0;
-      lamp.position.set(here.x, here.y + LAMP_HIGH, here.z);
       renderer.render(scene, camera);
       // The spike's page takes a picture of a frame: the canvas keeps one
       // only until the browser shows it.
