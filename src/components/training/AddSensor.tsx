@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Bluetooth, HeartPulse, Usb, Zap, type LucideIcon } from "lucide-react";
 import { api } from "../../lib/tauri";
@@ -37,15 +38,21 @@ function intro(live: TrainingLive, roles: SensorRole[], t: Translator): string {
 export function AddSensor({ live }: { live: TrainingLive }) {
   const t = useT();
   const scan = useMutation({ mutationFn: () => api.trainingScan() });
+  // What of this search's finds has joined: the session says so only when it next reports.
+  const [taken, setTaken] = useState<FoundDevice[]>([]);
   const add = useMutation({
     mutationFn: (d: FoundDevice) =>
       api.trainingAddSensor(d.role, d.role === "pedals" ? pedalAddresses(scan.data?.devices ?? null, d.address) : [d.address]),
-    // The found list has served: the device's row takes over.
-    onSuccess: () => scan.reset(),
+    // The device's row takes over. What else was found stays to be added: a strap and pedals found in one search
+    // both join from it.
+    onSuccess: (_, d) => setTaken((was) => [...was, d]),
   });
   const roles = joinable(live);
   if (roles.length === 0) return null;
-  const found = (scan.data?.devices ?? []).filter((d) => roles.includes(d.role));
+  // One device joins on the stick at a time: once one has, the others found on it wait for a new search, which
+  // says that the stick is the session's.
+  const onStick = taken.some((d) => d.radio === "ant");
+  const found = (scan.data?.devices ?? []).filter((d) => roles.includes(d.role) && !taken.some((t) => t.role === d.role) && !(onStick && d.radio === "ant"));
   const stick = scan.data?.stick;
   const error = scan.error ?? add.error;
 
@@ -87,8 +94,9 @@ export function AddSensor({ live }: { live: TrainingLive }) {
           })}
         </ul>
       )}
-      {scan.isSuccess && found.length === 0 && <p className="text-xs text-muted">{t("training.add.nothing")}</p>}
-      {scan.data?.stick_in_session && <p className="text-xs text-muted">{t("training.add.stickInSession")}</p>}
+      {/* Not said of a list that was found and has served. */}
+      {scan.isSuccess && found.length === 0 && taken.length === 0 && <p className="text-xs text-muted">{t("training.add.nothing")}</p>}
+      {(scan.data?.stick_in_session || onStick) && <p className="text-xs text-muted">{t("training.add.stickInSession")}</p>}
       {stick && (
         <p className="text-xs px-3 py-2 rounded-field bg-warn-soft">
           {stick.kind === "in_use" ? t("training.setup.stickInUse") : t("training.setup.stickOther", { detail: stick.detail })}
@@ -100,6 +108,7 @@ export function AddSensor({ live }: { live: TrainingLive }) {
           disabled={scan.isPending || add.isPending}
           onClick={() => {
             add.reset();
+            setTaken([]);
             scan.mutate();
           }}
         >

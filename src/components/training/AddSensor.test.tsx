@@ -98,12 +98,50 @@ describe("AddSensor", () => {
     expect(adds).toHaveLength(3);
     fireEvent.click(adds[0]);
     await waitFor(() => expect(mocked.trainingAddSensor).toHaveBeenCalledWith("pedals", ["L-1", "R-1"]));
-    // Added: the list has served.
+    // Added: the pedals found are no more to add, either of them, before the session says it has them. The
+    // strap found in the same search still is.
     await waitFor(() => expect(screen.queryByText("ASSIOMA L")).toBeNull());
-    expect(screen.getByText("Search for devices")).toBeTruthy();
+    expect(screen.queryByText("Unnamed device")).toBeNull();
+    expect(screen.getByText("HRM-Pro")).toBeTruthy();
+    expect(screen.getByText("Search again")).toBeTruthy();
+    expect(mocked.trainingScan).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("Add"));
+    await waitFor(() => expect(mocked.trainingAddSensor).toHaveBeenLastCalledWith("strap", ["HR-1"]));
+    // Both added: the list has served, and is not said to have found nothing.
+    await waitFor(() => expect(screen.queryByText("HRM-Pro")).toBeNull());
+    expect(screen.queryByText(/No strap or pedals found/)).toBeNull();
+    // The pedals added before it are not back.
+    expect(screen.queryByText("ASSIOMA L")).toBeNull();
+    expect(screen.queryAllByText("Add")).toHaveLength(0);
+  });
+
+  it("once a device has joined on the stick, offers the rest found over Bluetooth only (#506)", async () => {
+    const antStrap = found({ radio: "ant", address: "ant:120:5", name: "HRM-Dual" });
+    scanned([lone, antStrap, strap]);
+    renderIt(session("pairing"));
+    search();
+    fireEvent.click((await screen.findAllByText("Add"))[0]);
+    await waitFor(() => expect(mocked.trainingAddSensor).toHaveBeenCalledWith("pedals", ["ant:11:7"]));
+    await waitFor(() => expect(screen.queryByText("HRM-Dual")).toBeNull());
+    expect(screen.getByText("HRM-Pro")).toBeTruthy();
+    expect(screen.getByText(/in use by this session: only Bluetooth/)).toBeTruthy();
+  });
+
+  it("offers what was found again after a new search, and a role freed since (#430)", async () => {
+    const { again } = renderIt(session("pairing"));
     search();
     fireEvent.click((await screen.findAllByText("Add"))[2]);
-    await waitFor(() => expect(mocked.trainingAddSensor).toHaveBeenLastCalledWith("strap", ["HR-1"]));
+    await waitFor(() => expect(screen.queryByText("HRM-Pro")).toBeNull());
+    // The strap joined over Bluetooth: the pedal found on the stick is still to be added, and the stick is not
+    // said to be the session's.
+    expect(screen.getByText("Unnamed device")).toBeTruthy();
+    expect(screen.queryByText(/in use by this session/)).toBeNull();
+    // The strap joined and was removed since: this list does not offer it, a new search does.
+    again(session("pairing"));
+    expect(screen.queryByText("HRM-Pro")).toBeNull();
+    search();
+    expect(await screen.findByText("HRM-Pro")).toBeTruthy();
+    expect(screen.getAllByText("Add")).toHaveLength(3);
   });
 
   it("says what may join, by what is missing", () => {
