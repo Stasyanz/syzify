@@ -2,7 +2,7 @@ import { Group, InstancedMesh, Mesh, MeshLambertMaterial, Plane, Vector3, type B
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
-import { Ground, snowAlong } from "./ground";
+import { Ground, snowAlong, type Tree } from "./ground";
 import { inkMaterial, inked, inkedInstances } from "./ink";
 import { lampsAlong, type Lamps } from "./lamps";
 import { leavesIn, rootsAround } from "./grid";
@@ -78,6 +78,8 @@ export interface WorldLook {
   season?: Season;
   /** The season without its snow, on the ground and on the trees: a winter of the south. */
   mild?: boolean;
+  /** Palms grow about the course, no higher than this over the sea, metres (#516). */
+  palms?: { below: number };
   models?: Promise<Models | null> | null;
 }
 
@@ -181,6 +183,7 @@ export async function buildWorld(
     return null;
   }
   ground.places = places;
+  ground.palms = look.palms ?? null;
   // What the season changes of the style; summer, or a season the style has not, nothing.
   const season = look.season && look.season !== "summer" ? (style.seasons?.[look.season] ?? null) : null;
   ground.palette = season?.ground ? { ...style.ground, ...season.ground } : style.ground;
@@ -227,6 +230,11 @@ export async function buildWorld(
     // Bare, a tree is its wood near and far: the far model has a crown and no boughs (#461).
     bare ? worn({ near: m.near, far: m.near }, bared) : worn(m, leaves ? recoloured : null),
   );
+  // A palm is as it is the year round (#516): its leaves do not turn nor fall, and no frost lies on it, for it
+  // stands low by a warm sea, where the season's snow does not lie.
+  const palms: Model[] = models?.palm ?? [];
+  // Where the style has no palm to draw, a palm is a broadleaf as the rest.
+  const drawnAs = (tree: Tree) => (tree.conifer ? conifers : tree.palm && palms.length > 0 ? palms : broadleaves);
   const instanced: InstancedMesh[] = [];
   const pieces: Piece[] = [];
   // A line round the models near the camera, in a style that has one (#440): a hull a model, made once.
@@ -373,9 +381,9 @@ export async function buildWorld(
       add(roadChunk(road, from, to, snowed), roadMat);
     }
     const trees = treesBeside(road, ground, s0, s1, seen);
-    for (const kinds of [conifers, broadleaves]) {
+    for (const kinds of [conifers, broadleaves, palms]) {
       kinds.forEach((model, variant) => {
-        const kind = trees.filter((t) => t.conifer === (kinds === conifers) && variantOf(t, kinds.length) === variant);
+        const kind = trees.filter((t) => drawnAs(t) === kinds && variantOf(t, kinds.length) === variant);
         if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint, kinds === broadleaves ? leaves : null), DETAIL_TREES, TREE_VIEW);
       });
     }

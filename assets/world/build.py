@@ -177,6 +177,81 @@ def broadleaf(name: str, seed: int, height: float, width: float, crowns: int, fa
     shape.add(name)
 
 
+STIPE: Rgb = (0.4, 0.33, 0.25)
+FROND: Rgb = (0.2, 0.4, 0.13)
+
+
+def palm(name: str, seed: int, height: float, reach: float, fronds: int, far: bool, stipe: Rgb = STIPE, green: Rgb = FROND, thick: float = 1.0, broad: float = 0.22) -> None:
+    """A palm (#516): a bare trunk with a bend in it, and a head of fronds that rise, arch out and hang.
+    A frond is `reach` long and `broad` of that wide; its faces are leaves, and it keeps them all year."""
+    rng = random.Random(seed)
+    shape = Shape()
+    bend = (rng.random() - 0.5) * height * 0.22
+    way = rng.random() * 2 * math.pi
+
+    def trunk(share: float) -> tuple[float, float, float]:
+        return (math.cos(way) * bend * share * share, math.sin(way) * bend * share * share, height * share)
+
+    parts = 2 if far else 5
+    for i in range(parts):
+        a, b = trunk(i / parts), trunk((i + 1) / parts)
+        # Thick at the foot, and a ring darker, a ring lighter up it.
+        r0 = (0.3 if i == 0 else 0.2 - 0.07 * i / parts) * thick
+        r1 = (0.2 - 0.07 * (i + 1) / parts) * thick
+        shape.frustum(3 if far else 6, r0, r1, a[2], b[2], shade(stipe, 0.88 + 0.2 * (i % 2)), cx=a[0], cy=a[1], lean=(b[0] - a[0], b[1] - a[1]))
+    top = trunk(1.0)
+    # The heart the fronds come out of.
+    shape.frustum(3 if far else 6, 0.3 * thick, 0, top[2] - 0.25, top[2] + 0.6, shade(green, 0.75), cx=top[0], cy=top[1], leaf=True)
+
+    def up(points: list[tuple[float, float, float]], out: tuple[float, float]) -> list[tuple[float, float, float]]:
+        """The face turned to the sky and away from the trunk."""
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = points[0], points[1], points[2]
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - ax, cy - ay, cz - az
+        n = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+        return points if n[0] * out[0] * 0.3 + n[1] * out[1] * 0.3 + n[2] > 0 else list(reversed(points))
+
+    count = max(5, fronds * 2 // 3) if far else fronds
+    steps = 2 if far else 4
+    for i in range(count):
+        a = 2 * math.pi * (i + rng.random() * 0.5) / count
+        out = (math.cos(a), math.sin(a))
+        side = (-out[1], out[0])
+        length = reach * (0.85 + rng.random() * 0.3)
+        # Every other frond stands higher: a head, not a wheel.
+        rise = (0.75 if i % 2 else 0.3) + rng.random() * 0.2
+        hang = 0.45 + rng.random() * 0.25
+        lit = shade(green, 0.85 + rng.random() * 0.3)
+        rows = []
+        for s in range(steps + 1):
+            share = s / steps
+            far_out = 0.15 * thick + length * share * (1 - 0.2 * share)
+            z = top[2] + 0.2 + length * (rise * share - (rise + hang) * share * share)
+            wide = length * broad * (0.12 + 0.88 * (4 * share * (1 - share)) ** 0.6) * (0 if s == steps else 1)
+            mid_ = (top[0] + out[0] * far_out, top[1] + out[1] * far_out, z)
+            left = (mid_[0] + side[0] * wide, mid_[1] + side[1] * wide, z - (0 if far else wide * 0.4))
+            right = (mid_[0] - side[0] * wide, mid_[1] - side[1] * wide, z - (0 if far else wide * 0.4))
+            rows.append((left, mid_, right))
+        for s in range(steps):
+            (l0, m0, r0_), (l1, m1, r1_) = rows[s], rows[s + 1]
+            last = s == steps - 1
+            flat = [l0, r0_, m1] if last else [l0, r0_, r1_, l1]
+            # The underside, darker: a frond is seen from below as often as not.
+            shape.face(list(reversed(up(flat, out))), shade(lit, 0.62), True)
+            if far:
+                # Far away a frond is a sheet.
+                shape.face(up(flat, out), lit, True)
+                continue
+            # Near, it is a body with a ridge along its middle and that underside: closed, so the line a style
+            # draws round its models goes round the frond and not through it.
+            for strip in ([l0, m0, m1] if last else [l0, m0, m1, l1], [m0, r0_, m1] if last else [m0, r0_, r1_, m1]):
+                shape.face(up(strip, out), lit, True)
+            if s == 0:
+                # Its end at the trunk, turned to the trunk.
+                shape.face(up([l0, m0, r0_], (-out[0] * 100, -out[1] * 100)), shade(lit, 0.62), True)
+    shape.add(name)
+
+
 WALL: Rgb = (0.92, 0.9, 0.84)
 PLINTH: Rgb = (0.5, 0.48, 0.45)
 TILES: Rgb = (0.52, 0.24, 0.17)
@@ -610,6 +685,11 @@ def cartoon() -> None:
         toon_tree("toon_tree_a" + tail, 81, 7.6, 3.0, 2, far)
         toon_tree("toon_tree_b" + tail, 82, 9.4, 3.6, 3, far)
         toon_tree("toon_tree_c" + tail, 83, 6.0, 2.6, 1, far)
+        # Where a palm stands: a fat trunk and a few broad fronds.
+        toon = {"stipe": BARK, "green": CROWN, "thick": 1.7, "broad": 0.36}
+        palm("toon_palm_a" + tail, 91, 8.0, 2.8, 6, far, **toon)
+        palm("toon_palm_b" + tail, 92, 10.0, 3.0, 7, far, **toon)
+        palm("toon_palm_c" + tail, 93, 6.0, 2.5, 6, far, **toon)
         look = {"far": far, "over": 0.7, "frame": WHITE, "glass": PANES, "door": COCOA}
         # Of the natural houses' sizes and floors, so a building is the model it would be there.
         house("toon_cottage" + tail, 9.0, 7.0, 1, 0.85, CHERRY, CREAM, shutters=TEAL, **look)
@@ -632,6 +712,9 @@ def natural() -> None:
         broadleaf("broadleaf_a" + tail, 21, 7.6, 3.0, 3, far)
         broadleaf("broadleaf_b" + tail, 22, 9.4, 3.6, 4, far)
         broadleaf("broadleaf_c" + tail, 23, 6.0, 2.6, 2, far)
+        palm("palm_a" + tail, 31, 8.5, 2.8, 10, far)
+        palm("palm_b" + tail, 32, 11.0, 3.1, 11, far)
+        palm("palm_c" + tail, 33, 6.0, 2.5, 9, far)
         house("house_cottage" + tail, 9.0, 7.0, 1, 0.75, TILES, far=far)
         house("house_two" + tail, 10.5, 8.0, 2, 0.7, TILES, far=far)
         house("house_long" + tail, 15.0, 7.5, 1, 0.6, shade(TILES, 0.9), far=far)

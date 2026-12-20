@@ -102,6 +102,18 @@ export interface Region {
   houses: string[];
 }
 
+/** A part of the earth where other trees grow (#516): the boxes it lies in
+ * (south, north, west, east, degrees) and the kinds that grow there, each
+ * with its models. Palms are the first: they stand no higher than `below`,
+ * metres over the sea; which of the trees there are palms is the world's
+ * own rule (a seafront, a town; not a wood). */
+export interface Grove {
+  name: string;
+  within: [south: number, north: number, west: number, east: number][];
+  below: number;
+  palm: string[];
+}
+
 /** The models of a style: a file of them, and which of its models stand for
  * which kind of thing. A name with `_far` after it is the same model for
  * far away. A kind with no models is drawn by rule. `houses` are those of
@@ -113,13 +125,22 @@ export interface StyleModels {
   broadleaf: string[];
   houses: string[];
   regions?: Region[];
+  groves?: Grove[];
   town?: { from: number; houses: string[] };
+}
+
+const boxed = (within: Grove["within"], lat: number, lon: number) => within.some(([south, north, west, east]) => lat >= south && lat <= north && lon >= west && lon <= east);
+
+/** The trees of other kinds that grow about a course at `lat`, `lon`: those
+ * of the first grove that holds it, if any does. */
+export function groveAt(models: StyleModels, lat: number, lon: number): Grove | undefined {
+  return models.groves?.find((g) => boxed(g.within, lat, lon));
 }
 
 /** The houses of a course at `lat`, `lon` that lies `high` metres up on
  * average: those of the first region that holds it, else the style's own. */
 export function housesAt(models: StyleModels, lat: number, lon: number, high: number): string[] {
-  const region = models.regions?.find((r) => high >= (r.above ?? -Infinity) && r.within.some(([south, north, west, east]) => lat >= south && lat <= north && lon >= west && lon <= east));
+  const region = models.regions?.find((r) => high >= (r.above ?? -Infinity) && boxed(r.within, lat, lon));
   return region ? region.houses : models.houses;
 }
 
@@ -294,10 +315,14 @@ export function styleFaults(style: Style): string[] {
     need(town === undefined || (!!town && isNumber(town.from) && isNames(town.houses) && (town.houses as string[]).length > 0), "models.town");
     const regions = s.models!.regions;
     need(regions === undefined || Array.isArray(regions), "models.regions");
+    const inBoxes = (boxes: unknown) => Array.isArray(boxes) && boxes.length > 0 && boxes.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNumber) && b[0] < b[1] && b[2] < b[3]);
     (Array.isArray(regions) ? regions : []).forEach((region: Part | null, i) => {
-      const boxes = region?.within;
-      const boxed = Array.isArray(boxes) && boxes.length > 0 && boxes.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNumber) && b[0] < b[1] && b[2] < b[3]);
-      need(!!region && typeof region.name === "string" && boxed && (region.above === undefined || isNumber(region.above)) && isNames(region.houses) && (region.houses as string[]).length > 0, `models.regions.${i}`);
+      need(!!region && typeof region.name === "string" && inBoxes(region.within) && (region.above === undefined || isNumber(region.above)) && isNames(region.houses) && (region.houses as string[]).length > 0, `models.regions.${i}`);
+    });
+    const groves = s.models!.groves;
+    need(groves === undefined || Array.isArray(groves), "models.groves");
+    (Array.isArray(groves) ? groves : []).forEach((grove: Part | null, i) => {
+      need(!!grove && typeof grove.name === "string" && inBoxes(grove.within) && isNumber(grove.below) && isNames(grove.palm) && (grove.palm as string[]).length > 0, `models.groves.${i}`);
     });
   }
   return faults;

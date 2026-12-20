@@ -32,12 +32,13 @@ run once a style, and builds the models of the style its file is named for.
 - The fourth part of a corner's colour says what the face is: 1 is solid,
   0.5 a leaf or a needle (`leaf=True` in `build.py`). The app repaints the
   leaves by the season, takes them off the broadleaves in winter and lays
-  snow on the conifers' (#438). A model with no such mark has no leaves.
+  snow on the conifers' (#438); a palm's it leaves as they are the year
+  round (#516). A model with no such mark has no leaves.
   0.25 is a face that glows (`glow=True`, #440): in a style that has a `glow`
   the app draws it in its own colour whatever the light, and tints it as it
   tints a leaf, so what glows is white and its tint is the neon's colour.
 - No compression (Draco, meshopt): their decoders are WebAssembly, which the
-  app's content security policy does not let run. At under 400 kB a file there
+  app's content security policy does not let run. At under 500 kB a file there
   is little to gain by it.
 
 ## A style
@@ -80,9 +81,27 @@ In `build.py` one function, `house`, makes them all: the roof's kind (gable,
 hip, flat), its pitch and how far it reaches over the walls, the floors, the
 walls' colours, shutters, a balcony, shop windows.
 
-What a style cannot add is a kind of thing: there are two kinds of tree and
-houses, and a palm or a lamp post is new code. A kind the style names no model
-for is drawn by rule.
+A style's trees may be others by place too (`models.groves`, #516): each grove
+is a name, the boxes it lies in, and the kinds that grow there with their
+models. Palms are the first kind (`palm`, with `below`: no palm stands higher
+over the sea than that, metres). A course has the trees of the first grove
+that holds its middle. Which of the trees there are palms is not a style's:
+the world makes palms of the trees of a town and a park and of open ground by
+the sea's shore, and of none in a wood. A style that names no palms has the
+same trees there as anywhere. The boxes are rough: between the 35th parallels
+a town on a plain far from any sea has palms too, as long as it lies low.
+
+In `build.py` the function `palm` makes them: a bare trunk with a bend in it
+and a head of fronds that arch out and hang. Its fronds are leaves, and the
+app leaves them on it the year round. Near, a frond is a closed body (a ridge
+above, a flat face below, an end at the trunk), every face turned outward:
+the line a style draws round its models is their hull, and a sheet of two
+sides, or a face turned inward, is swallowed by it. Far away it is a sheet.
+
+What a style cannot add is a kind of thing: there are three kinds of tree and
+houses, and a cypress or a lamp post is new code. A conifer or a broadleaf the
+style names no model for is drawn by rule; a palm it names none for is a
+broadleaf.
 
 ## Licences
 

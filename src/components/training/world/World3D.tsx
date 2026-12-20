@@ -42,7 +42,7 @@ import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
 import { shadowAim } from "./shadow";
 import { NOT_DRAWN, shadowsStale, teachSecondShadow, type ShadowsDrawn } from "./shadows";
-import { housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
+import { groveAt, housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
 import { falling, flakeScale, weathered, type Falling, type Weather } from "./weather";
 
 /** The modelled rider's parts that are the bike's (#470), by their names. */
@@ -411,12 +411,14 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const middle = points[Math.floor(points.length / 2)];
     const high = points.reduce((sum, p) => sum + p.elevation_m, 0) / points.length;
     const names = style.models && { ...style.models, houses: housesAt(style.models, middle.lat, middle.lon, high) };
+    // And the trees of the grove it lies in (#516): palms, on a warm coast.
+    const grove = style.models ? groveAt(style.models, middle.lat, middle.lon) : undefined;
     const unread = (e: unknown) => {
       // Said where the one who made the style looks; the rider's world is drawn without.
       if (import.meta.env.DEV) console.warn(`The models of the style "${style.id}" are not read: ${errorText(e)}`);
       return null;
     };
-    const models = fetchModels && url && names ? fetchModels(url).then((bytes) => readModels(bytes, names)).catch(unread) : null;
+    const models = fetchModels && url && names ? fetchModels(url).then((bytes) => readModels(bytes, names, grove?.palm)).catch(unread) : null;
     const riderFile = riderUrl();
     if (fetchModels && riderFile) {
       fetchModels(riderFile)
@@ -455,7 +457,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         setFromMap(w.places.source === "osm");
       },
       fetchPlaces === undefined ? appPlaces() : fetchPlaces,
-      { style, models, season: worn, mild },
+      { style, models, season: worn, mild, palms: grove && { below: grove.below } },
     )
       .then((w) => {
         built = w !== null;

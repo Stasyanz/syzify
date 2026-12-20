@@ -377,3 +377,54 @@ it("reads the cyberpunk style's models as built: poles and holograms for the tre
   models.dispose();
   natural.dispose();
 });
+
+it("reads a grove's palms as built, near and far, with leaves that are theirs the year round (#516)", async () => {
+  for (const style of [NATURAL, STYLES.cartoon]) {
+    const names = style.models!;
+    const palm = names.groves![0].palm;
+    const models = await readModels(await builtModels(names.file), names, palm);
+    expect(models.palm.length).toBe(3);
+    for (const model of models.palm) {
+      expect(model.far).not.toBe(model.near);
+      expect(model.far.getAttribute("position").count).toBeLessThan(model.near.getAttribute("position").count);
+      for (const shape of [model.near, model.far]) {
+        // A trunk that is wood and a head that is leaves: more leaf than wood, and both there.
+        const leaf = shape.getAttribute("leaf");
+        let leaves = 0;
+        for (let i = 0; i < leaf.count; i++) leaves += leaf.getX(i);
+        expect(leaves).toBeGreaterThan(leaf.count / 2);
+        expect(leaves).toBeLessThan(leaf.count);
+        // It stands on the ground, 6 m to 11 m tall with its fronds, and no wider than a broadleaf's crown.
+        shape.computeBoundingBox();
+        const box = shape.boundingBox!;
+        expect(box.min.y).toBeCloseTo(0, 3);
+        expect(box.max.y).toBeGreaterThan(6);
+        expect(box.max.y).toBeLessThan(14);
+        expect(Math.max(box.max.x, -box.min.x, box.max.z, -box.min.z)).toBeLessThan(5);
+        // Near, every face is turned outward: no two faces run along an edge the same way. A face turned inward does,
+        // and the line a style draws round a model, its hull, is pushed the wrong way by it.
+        const position = shape.getAttribute("position");
+        const corner = (i: number) => {
+          const at = shape.index ? shape.index.getX(i) : i;
+          return [position.getX(at), position.getY(at), position.getZ(at)].map((v) => Math.round(v * 1e4)).join(",");
+        };
+        const corners = shape.index ? shape.index.count : position.count;
+        const edges = new Map<string, number>();
+        for (let i = 0; i < corners; i += 3) {
+          for (let k = 0; k < 3; k++) {
+            const edge = `${corner(i + k)}>${corner(i + ((k + 1) % 3))}`;
+            edges.set(edge, (edges.get(edge) ?? 0) + 1);
+          }
+        }
+        // Far away a frond is a sheet of two sides, and no line is drawn there.
+        if (shape === model.near) expect([...edges.values()].filter((n) => n > 1).length).toBe(0);
+      }
+    }
+    // No palms asked for, none read: the style's own trees are what they were.
+    const plain = await readModels(await builtModels(names.file), names);
+    expect(plain.palm).toEqual([]);
+    expect(plain.broadleaf.length).toBe(3);
+  }
+  // A palm the file has not is said, as any model.
+  await expect(readModels(await builtModels(NATURAL.models!.file), NATURAL.models!, ["palm_z"])).rejects.toThrow('no model "palm_z" in natural.glb');
+});

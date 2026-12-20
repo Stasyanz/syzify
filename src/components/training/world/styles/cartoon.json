@@ -220,6 +220,19 @@
     "file": "cartoon.glb",
     "conifer": ["toon_fir_a", "toon_fir_b", "toon_fir_c"],
     "broadleaf": ["toon_tree_a", "toon_tree_b", "toon_tree_c"],
+    "groves": [
+      {
+        "name": "warm coast",
+        "within": [
+          [-35.0, 35.0, -180.0, 180.0],
+          [35.0, 44.5, -10.0, 12.0],
+          [35.0, 43.6, 12.0, 20.0],
+          [35.0, 41.5, 20.0, 37.0]
+        ],
+        "below": 200,
+        "palm": ["toon_palm_a", "toon_palm_b", "toon_palm_c"]
+      }
+    ],
     "houses": [
       "toon_cottage",
       "toon_two",

@@ -1154,3 +1154,72 @@ it("lays snow on the road where it lies on the ground about it, in the colour of
   expect(between).toBeCloseTo((a + c) / 2, 5);
   expect(a).toBeCloseTo(Array.from(roadsOf(high)[0].geometry.getAttribute("snow").array)[4], 5);
 });
+
+it("draws a warm coast's palms with the grove's models, the same the year round, and as broadleaves where the style has none (#516)", async () => {
+  const names = NATURAL.models!;
+  const read = async (palm: string[]) => readModels(await builtModels(names.file), names, palm);
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
+  const counted = (world: World, shapes: Set<unknown>) => instanced(world).filter((mesh) => shapes.has(mesh.geometry)).reduce((sum, mesh) => sum + mesh.count, 0);
+  const nearOf = (models: Awaited<ReturnType<typeof read>>, kind: "palm" | "broadleaf" | "conifer") => new Set<unknown>(models[kind].map((m) => m.near));
+
+  // No palms grow about the course: none drawn, though the style has the models.
+  const withPalms = await read(names.groves![0].palm);
+  const north = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(withPalms) }))!;
+  expect(counted(north, nearOf(withPalms, "palm"))).toBe(0);
+  const broadleaves = counted(north, nearOf(withPalms, "broadleaf"));
+  const conifers = counted(north, nearOf(withPalms, "conifer"));
+  expect(broadleaves + conifers).toBe(north.stats.trees);
+  north.dispose();
+
+  // They grow, up to 600 m: the village's trees and the park's are palms, in two details as the rest.
+  const models = await read(names.groves![0].palm);
+  const warm = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(models), palms: { below: 600 } }))!;
+  const palms = counted(warm, nearOf(models, "palm"));
+  // Each of the grove's palms is drawn somewhere, not one of them everywhere.
+  expect(models.palm.map((m) => counted(warm, new Set<unknown>([m.near])) > 0)).toEqual([true, true, true]);
+  expect(palms).toBeGreaterThan(0);
+  expect(counted(warm, new Set<unknown>(models.palm.map((m) => m.far)))).toBe(palms);
+  // The same trees as before: a palm stands where a broadleaf or a conifer stood.
+  expect(warm.stats.trees).toBe(north.stats.trees);
+  expect(palms + counted(warm, nearOf(models, "broadleaf")) + counted(warm, nearOf(models, "conifer"))).toBe(warm.stats.trees);
+  expect(counted(warm, nearOf(models, "broadleaf"))).toBeLessThan(broadleaves);
+  // They cast shadows and take none, as trees do.
+  const palmMeshes = instanced(warm).filter((mesh) => nearOf(models, "palm").has(mesh.geometry));
+  expect(palmMeshes.every((mesh) => mesh.castShadow && !mesh.receiveShadow)).toBe(true);
+  const tints = (world: World, of: Set<unknown>) => {
+    const c = new Color();
+    return instanced(world).filter((mesh) => of.has(mesh.geometry)).flatMap((mesh) => Array.from({ length: mesh.count }, (_, i) => (mesh.getColorAt(i, c), c.toArray().map((v) => Math.round(v * 1e4)))));
+  };
+  const summer = tints(warm, nearOf(models, "palm"));
+  expect(summer.length).toBe(palms);
+  warm.dispose();
+
+  // Too high for them: none.
+  const high = await read(names.groves![0].palm);
+  const cool = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(high), palms: { below: 200 } }))!;
+  expect(counted(cool, nearOf(high, "palm"))).toBe(0);
+  cool.dispose();
+
+  // A style with no palm to draw: the palms are broadleaves as the rest.
+  const none = await read([]);
+  const plain = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(none), palms: { below: 600 } }))!;
+  expect(counted(plain, nearOf(none, "broadleaf")) + counted(plain, nearOf(none, "conifer"))).toBe(plain.stats.trees);
+  expect(counted(plain, nearOf(none, "broadleaf"))).toBeGreaterThan(counted(warm, nearOf(models, "broadleaf")));
+  plain.dispose();
+
+  // Autumn: a palm's leaves do not turn: the models themselves, in the summer's own tints; the broadleaves' do.
+  const turned = await read(names.groves![0].palm);
+  const autumn = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(turned), palms: { below: 600 }, season: "autumn" }))!;
+  expect(counted(autumn, nearOf(turned, "palm"))).toBe(palms);
+  expect(tints(autumn, nearOf(turned, "palm"))).toEqual(summer);
+  expect(counted(autumn, nearOf(turned, "broadleaf"))).toBe(0);
+  autumn.dispose();
+  // Winter: they keep their fronds, and no frost lies on them: the models themselves again, while the
+  // conifers are shapes of their own under the snow.
+  const cold = await read(names.groves![0].palm);
+  const winter = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL, models: Promise.resolve(cold), palms: { below: 600 }, season: "winter" }))!;
+  expect(counted(winter, nearOf(cold, "palm"))).toBe(palms);
+  expect(tints(winter, nearOf(cold, "palm"))).toEqual(summer);
+  expect(counted(winter, nearOf(cold, "conifer"))).toBe(0);
+  winter.dispose();
+});

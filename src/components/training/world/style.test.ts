@@ -1,6 +1,6 @@
 import { Color } from "three";
 import { expect, it } from "vitest";
-import { NATURAL, STYLES, modelsUrl, riderUrl, styleFaults, styleOf, type Style, housesAt } from "./style";
+import { NATURAL, STYLES, modelsUrl, riderUrl, styleFaults, styleOf, type Style, groveAt, housesAt } from "./style";
 import { en } from "../../../locales/en";
 import { it as italian } from "../../../locales/it";
 import { ru } from "../../../locales/ru";
@@ -127,6 +127,16 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["models.town", { from: "9", houses: ["a"] }],
     ["models.town", { from: 9, houses: [] }],
     ["models.town", { from: 9, houses: "a" }],
+    ["models.groves", "coast"],
+    ["models.groves.0", null],
+    ["models.groves.0", { within: [[0, 1, 0, 1]], below: 1, palm: ["a"] }],
+    ["models.groves.0", { name: "a", within: [], below: 1, palm: ["a"] }],
+    ["models.groves.0", { name: "a", within: [[1, 1, 0, 1]], below: 1, palm: ["a"] }],
+    ["models.groves.0", { name: "a", within: [[0, 1, 0, 1]], palm: ["a"] }],
+    ["models.groves.0", { name: "a", within: [[0, 1, 0, 1]], below: "1", palm: ["a"] }],
+    ["models.groves.0", { name: "a", within: [[0, 1, 0, 1]], below: 1 }],
+    ["models.groves.0", { name: "a", within: [[0, 1, 0, 1]], below: 1, palm: [] }],
+    ["models.groves.0", { name: "a", within: [[0, 1, 0, 1]], below: 1, palm: [1] }],
     ["models.regions", "alpine"],
     ["models.regions.0", null],
     ["models.regions.0", { within: [[0, 1, 0, 1]], houses: ["a"] }],
@@ -365,4 +375,26 @@ it("has roads whose paint is told from their asphalt by its light: the shader's 
     expect(lit(style.road.asphalt), name).toBeLessThan(0.3);
     expect(lit(style.road.line), name).toBeGreaterThan(0.55);
   }
+});
+
+it("gives a course the trees of the grove it lies in: palms on a warm coast, none elsewhere (#516)", () => {
+  const palms = (lat: number, lon: number, of = NATURAL.models!) => groveAt(of, lat, lon)?.palm ?? null;
+  const own = ["palm_a", "palm_b", "palm_c"];
+  // The Mediterranean's shores, north and south, and the lands between the 35th parallels all round the earth.
+  for (const [lat, lon] of [[36.7, -4.4], [43.7, 7.3], [39.6, 2.9], [37.9, 23.7], [36.9, 30.7], [43.5, 16.4], [41.0, 29.0], [28.1, -15.4], [25.8, -80.2], [-33.9, 18.4], [1.3, 103.8]]) expect([lat, lon, palms(lat, lon)]).toEqual([lat, lon, own]);
+  // North of them none: nor west and east of the Mediterranean's box at its latitudes.
+  // Nor on the plains behind the Adriatic and the Black Sea, low as they lie.
+  for (const [lat, lon] of [[45, 7], [52.4, 4.9], [59.9, 10.8], [40.7, -74], [37.8, -122.4], [40, 45], [-41.3, 174.8], [44.4, 26.1], [43.2, 27.9], [41.7, 26.6], [44.0, 15.0]]) expect([lat, lon, palms(lat, lon)]).toEqual([lat, lon, null]);
+  // They grow low: the world is told how low.
+  expect(groveAt(NATURAL.models!, 36.7, -4.4)!.below).toBe(200);
+  // The cartoon style has palms of its own in the same places; a style with no groves has none anywhere.
+  expect(palms(36.7, -4.4, STYLES.cartoon.models!)).toEqual(["toon_palm_a", "toon_palm_b", "toon_palm_c"]);
+  expect(palms(59.9, 10.8, STYLES.cartoon.models!)).toBeNull();
+  expect(STYLES.cyberpunk.models!.groves).toBeUndefined();
+  expect(palms(36.7, -4.4, STYLES.cyberpunk.models!)).toBeNull();
+  // The cartoon style's grove lies where the natural one's does.
+  expect(STYLES.cartoon.models!.groves![0].within).toEqual(NATURAL.models!.groves![0].within);
+  // The first grove that holds a course is its.
+  const two = { ...NATURAL.models!, groves: [{ name: "a", within: [[0, 10, 0, 10]] as [number, number, number, number][], below: 5, palm: ["a"] }, { name: "b", within: [[0, 20, 0, 20]] as [number, number, number, number][], below: 9, palm: ["b"] }] };
+  expect([palms(5, 5, two), palms(15, 15, two), palms(25, 25, two)]).toEqual([["a"], ["b"], null]);
 });

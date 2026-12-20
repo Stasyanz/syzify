@@ -992,6 +992,24 @@ it("reads a style's models from where they are served, and builds without them w
   expect(await longs([[46.5, 11.8, 0], [46.5, 11.801, 0], [46.5, 11.802, 1800]])).toEqual(alpine);
   expect(await longs([[46.5, 11.8, 0], [46.5, 11.801, 1790], [46.5, 11.802, 0]])).toEqual(own);
   expect(await longs([[59.9, 10.8, 100], [59.9, 10.801, 100]])).toEqual([9, 10.5, 12, 15, 16, 14, 18, 22]);
+  // And the trees of the grove it lies in (#516): palms on a warm coast, with how low they grow told to the
+  // world; in the north none of either.
+  const grove = async (lat: number, lon: number) => {
+    const course: CourseSample[] = [0, 1].map((i) => ({ distance_m: i * 100, lat, lon: lon + i * 0.001, elevation_m: 10, grade_pct: 0 }));
+    const read = (await at({ fetchModels: mine, points: course }))!;
+    return [read.palm.length, (asked.mock.lastCall![6] as { palms?: unknown }).palms];
+  };
+  expect(await grove(36.7, -4.4)).toEqual([3, { below: 200 }]);
+  expect(await grove(59.9, 10.8)).toEqual([0, undefined]);
+  // How low is the grove's to say.
+  const low = { ...NATURAL, models: { ...NATURAL.models!, groves: [{ ...NATURAL.models!.groves![0], below: 120 }] } };
+  await at({ fetchModels: mine, style: low, points: [0, 1].map((i) => ({ distance_m: i * 100, lat: 36.7, lon: -4.4 + i * 0.001, elevation_m: 10, grade_pct: 0 })) });
+  expect((asked.mock.lastCall![6] as { palms?: unknown }).palms).toEqual({ below: 120 });
+  // A style with no models has no groves to tell of.
+  h.modelsUrl = null;
+  await at({ fetchModels: mine, look: "natural", style: { ...NATURAL, models: undefined }, points: [0, 1].map((i) => ({ distance_m: i * 100, lat: 36.7, lon: -4.4 + i * 0.001, elevation_m: 10, grade_pct: 0 })) });
+  expect((asked.mock.lastCall![6] as { palms?: unknown }).palms).toBeUndefined();
+  h.modelsUrl = "/assets/natural-1a2b.glb";
   mine.mockClear();
   await at({ fetchModels: mine });
   // A style that names no models, and a view told to draw by rule.

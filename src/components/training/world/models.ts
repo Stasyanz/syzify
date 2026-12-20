@@ -24,6 +24,8 @@ export interface HouseModel extends Model {
 export interface Models {
   conifer: Model[];
   broadleaf: Model[];
+  /** The palms of the grove the course lies in (#516); none where it lies in none. */
+  palm: Model[];
   houses: HouseModel[];
   dispose(): void;
 }
@@ -67,8 +69,9 @@ function shapeOf(mesh: Mesh): BufferGeometry {
 }
 
 /** Read a style's models from the bytes of its file (binary glTF). Throws
- * if the file is none, or lacks a model the style names. */
-export async function readModels(bytes: ArrayBuffer, names: StyleModels): Promise<Models> {
+ * if the file is none, or lacks a model the style names. `palm` are the
+ * palms of the course's grove, if it lies in one. */
+export async function readModels(bytes: ArrayBuffer, names: StyleModels, palm: string[] = []): Promise<Models> {
   const gltf = await new GLTFLoader().parseAsync(bytes, "");
   const shapes = new Map<string, BufferGeometry>();
   gltf.scene.traverse((node: Object3D) => {
@@ -97,6 +100,7 @@ export async function readModels(bytes: ArrayBuffer, names: StyleModels): Promis
   return {
     conifer: names.conifer.map(model),
     broadleaf: names.broadleaf.map(model),
+    palm: palm.map(model),
     houses: [...names.houses.map(house), ...(names.town?.houses ?? []).map((name) => ({ ...house(name), from: names.town!.from }))],
     dispose: free,
   };

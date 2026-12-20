@@ -417,3 +417,94 @@ it("tells how much snow lies at a place, as the ground is coloured by it: the ro
   expect(bare.some((c, k) => Math.abs(c - NATURAL.ground.snow[k]) > 0.2)).toBe(true);
   half.forEach((c, k) => expect(c).toBeCloseTo((none[k] + NATURAL.ground.snow[k]) / 2, 5));
 });
+
+it("makes palms of a warm coast's trees: in a town and a park, none in a wood, none high up, none where none grow (#516)", () => {
+  const trees = (cover: Cover, palms: { below: number } | null, height = 20) => {
+    const { ground } = world(height, height);
+    ground.places = placesOf(cover);
+    ground.palms = palms;
+    const out = [];
+    for (let cx = -40; cx < 40; cx++) for (let cz = 10; cz < 70; cz++) out.push(treeIn(cx, cz, ground));
+    return out.filter((t) => t !== null);
+  };
+  const share = (of: ReturnType<typeof trees>) => of.filter((t) => t.palm).length / of.length;
+  const warm = { below: 200 };
+  // Six in ten of a town's trees and of a park's.
+  const town = trees(Cover.Town, warm);
+  expect(town.length).toBeGreaterThan(300);
+  expect(share(town)).toBeGreaterThan(0.55);
+  expect(share(town)).toBeLessThan(0.65);
+  expect(share(trees(Cover.Park, warm))).toBeGreaterThan(0.5);
+  // A palm is no conifer, and the rest of the trees are what they were.
+  expect(town.some((t) => t.palm && t.conifer)).toBe(false);
+  expect(town.some((t) => !t.palm && t.conifer)).toBe(true);
+  // The same trees stand where they stood with no palms: only what they are has changed.
+  const cold = trees(Cover.Town, null);
+  expect(cold.map((t) => [t.x, t.z, t.scale])).toEqual(town.map((t) => [t.x, t.z, t.scale]));
+  expect(cold.some((t) => "palm" in t)).toBe(false);
+  // Not in a wood nor a marsh, and not on open ground far from any sea.
+  for (const cover of [Cover.Wood, Cover.Wetland, Cover.None, Cover.Meadow, Cover.Scrub]) expect([cover, share(trees(cover, warm))]).toEqual([cover, 0]);
+  // No higher than the grove's palms grow: to the metre.
+  expect(share(trees(Cover.Town, warm, 150))).toBeGreaterThan(0.5);
+  expect(share(trees(Cover.Town, warm, 260))).toBe(0);
+  expect(share(trees(Cover.Town, { below: 300 }, 260))).toBeGreaterThan(0.5);
+});
+
+it("makes palms of the trees by the sea's shore on open ground, and of none farther in (#516)", () => {
+  // Land at 20 m, and the terrain's sea from 300 m south of the road on.
+  const zoom = 13;
+  const metres = (40_075_016.7 * Math.cos((45 * Math.PI) / 180)) / 2 ** zoom / TILE;
+  const row = Math.floor((tileY(45, zoom) % 1) * TILE) + Math.round(300 / metres);
+  const heights = new Float32Array(TILE * TILE).fill(20);
+  heights.fill(0, row * TILE);
+  const near = new HeightField(zoom, f);
+  near.set(Math.floor(tileX(7, zoom)), Math.floor(tileY(45, zoom)), heights);
+  const pts: CourseSample[] = [-400, 400].map((x, i) => ({ distance_m: i * 800, lat: toLat(f, 0), lon: toLon(f, x), elevation_m: 20, grade_pct: 0 }));
+  const road = layRoad(pts, f);
+  const ground = new Ground(near, flat(10, 20), road, new RoadIndex(road));
+  // The shore is where the tile has it, to a pixel or two.
+  expect(ground.terrain(0, 200)).toBeCloseTo(20, 1);
+  expect(ground.terrain(0, 400)).toBeCloseTo(0, 1);
+  // The sea is looked for at 100 m and at 200 m round a place.
+  expect(ground.shoreNear(0, 0, 200)).toBe(false);
+  expect(ground.shoreNear(0, 80, 200)).toBe(false);
+  expect(ground.shoreNear(0, 130, 200)).toBe(true);
+  expect(ground.shoreNear(0, 230, 200)).toBe(true);
+  expect(ground.shoreNear(0, -300, 200)).toBe(false);
+  ground.places = placesOf(Cover.Scrub);
+  ground.palms = { below: 200 };
+  const trees = [];
+  for (let cx = -40; cx < 40; cx++) for (let cz = -30; cz < 26; cz++) trees.push(treeIn(cx, cz, ground));
+  const planted = trees.filter((t) => t !== null);
+  const by = planted.filter((t) => t.z > 140);
+  const inland = planted.filter((t) => t.z < 70);
+  expect(by.length).toBeGreaterThan(100);
+  expect(inland.length).toBeGreaterThan(100);
+  // Three in four of a seafront's trees; behind it none.
+  expect(by.filter((t) => t.palm).length / by.length).toBeGreaterThan(0.72);
+  expect(by.filter((t) => t.palm).length / by.length).toBeLessThan(0.81);
+  expect(inland.some((t) => t.palm)).toBe(false);
+  // A wood by the sea is a wood, and a marsh a marsh: no palms in either, the shore or no.
+  for (const cover of [Cover.Wood, Cover.Wetland]) {
+    ground.places = placesOf(cover);
+    const there = [];
+    for (let cx = -40; cx < 40; cx++) for (let cz = 13; cz < 26; cz++) there.push(treeIn(cx, cz, ground));
+    const stood = there.filter((t) => t !== null);
+    expect(stood.length).toBeGreaterThan(50);
+    expect([cover, stood.some((t) => t.palm)]).toEqual([cover, false]);
+  }
+  // A town by the sea has a town's share of them, not a seafront's.
+  ground.places = placesOf(Cover.Town);
+  const front = [];
+  for (let cx = -120; cx < 120; cx++) for (let cz = 13; cz < 26; cz++) front.push(treeIn(cx, cz, ground));
+  const lived = front.filter((t) => t !== null);
+  expect(lived.length).toBeGreaterThan(150);
+  expect(lived.filter((t) => t.palm).length / lived.length).toBeLessThan(0.69);
+  // Where the places are not known the shore alone tells.
+  ground.places = null;
+  const bare = [];
+  for (let cx = -40; cx < 40; cx++) for (let cz = -30; cz < 26; cz++) bare.push(treeIn(cx, cz, ground));
+  const alone = bare.filter((t) => t !== null);
+  expect(alone.some((t) => t.palm && t.z > 140)).toBe(true);
+  expect(alone.some((t) => t.palm && t.z < 70)).toBe(false);
+});

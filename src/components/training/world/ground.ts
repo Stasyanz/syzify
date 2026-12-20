@@ -76,6 +76,8 @@ export class Ground {
   palette: GroundPalette = NATURAL.ground;
   /** Where snow lies: the season's. */
   snow: Snow = SNOW;
+  /** Palms grow about this course, no higher than this over the sea, metres (#516); null where none grow. */
+  palms: { below: number } | null = null;
 
   constructor(
     private near: HeightField,
@@ -99,6 +101,18 @@ export class Ground {
    * Where no tile came nothing is known, and nothing is the sea. */
   private flatSea(x: number, z: number): boolean {
     return this.known(x, z) && Math.abs(this.terrain(x, z)) < SEA_FLAT;
+  }
+
+  /** Whether the terrain's sea is within `reach` metres of a place: looked
+   * for at eight points round it, near and far. */
+  shoreNear(x: number, z: number, reach: number): boolean {
+    for (const far of [reach / 2, reach]) {
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        if (this.flatSea(x + Math.cos(a) * far, z + Math.sin(a) * far)) return true;
+      }
+    }
+    return false;
   }
 
   /** Whether a tile of the terrain came for a place. */
@@ -268,6 +282,8 @@ export interface Tree {
   z: number;
   /** A conifer; else a broadleaf. */
   conifer: boolean;
+  /** A broadleaf that is a palm (#516): of a warm coast's seafronts and towns. */
+  palm?: boolean;
   /** Its size against the model's. */
   scale: number;
   /** Its turn about the trunk, radians. */
@@ -298,6 +314,22 @@ const TREES: Record<Cover, number> = {
   [Cover.Water]: 0,
 };
 
+/** A palm stands no farther from the sea than this, metres, unless in a town or a park. */
+const PALM_SHORE = 200;
+/** The share of the trees that are palms: of a town's and a park's, and of a seafront's. */
+const PALMS = { town: 0.6, shore: 0.75 };
+
+/** Whether the tree of the cell (`cx`, `cz`), `y` high on ground that
+ * `cover` covers, is a palm (#516). Where palms grow at all, and low
+ * enough over the sea: in a town and a park, and by the sea's shore on
+ * open ground. Not in a wood, and not on a hill behind the coast. */
+function palmHere(cx: number, cz: number, x: number, z: number, y: number, cover: Cover | undefined, ground: Ground): boolean {
+  const grows = ground.palms;
+  if (!grows || y > grows.below || cover === Cover.Wood || cover === Cover.Wetland) return false;
+  const share = cover === Cover.Town || cover === Cover.Park ? PALMS.town : ground.shoreNear(x, z, PALM_SHORE) ? PALMS.shore : 0;
+  return hash2(cx + 61, cz - 19) < share;
+}
+
 /** The tree of the cell (`cx`, `cz`), if the rule plants one: woods in
  * patches, none on a steep slope, by the road, in the sea or above the tree
  * line; conifers take over with height. That is the terrain's own rule of
@@ -318,11 +350,13 @@ export function treeIn(cx: number, cz: number, ground: Ground): Tree | null {
   const high = places?.mapped(x, z) ? 0 : smoothstep(TREE_THIN, TREE_LINE, spot.y);
   if (hash2(cx + 91, cz - 37) < high) return null;
   const pick = hash2(cx - 13, cz + 57);
+  const palm = palmHere(cx, cz, x, z, spot.y, cover, ground);
   return {
     x,
     y: spot.y - 0.3,
     z,
-    conifer: pick < lerp(0.15, 0.95, smoothstep(500, 1400, spot.y)),
+    conifer: !palm && pick < lerp(0.15, 0.95, smoothstep(500, 1400, spot.y)),
+    ...(palm ? { palm } : {}),
     scale: 0.7 + hash2(cx + 5, cz + 9) * 0.8,
     turn: hash2(cx - 8, cz - 3) * Math.PI * 2,
     shade: hash2(cx + 23, cz + 41),
