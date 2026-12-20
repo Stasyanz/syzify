@@ -444,6 +444,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
           if (import.meta.env.DEV) console.warn(`The rider's model is not read: ${errorText(e)}`);
         });
     }
+    // Where the rider is on the course: the world is built from there (#508). The first piece is chosen before
+    // the first frame, so the place is the ride's own already: a world built anew (another style, another
+    // season) starts where the rider is, not at the course's start.
+    let riderAt = riderDistance(report.current.distance, report.current.speed, report.current.at, performance.now(), window.finish);
     buildWorld(
       points,
       fetchTile,
@@ -458,6 +462,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       },
       fetchPlaces === undefined ? appPlaces() : fetchPlaces,
       { style, models, season: worn, mild, palms: grove && { below: grove.below } },
+      () => riderAt,
     )
       .then((w) => {
         built = w !== null;
@@ -511,6 +516,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       // The road mirrors the sky at its edge: the colour the fog has.
       rainClock = (rainClock + dt) % RAIN_ROUND;
       world.wet(damp, horizon, drops, rainClock);
+      riderAt = d;
       const here = placeAt(road, d);
       const ahead = placeAt(road, d + AIM_AHEAD);
       let ax = ahead.x - here.x;
@@ -632,7 +638,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         note.current.textContent =
           `${((recentFrames * 1000) / recent).toFixed(0)} fps · ${info.calls} calls · ${(info.triangles / 1000).toFixed(0)}k tris · script ${spent.toFixed(1)} ms\n` +
           `${s.roadKm.toFixed(1)} km · ${s.chunks} chunks · ${s.squares} squares · ${(s.triangles / 1e6).toFixed(2)}M tris · ${s.trees} trees · ${s.tiles} tiles\n` +
-          `tiles ${s.tilesMs.toFixed(0)} ms · meshes ${built ? `${s.meshMs.toFixed(0)} ms` : "building…"}` +
+          `tiles ${s.tilesMs.toFixed(0)} ms · ready ${s.readyMs.toFixed(0)} ms · meshes ${built ? `${s.meshMs.toFixed(0)} ms` : "building…"}` +
           (flying ? `\nflight ${((d - window.start) / 1000).toFixed(1)} km` : "");
         said = now;
         recent = 0;

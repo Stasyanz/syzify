@@ -5,7 +5,7 @@ import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground, snowAlong, type Tree } from "./ground";
 import { INK, inkMaterial, inked, inkedInstances } from "./ink";
 import { lampsAlong, type Lamps } from "./lamps";
-import { leavesIn, rootsAround } from "./grid";
+import { ROOT, leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
 import { blockMaterial, buildingBlocks, type Panes } from "./buildings";
 import { fitHouse, houses, type Fit } from "./houses";
@@ -13,7 +13,7 @@ import type { Model, Models } from "./models";
 import { bared, frosted, recoloured, type Season } from "./seasons";
 import { NATURAL, styleFaults, type Style } from "./style";
 import { CORRIDOR, FAR_MARGIN, SEA_SHEET, farHills, gridTile, modelMaterial, plant, roadChunk, roadMaterial, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, type Wet } from "./meshes";
-import { RoadIndex, STEP, layRoad, settle, type Road } from "./road";
+import { RoadIndex, STEP, layRoad, placeAt, settle, type Road } from "./road";
 import { ownRuns, valueAt } from "./twins";
 
 /** The terrain's zoom by the road (about 13 m a pixel at 45°) and far away. */
@@ -36,6 +36,8 @@ const DETAIL_HOUSES = 250;
 export interface BuildStats {
   tiles: number;
   tilesMs: number;
+  /** From the build's start to the world being ready to ride: the tiles, then the road, the ground and the places read. */
+  readyMs: number;
   /** The far hills, then every chunk's ground, road and trees. */
   meshMs: number;
   triangles: number;
@@ -99,15 +101,33 @@ interface Piece {
   view: number;
 }
 
+/** A piece of the world yet to be built: the middle of the square it is in, half the square's side, and the
+ * building of it (false: there was nothing to build). `done`: built already, with a piece that stands on it. */
+interface Job {
+  x: number;
+  z: number;
+  half: number;
+  done?: boolean;
+  run: () => boolean;
+}
+
+/** The ground is built under a piece this far round it, metres: the verge's reach. */
+const UNDER = 20;
+
+/** The world is built first about the place this far ahead of the rider, metres: the camera looks ahead. */
+const LOOK_AHEAD = 150;
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 /** The world along `points` (#434): the terrain's tiles, the road, the
  * ground cut and filled under it, trees by rule. It grows chunk by chunk
- * from the course's start, a frame's worth at a time, into `world.group`;
+ * a frame's worth at a time, into `world.group`;
  * `ready` is called once the road and the terrain stand, before the meshes.
  * `gone` stops it (the view closed). `fetchPlaces` brings what stands
  * where from the map (#436); without it, or where it brings nothing, the
- * terrain alone tells. `look` says what it is drawn with (#437). */
+ * terrain alone tells. `look` says what it is drawn with (#437). `rider`
+ * tells where on the course the rider is now, metres: the world is built
+ * from there outward, so the road under the wheels is there first however
+ * long the course and wherever on it the ride starts (#508). */
 export async function buildWorld(
   points: CourseSample[],
   fetchTile: TileFetch,
@@ -116,6 +136,7 @@ export async function buildWorld(
   ready: (world: World) => void,
   fetchPlacesTile: PlacesFetch | null = null,
   look: WorldLook = {},
+  rider: () => number = () => points[0].distance_m,
 ): Promise<World | null> {
   const style = look.style ?? NATURAL;
   // Models that cannot be read are done without.
@@ -272,7 +293,7 @@ export async function buildWorld(
     pieces.push({ near, far, line, x: sphere.center.x, z: sphere.center.z, radius: sphere.radius, detail, view });
     stats.triangles += (triangles(model.near) + (line ? triangles(line.geometry) : 0)) * near.count;
   };
-  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, houses: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
+  const stats: BuildStats = { tiles: nearCame + farCame, tilesMs, readyMs: 0, meshMs: 0, triangles: 0, trees: 0, chunks: 0, squares: 0, buildings: 0, houses: 0, placeTiles: placesCame.length, roadKm: (road.n * 5) / 1000 };
   const add = (g: BufferGeometry, material: MeshLambertMaterial) => {
     geometries.push(g);
     stats.triangles += g.index!.count / 3;
@@ -323,6 +344,7 @@ export async function buildWorld(
       inkMat?.dispose();
     },
   };
+  stats.readyMs = performance.now() - t0;
   ready(world);
   group.add(lamps.group);
 
@@ -336,17 +358,40 @@ export async function buildWorld(
     mark = performance.now();
   };
   add(farHills(road, ground), groundMat);
-  // The ground, from the road's start outward.
-  for (const root of rootsAround(road, CORRIDOR)) {
-    const leaves = leavesIn(root.x, root.z, index, CORRIDOR);
-    if (leaves.length === 0) continue;
-    add(gridTile(leaves, ground, index), groundMat);
-    stats.squares += leaves.length;
-    await pause();
-    if (gone()) {
-      world.dispose();
-      return null;
+  // What is left to build, each piece with the place it is at: the nearest to the rider is built first (#508).
+  const jobs: Job[] = [];
+  // The ground's squares by where they are: a stretch of the road and a block of buildings bring the ground
+  // under them, which may be a square farther off than they are.
+  const grounds = new Map<string, Job>();
+  const build = (job: Job): boolean => {
+    if (job.done) return false;
+    job.done = true;
+    return job.run();
+  };
+  /** Builds the ground under a point and `UNDER` round it, if it is not built. */
+  const groundUnder = (x: number, z: number) => {
+    for (const dx of [-UNDER, UNDER]) {
+      for (const dz of [-UNDER, UNDER]) {
+        // There is a square: the squares reach `CORRIDOR` from the road, and nothing built is that far from it.
+        build(grounds.get(`${Math.floor((x + dx) / ROOT)}/${Math.floor((z + dz) / ROOT)}`)!);
+      }
     }
+  };
+  for (const root of rootsAround(road, CORRIDOR)) {
+    const job: Job = {
+      x: root.x + ROOT / 2,
+      z: root.z + ROOT / 2,
+      half: ROOT / 2,
+      run: () => {
+        const leaves = leavesIn(root.x, root.z, index, CORRIDOR);
+        if (leaves.length === 0) return false;
+        add(gridTile(leaves, ground, index), groundMat);
+        stats.squares += leaves.length;
+        return true;
+      },
+    };
+    jobs.push(job);
+    grounds.set(`${root.x / ROOT}/${root.z / ROOT}`, job);
   }
   // The buildings, in pieces: one out of the camera's sight is not drawn.
   const blocks = new Map<string, Building[]>();
@@ -356,63 +401,98 @@ export async function buildWorld(
   }
   const heightAt = (x: number, z: number) => ground.height(x, z);
   for (const block of blocks.values()) {
-    // A building that one of the style's houses fits is drawn as it; the
-    // rest (a hall, a row, a tower) as plain blocks.
-    const fits: Fit[][] = (models?.houses ?? []).map(() => []);
-    const plain: Building[] = [];
-    for (const building of block) {
-      const fit = models ? fitHouse(building, models.houses) : null;
-      if (fit) fits[fit.model].push(fit);
-      else plain.push(building);
-    }
-    fits.forEach((of, i) => {
-      if (of.length === 0) return;
-      const model = models!.houses[i];
-      stand(model, (shape) => houses(shape, model, houseMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
-      stats.houses += of.length;
+    jobs.push({
+      x: (Math.floor(block[0].ring[0] / BLOCK) + 0.5) * BLOCK,
+      z: (Math.floor(block[0].ring[1] / BLOCK) + 0.5) * BLOCK,
+      half: BLOCK / 2,
+      run: () => {
+        for (const building of block) groundUnder(building.ring[0], building.ring[1]);
+        // A building that one of the style's houses fits is drawn as it; the
+        // rest (a hall, a row, a tower) as plain blocks.
+        const fits: Fit[][] = (models?.houses ?? []).map(() => []);
+        const plain: Building[] = [];
+        for (const building of block) {
+          const fit = models ? fitHouse(building, models.houses) : null;
+          if (fit) fits[fit.model].push(fit);
+          else plain.push(building);
+        }
+        fits.forEach((of, i) => {
+          if (of.length === 0) return;
+          const model = models!.houses[i];
+          stand(model, (shape) => houses(shape, model, houseMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
+          stats.houses += of.length;
+        });
+        if (plain.length > 0) {
+          const shape = buildingBlocks(plain, heightAt, style.buildings);
+          const mesh = add(shape, blockMat);
+          mesh.castShadow = true;
+          // The style's line round them near the camera (#440), as round its houses.
+          if (inkMat) {
+            const hull = inked(shape, style.ink!.width);
+            const line = new Mesh(hull, inkMat);
+            line.name = INK;
+            line.matrixAutoUpdate = false;
+            mesh.add(line);
+            geometries.push(hull);
+            stats.triangles += triangles(hull);
+            shape.computeBoundingSphere();
+            const { center, radius } = shape.boundingSphere!;
+            pieces.push({ near: mesh, far: null, line, x: center.x, z: center.z, radius, detail: DETAIL_HOUSES, view: Infinity });
+          }
+        }
+        stats.buildings += block.length;
+        return true;
+      },
     });
-    if (plain.length > 0) {
-      const shape = buildingBlocks(plain, heightAt, style.buildings);
-      const mesh = add(shape, blockMat);
-      mesh.castShadow = true;
-      // The style's line round them near the camera (#440), as round its houses.
-      if (inkMat) {
-        const hull = inked(shape, style.ink!.width);
-        const line = new Mesh(hull, inkMat);
-        line.name = INK;
-        line.matrixAutoUpdate = false;
-        mesh.add(line);
-        geometries.push(hull);
-        stats.triangles += triangles(hull);
-        shape.computeBoundingSphere();
-        const { center, radius } = shape.boundingSphere!;
-        pieces.push({ near: mesh, far: null, line, x: center.x, z: center.z, radius, detail: DETAIL_HOUSES, view: Infinity });
-      }
-    }
-    stats.buildings += block.length;
-    await pause();
-    if (gone()) {
-      world.dispose();
-      return null;
-    }
   }
   const seen = new Set<number>();
   for (let s0 = 0; s0 < road.n - 1; s0 += CHUNK) {
     const s1 = Math.min(road.n - 1, s0 + CHUNK);
-    // Not where the course is on an earlier pass's line: that pass's road is there (#476).
-    for (const [from, to] of ownRuns(road.joined, s0, s1)) {
-      add(vergeChunk(road, ground, from, to), groundMat);
-      add(roadChunk(road, from, to, snowed), roadMat);
+    const middle = (s0 + s1) >> 1;
+    jobs.push({
+      x: road.x[middle],
+      z: road.z[middle],
+      half: 0,
+      run: () => {
+        for (let s = s0; s <= s1; s++) groundUnder(road.x[s], road.z[s]);
+        // Not where the course is on an earlier pass's line: that pass's road is there (#476).
+        for (const [from, to] of ownRuns(road.joined, s0, s1)) {
+          add(vergeChunk(road, ground, from, to), groundMat);
+          add(roadChunk(road, from, to, snowed), roadMat);
+        }
+        const trees = treesBeside(road, ground, s0, s1, seen);
+        for (const kinds of [conifers, broadleaves, palms]) {
+          kinds.forEach((model, variant) => {
+            const kind = trees.filter((t) => drawnAs(t) === kinds && variantOf(t, kinds.length) === variant);
+            if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint, kinds === broadleaves ? leaves : null), DETAIL_TREES, TREE_VIEW);
+          });
+        }
+        stats.trees += trees.length;
+        stats.chunks++;
+        return true;
+      },
+    });
+  }
+  while (jobs.length > 0) {
+    // Where the rider looks: a little ahead of where they are now, not where they were when the build began.
+    // (Told nothing sensible, from the course's start.)
+    const at = rider();
+    const eye = placeAt(road, (Number.isFinite(at) ? at : road.start) + LOOK_AHEAD);
+    let pick = 0;
+    let least = Infinity;
+    for (let i = 0; i < jobs.length; i++) {
+      // To the square's edge: the ground's square the rider is in is at no distance, wherever in it they are.
+      const { x, z, half } = jobs[i];
+      const away = Math.hypot(Math.max(0, Math.abs(x - eye.x) - half), Math.max(0, Math.abs(z - eye.z) - half));
+      if (away < least) {
+        least = away;
+        pick = i;
+      }
     }
-    const trees = treesBeside(road, ground, s0, s1, seen);
-    for (const kinds of [conifers, broadleaves, palms]) {
-      kinds.forEach((model, variant) => {
-        const kind = trees.filter((t) => drawnAs(t) === kinds && variantOf(t, kinds.length) === variant);
-        if (kind.length > 0) stand(model, (shape) => plant(shape, treeMat, kind, style.trees.tint, kinds === broadleaves ? leaves : null), DETAIL_TREES, TREE_VIEW);
-      });
-    }
-    stats.trees += trees.length;
-    stats.chunks++;
+    const job = jobs[pick];
+    jobs[pick] = jobs[jobs.length - 1];
+    jobs.pop();
+    if (!build(job)) continue;
     await pause();
     if (gone()) {
       world.dispose();

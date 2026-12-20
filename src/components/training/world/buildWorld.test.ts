@@ -310,9 +310,159 @@ it("stops among the buildings when the view is gone", async () => {
   let seen: World | null = null;
   const gone = () => (seen?.stats.buildings ?? 0) > 0;
   expect(await buildWorld(course(500), tilesAt(500), 1, gone, (w) => (seen = w), async (zoom, x, y) => country(zoom, x, y))).toBeNull();
-  // The houses were in; no piece of the road yet.
+  // The houses were in, and nothing was built after them.
   expect(seen!.stats.buildings).toBe(6);
-  expect(seen!.stats.chunks).toBe(0);
+  const whole = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, async (zoom, x, y) => country(zoom, x, y)))!;
+  expect(seen!.group.children.length).toBeLessThan(whole.group.children.length);
+  whole.dispose();
+});
+
+it("builds the world from where the rider is, the road under the wheels first (#508)", async () => {
+  /** 3 km east: ten stretches of the road. */
+  const long: CourseSample[] = Array.from({ length: 301 }, (_, i) => ({ distance_m: i * 10, lat: 45, lon: 7 + (i * 10) / 78_710, elevation_m: 500, grade_pct: 0 }));
+  /** The first stretch of the road built with the rider at `at`: where it is along the course, metres east. */
+  const first = async (rider?: () => number) => {
+    let seen: World | null = null;
+    const gone = () => (seen?.stats.chunks ?? 0) > 0;
+    expect(await buildWorld(long, tilesAt(500), 1, gone, (w) => (seen = w), null, {}, rider)).toBeNull();
+    // The road's ribbon is the one mesh 6 m wide.
+    const ribbons = seen!.group.children.filter((c): c is Mesh => {
+      if (!(c instanceof Mesh) || c instanceof InstancedMesh) return false;
+      c.geometry.computeBoundingBox();
+      const box = c.geometry.boundingBox!;
+      return box.max.z - box.min.z < 7;
+    });
+    expect(ribbons.length).toBe(1);
+    const box = ribbons[0].geometry.boundingBox!;
+    // The ground under it was built before it: under both its ends, whichever squares they are in.
+    const grounds = seen!.group.children
+      .filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh) && c !== ribbons[0])
+      .map((c) => {
+        c.geometry.computeBoundingBox();
+        return c.geometry.boundingBox!;
+      })
+      // A square of the ground is wide both ways; the far hills are wider than any square, and a verge is narrow.
+      .filter((b) => b.max.z - b.min.z > 100 && b.max.x - b.min.x <= 1024 + 1);
+    for (const x of [box.min.x, box.max.x]) expect(grounds.some((g) => g.min.x <= x + 0.01 && g.max.x >= x - 0.01 && g.min.z <= 0 && g.max.z >= 0)).toBe(true);
+    return { from: box.min.x - seen!.road.x[0], to: box.max.x - seen!.road.x[0] };
+  };
+  // Told nothing, from the course's start: the stretch the place 150 m ahead is in.
+  const atStart = await first();
+  expect(atStart.from).toBeCloseTo(0, 0);
+  expect(atStart.to).toBeCloseTo(320, 0);
+  // With the rider 2 km in: the stretch they look at, not the first.
+  const midway = await first(() => 2000);
+  expect(midway.from).toBeLessThanOrEqual(2150);
+  expect(midway.to).toBeGreaterThanOrEqual(2150);
+  expect(midway.to - midway.from).toBeCloseTo(320, 0);
+  // Past the course's end the last stretch.
+  const past = await first(() => 9000);
+  expect(past.to).toBeCloseTo(3000, 0);
+});
+
+it("builds the ground under a stretch of the road with it, where the stretch runs on into another square (#508)", async () => {
+  // 3 km east: the squares of the ground are 1024 m, so some stretch of 320 m crosses from one into the next.
+  const long: CourseSample[] = Array.from({ length: 301 }, (_, i) => ({ distance_m: i * 10, lat: 45, lon: 7 + (i * 10) / 78_710, elevation_m: 500, grade_pct: 0 }));
+  // From the start, where a stretch's far end is in the square farther from the rider, and from the far end,
+  // where its near end is.
+  for (const at of [0, 3000]) {
+    let seen: World | null = null;
+    let checked = 0;
+    let crossing = 0;
+    const gone = () => {
+      if (!seen) return false;
+      const boxes = seen.group.children
+        .filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh))
+        .map((c) => {
+          c.geometry.computeBoundingBox();
+          return c.geometry.boundingBox!;
+        });
+      const ribbons = boxes.filter((b) => b.max.z - b.min.z < 7);
+      const grounds = boxes.filter((b) => b.max.z - b.min.z > 100 && b.max.x - b.min.x <= 1024 + 1);
+      // Every stretch of the road that stands, stands on ground from end to end, at every moment of the build.
+      for (const ribbon of ribbons.slice(checked)) {
+        for (const x of [ribbon.min.x, ribbon.max.x]) expect(grounds.some((g) => g.min.x <= x + 0.01 && g.max.x >= x - 0.01)).toBe(true);
+        if (Math.floor(ribbon.min.x / 1024) !== Math.floor(ribbon.max.x / 1024)) crossing++;
+      }
+      checked = ribbons.length;
+      return false;
+    };
+    const world = (await buildWorld(long, tilesAt(500), 1, gone, (w) => (seen = w), null, {}, () => at))!;
+    expect(checked).toBe(world.stats.chunks);
+    expect(crossing).toBeGreaterThan(0);
+    world.dispose();
+  }
+});
+
+it("builds the block of buildings near the rider before one far off, on its ground (#508)", async () => {
+  // Two houses 2.4 km apart along a course of 3 km: each in a block of its own.
+  const long: CourseSample[] = Array.from({ length: 301 }, (_, i) => ({ distance_m: i * 10, lat: 45, lon: 7 + (i * 10) / 78_710, elevation_m: 500, grade_pct: 0 }));
+  const middle = frameAt(45, 7 + 1500 / 78_710);
+  const village = (zoom: number, tx: number, ty: number): Uint8Array => {
+    const u = (x: number) => tileX(toLon(middle, x), zoom) - tx;
+    const v = (z: number) => tileY(toLat(middle, z), zoom) - ty;
+    const house = (x: number) => square(u(x), v(30), u(x + 12), v(42));
+    return vectorTile([{ name: "building", extent: 65536, features: [{ type: 3, tags: { render_height: 8 }, rings: [house(-1200), house(1200)] }] }]);
+  };
+  for (const [at, near] of [
+    [0, -1200],
+    [2900, 1200],
+  ]) {
+    let seen: World | null = null;
+    const gone = () => (seen?.stats.buildings ?? 0) > 0;
+    expect(await buildWorld(long, tilesAt(500), 1, gone, (w) => (seen = w), async (zoom, x, y) => village(zoom, x, y), {}, () => at)).toBeNull();
+    // One block stands, the near one, and the ground under it.
+    expect(seen!.stats.buildings).toBe(1);
+    const boxes = seen!.group.children
+      .filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh))
+      .map((c) => {
+        c.geometry.computeBoundingBox();
+        return c.geometry.boundingBox!;
+      });
+    const block = boxes.filter((b) => b.max.x - b.min.x < 20 && b.max.z - b.min.z < 20);
+    expect(block.length).toBe(1);
+    expect((block[0].min.x + block[0].max.x) / 2).toBeCloseTo(near + 6, 0);
+    expect(boxes.some((b) => b.max.z - b.min.z > 100 && b.max.x - b.min.x <= 1024 + 1 && b.min.x <= near && b.max.x >= near + 12)).toBe(true);
+  }
+});
+
+it("builds from the course's start when told no place that is a number, and says how long the world took to be ready (#508)", async () => {
+  const long: CourseSample[] = Array.from({ length: 301 }, (_, i) => ({ distance_m: i * 10, lat: 45, lon: 7 + (i * 10) / 78_710, elevation_m: 500, grade_pct: 0 }));
+  let seen: World | null = null;
+  let ready = -1;
+  const gone = () => (seen?.stats.chunks ?? 0) > 0;
+  expect(await buildWorld(long, tilesAt(500), 1, gone, (w) => ((seen = w), (ready = w.stats.readyMs)), null, {}, () => NaN)).toBeNull();
+  const ribbon = seen!.group.children
+    .filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh))
+    .map((c) => {
+      c.geometry.computeBoundingBox();
+      return c.geometry.boundingBox!;
+    })
+    .filter((b) => b.max.z - b.min.z < 7);
+  expect(ribbon.length).toBe(1);
+  expect(ribbon[0].min.x - seen!.road.x[0]).toBeCloseTo(0, 0);
+  // Known when the world is handed over, and no less than the tiles took.
+  expect(ready).toBeGreaterThan(0);
+  expect(ready).toBeGreaterThanOrEqual(seen!.stats.tilesMs);
+});
+
+it("follows the rider while it builds: what is built next is by where they are now (#508)", async () => {
+  const long: CourseSample[] = Array.from({ length: 301 }, (_, i) => ({ distance_m: i * 10, lat: 45, lon: 7 + (i * 10) / 78_710, elevation_m: 500, grade_pct: 0 }));
+  let seen: World | null = null;
+  // At the start until the first stretch stands, then at once 2.5 km on.
+  const rider = () => ((seen?.stats.chunks ?? 0) === 0 ? 0 : 2500);
+  const gone = () => (seen?.stats.chunks ?? 0) > 1;
+  expect(await buildWorld(long, tilesAt(500), 1, gone, (w) => (seen = w), null, {}, rider)).toBeNull();
+  const spans = seen!.group.children
+    .filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh))
+    .map((c) => {
+      c.geometry.computeBoundingBox();
+      return c.geometry.boundingBox!;
+    })
+    .filter((box) => box.max.z - box.min.z < 7)
+    .map((box) => Math.round(box.min.x - seen!.road.x[0]));
+  // The first stretch, then the one about 2.65 km, with nothing of what lies between.
+  expect(spans).toEqual([0, 2560]);
 });
 
 /** The ground's meshes that carry colours: the far hills first, then the squares and the verges. */

@@ -141,7 +141,7 @@ function fakeWorld() {
     road: layRoad(points, f),
     ground: { height: () => groundY, sea: seaLevel },
     places: { source: placesFrom },
-    stats: { tiles: 3, tilesMs: 12, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
+    stats: { tiles: 3, tilesMs: 12, readyMs: 20, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
     look: vi.fn(),
     night: vi.fn(),
@@ -151,9 +151,15 @@ function fakeWorld() {
   };
   return world as unknown as World & { look: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; lamps: { lit: ReturnType<typeof vi.fn> }; night: ReturnType<typeof vi.fn> };
 }
+/** Where the rider is, as the last build was told to ask (#508). */
+let riderOf: () => number = () => NaN;
+/** Where it said the rider was as the build began, before any frame. */
+let riderAtBuild = NaN;
 /** A build that is ready at once and done a moment later. */
 function builds(world: World) {
   h.build = (...args) => {
+    riderOf = args[7] as () => number;
+    riderAtBuild = riderOf();
     (args[4] as (w: World) => void)(world);
     return Promise.resolve(world);
   };
@@ -267,8 +273,12 @@ it("puts the rider in the right lane and the camera behind and above them", asyn
   expect(camera().position.y).toBeCloseTo(103.6, 3);
   expect(camera().position.z).toBeCloseTo(1.5, 3);
   expect(world.look).toHaveBeenLastCalledWith(camera().position.x, camera().position.z);
+  // The build is told where the rider is now: it builds from there (#508).
+  expect(riderOf()).toBeCloseTo(100, 1);
+  // And was told so before the first frame: the first piece is chosen then.
+  expect(riderAtBuild).toBeCloseTo(100, 1);
   // What it draws and what the world is made of.
-  expect(note()).toBe("63 fps · 7 calls · 1k tris · script 0.0 ms\n0.3 km · 2 chunks · 40 squares · 2.50M tris · 99 trees · 3 tiles\ntiles 12 ms · meshes 34 ms");
+  expect(note()).toBe("63 fps · 7 calls · 1k tris · script 0.0 ms\n0.3 km · 2 chunks · 40 squares · 2.50M tris · 99 trees · 3 tiles\ntiles 12 ms · ready 20 ms · meshes 34 ms");
 });
 
 it("lifts the camera over ground that stands behind the rider, eased", async () => {
@@ -298,6 +308,8 @@ it("moves the rider with the ride's reports, and on between them", async () => {
   view.rerender(<World3D points={points} window={span} rider={{ distance_m: 250, speed_kmh: 36 }} onFail={() => {}} />);
   await step(16);
   expect(bike().position.x).toBeCloseTo(250.2, 0);
+  // And the build is told so: what it builds next is by where the rider is now (#508).
+  expect(riderOf()).toBeCloseTo(250.2, 0);
   // The same world: a report does not build another.
   expect(h.renderers.length).toBe(1);
 });
