@@ -19,13 +19,15 @@ export interface GroundPalette {
   water: Rgb;
 }
 
-/** How buildings are coloured: one drawn as a plain block has a wall of
- * `walls` and a roof by its height; one drawn as a model is tinted by one
- * of `tints`. */
+/** How buildings are coloured: one drawn by rule, as a block, has a wall of
+ * `walls`, a roof by its height and `windows` (#483): `glass` by day, and
+ * at night `share` of them alight, each in one of `lit`. One drawn as a
+ * model is tinted by one of `tints`. */
 export interface BuildingLook {
   walls: Rgb[];
   roofLow: Rgb;
   roofHigh: Rgb;
+  windows: { glass: Rgb; lit: Rgb[]; share: number };
   tints: Rgb[];
 }
 
@@ -277,6 +279,10 @@ export function styleFaults(style: Style): string[] {
   need(isRgbs(s.buildings?.walls, 1), "buildings.walls");
   need(isRgbs(s.buildings?.tints, 1), "buildings.tints");
   for (const key of ["roofLow", "roofHigh"]) need(isRgb(s.buildings?.[key]), `buildings.${key}`);
+  const windows = (s.buildings?.windows ?? {}) as Record<string, unknown>;
+  need(isRgb(windows.glass), "buildings.windows.glass");
+  need(isRgbs(windows.lit, 1), "buildings.windows.lit");
+  need(isNumber(windows.share) && (windows.share as number) >= 0 && (windows.share as number) <= 1, "buildings.windows.share");
   for (const [name, look] of Object.entries((style.seasons ?? {}) as Record<string, Part | null>)) {
     const at = `seasons.${name}`;
     // A season of no name the world knows would never be drawn; one that is nothing cannot be read.

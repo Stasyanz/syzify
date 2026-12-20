@@ -220,15 +220,18 @@ const WOOD = [-300, -400, 0, -100];
 const LAKE = [-200, 150, 0, 350];
 const TOWN = [20, 10, 290, 90];
 const HOUSES = Array.from({ length: 6 }, (_, i) => [40 + i * 40, 30, 52 + i * 40, 44]);
-function country(zoom: number, tx: number, ty: number): Uint8Array {
+/** A town's long houses beyond the village, the height of none told: metres as the rest. */
+const FLATS = [[40, 120, 100, 132], [120, 120, 190, 133], [40, 160, 110, 172]];
+const FLATS_TOWN = [20, 100, 290, 190];
+function country(zoom: number, tx: number, ty: number, flats: number[][] = []): Uint8Array {
   const u = (x: number) => tileX(toLon(mid, x), zoom) - tx;
   const v = (z: number) => tileY(toLat(mid, z), zoom) - ty;
   const ring = ([x0, z0, x1, z1]: number[]) => square(u(x0), v(z0), u(x1), v(z1));
   return vectorTile([
     { name: "landcover", extent: 65536, features: [{ type: 3, tags: { class: "wood" }, rings: [ring(WOOD)] }] },
     { name: "water", extent: 65536, features: [{ type: 3, tags: { class: "lake" }, rings: [ring(LAKE)] }] },
-    { name: "landuse", extent: 65536, features: [{ type: 3, tags: { class: "residential" }, rings: [ring(TOWN)] }] },
-    { name: "building", extent: 65536, features: [{ type: 3, tags: { render_height: 8 }, rings: HOUSES.map(ring) }] },
+    { name: "landuse", extent: 65536, features: [{ type: 3, tags: { class: "residential" }, rings: [ring(TOWN), ...(flats.length > 0 ? [ring(FLATS_TOWN)] : [])] }] },
+    { name: "building", extent: 65536, features: [{ type: 3, tags: { render_height: 8 }, rings: HOUSES.map(ring) }, ...(flats.length > 0 ? [{ type: 3, tags: {}, rings: flats.map(ring) }] : [])] },
   ]);
 }
 const within = ([x0, z0, x1, z1]: number[], x: number, z: number) => x >= x0 && x < x1 && z >= z0 && z < z1;
@@ -630,7 +633,7 @@ it("colours the ground and the blocks as the style says", async () => {
   const style: Style = {
     ...NATURAL,
     ground: Object.fromEntries(Object.keys(NATURAL.ground).map((key) => [key, red])) as unknown as Style["ground"],
-    buildings: { walls: [[0, 0, 1]], roofLow: [0, 1, 0], roofHigh: [1, 1, 1], tints: [[1, 1, 1]] },
+    buildings: { ...NATURAL.buildings, walls: [[0, 0, 1]], roofLow: [0, 1, 0], roofHigh: [1, 1, 1], tints: [[1, 1, 1]] },
     models: null,
   };
   const places = async (zoom: number, x: number, y: number) => country(zoom, x, y);
@@ -643,10 +646,10 @@ it("colours the ground and the blocks as the style says", async () => {
     if (!color) continue;
     const parts = [...color.array];
     if (mesh.castShadow) {
-      // The blocks: blue walls, darker by the ground, under green roofs.
+      // The blocks: blue walls, darker by the ground and lighter in the coping, under green roofs.
       const seen = new Set<string>();
       for (let i = 0; i < parts.length; i += 3) seen.add(parts.slice(i, i + 3).map((p) => Math.round(p * 100) / 100).join());
-      expect([...seen].sort()).toEqual(["0,0,0.82", "0,0,1", "0,1,0"]);
+      expect([...seen].sort()).toEqual(["0,0,0.82", "0,0,1", "0,0,1.1", "0,1,0"]);
       continue;
     }
     // The squares, the far hills, the verges: a palette of one red is red everywhere.
@@ -1222,4 +1225,75 @@ it("draws a warm coast's palms with the grove's models, the same the year round,
   expect(tints(winter, nearOf(cold, "palm"))).toEqual(summer);
   expect(counted(winter, nearOf(cold, "conifer"))).toBe(0);
   winter.dispose();
+});
+
+it("draws a town's long houses by rule: floors by their size, windows that light at night, the style's line round them near (#483)", async () => {
+  const places = async (zoom: number, x: number, y: number) => country(zoom, x, y, FLATS);
+  const blocksOf = (world: World) => world.group.children.filter((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh) && c.geometry.getAttribute("pane") !== undefined);
+  const world = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: NATURAL }))!;
+  // No house of the style is 60 m long: the three are blocks, of three floors at the least.
+  const long = world.places.buildings.filter((b) => b.height !== 8);
+  expect(long.length).toBe(3);
+  for (const b of long) expect([10, 13, 16]).toContain(b.height);
+  const blocks = blocksOf(world);
+  expect(blocks.length).toBeGreaterThan(0);
+  const material = blocks[0].material as MeshLambertMaterial;
+  expect(blocks.every((mesh) => mesh.material === material && mesh.castShadow && mesh.receiveShadow)).toBe(true);
+  // Not the ground's material, and cut at the water as the ground is.
+  const ground = world.group.children.find((c): c is Mesh => c instanceof Mesh && !(c instanceof InstancedMesh) && c.geometry.getAttribute("pane") === undefined && c.geometry.getAttribute("color") !== undefined)!;
+  expect(material).not.toBe(ground.material);
+  expect(material.clippingPlanes).toBe((ground.material as MeshLambertMaterial).clippingPlanes);
+  // The night is told to the windows.
+  const panes = material.userData.panes as { night: { value: number } };
+  world.night(0.75);
+  expect(panes.night.value).toBe(0.75);
+  // No line in a style that has none.
+  expect(blocks.every((mesh) => mesh.children.length === 0)).toBe(true);
+  const freed = vi.spyOn(material, "dispose");
+  world.dispose();
+  expect(freed).toHaveBeenCalled();
+
+  // The cartoon style: a line round the blocks, their hull, seen near the camera only.
+  const toon = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: STYLES.cartoon }))!;
+  const inked = blocksOf(toon);
+  expect(inked.length).toBeGreaterThan(0);
+  for (const mesh of inked) {
+    expect(mesh.children.length).toBe(1);
+    const line = mesh.children[0] as Mesh;
+    expect(line.name).toBe("ink");
+    expect(line.geometry.getAttribute("position").count).toBe(mesh.geometry.getAttribute("position").count);
+    const { center, radius } = mesh.geometry.boundingSphere!;
+    toon.look(center.x, center.z);
+    expect([mesh.visible, line.visible]).toEqual([true, true]);
+    toon.look(center.x + radius + 249, center.z);
+    expect([mesh.visible, line.visible]).toEqual([true, true]);
+    toon.look(center.x + radius + 251, center.z);
+    expect([mesh.visible, line.visible]).toEqual([true, false]);
+  }
+  // The line's triangles are counted, and its shape is let go with the world.
+  // (Every line of the world: round the models, one a model that stands, and round the blocks.)
+  let hullTriangles = 0;
+  toon.group.traverse((o) => {
+    if (o.name !== "ink") return;
+    const line = o as Mesh | InstancedMesh;
+    const each = line.geometry.index ? line.geometry.index.count / 3 : line.geometry.getAttribute("position").count / 3;
+    hullTriangles += each * (line instanceof InstancedMesh ? line.count : 1);
+  });
+  expect(inked.reduce((sum, mesh) => sum + (mesh.children[0] as Mesh).geometry.index!.count / 3, 0)).toBeGreaterThan(0);
+  const plain = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: { ...STYLES.cartoon, ink: undefined } }))!;
+  expect(toon.stats.triangles - plain.stats.triangles).toBe(hullTriangles);
+  plain.dispose();
+  const freedHulls = inked.map((mesh) => vi.spyOn((mesh.children[0] as Mesh).geometry, "dispose"));
+  toon.dispose();
+  for (const hull of freedHulls) expect(hull).toHaveBeenCalled();
+
+  // A style that glows: its windows' lights that many times over.
+  const cyber = (await buildWorld(course(500), tilesAt(500), 1, () => false, () => {}, places, { style: STYLES.cyberpunk }))!;
+  const neon = blocksOf(cyber)[0].material as MeshLambertMaterial;
+  const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "", fragmentShader: "" };
+  neon.onBeforeCompile(shader as never, null as never);
+  const first = (shader.uniforms.paneLights.value as Vector3[])[0];
+  expect(STYLES.cyberpunk.glow).toBeGreaterThan(1);
+  expect(first.x).toBeCloseTo(STYLES.cyberpunk.buildings.windows.lit[0][0] * STYLES.cyberpunk.glow!, 6);
+  cyber.dispose();
 });

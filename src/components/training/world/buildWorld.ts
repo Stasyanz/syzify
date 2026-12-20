@@ -3,11 +3,11 @@ import type { CourseSample } from "../../../lib/types";
 import { HeightField, loadTiles, tilesAround, type TileFetch } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground, snowAlong, type Tree } from "./ground";
-import { inkMaterial, inked, inkedInstances } from "./ink";
+import { INK, inkMaterial, inked, inkedInstances } from "./ink";
 import { lampsAlong, type Lamps } from "./lamps";
 import { leavesIn, rootsAround } from "./grid";
 import { BUILDING_REACH, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Building, type Places, type PlacesFetch, type PlacesTile } from "./places";
-import { buildingBlocks } from "./buildings";
+import { blockMaterial, buildingBlocks, type Panes } from "./buildings";
 import { fitHouse, houses, type Fit } from "./houses";
 import type { Model, Models } from "./models";
 import { bared, frosted, recoloured, type Season } from "./seasons";
@@ -60,6 +60,8 @@ export interface World {
   stats: BuildStats;
   /** The lamps along the road, lit at night (#438). */
   lamps: Lamps;
+  /** How much of the night there is, 0…1: so much the buildings' windows shine (#483). */
+  night(share: number): void;
   /** Show the trees near the camera only, and what is near it in detail. */
   look(x: number, z: number): void;
   /** How wet the road is, 0…1, and the sky it mirrors (#439); how much of the rain lands on it, 0…1, and the
@@ -203,6 +205,8 @@ export async function buildWorld(
   // The models' material: colours in the corners, every face lit flat; a tree's tint is its leaves' alone.
   const treeMat = treeMaterial(style.glow);
   const houseMat = modelMaterial(style.glow);
+  // The buildings drawn by rule: walls with windows in them (#483), cut at the water as the ground is.
+  const blockMat = blockMaterial(style.buildings, style.glow ?? 1, groundMat.clippingPlanes!);
   // A kind of tree the style has no model of: the spike's own, in one detail.
   const geometries: BufferGeometry[] = [];
   let ruled: ReturnType<typeof treeModels> | null = null;
@@ -286,6 +290,9 @@ export async function buildWorld(
     places,
     stats,
     lamps,
+    night(share) {
+      (blockMat.userData.panes as Panes).night.value = share;
+    },
     wet(share, sky, drops = 0, clock = 0) {
       const told = roadMat.userData.wet as Wet;
       told.wet.value = share;
@@ -312,7 +319,7 @@ export async function buildWorld(
       lamps.dispose();
       roadMat.map?.dispose();
       roadMat.emissiveMap?.dispose();
-      for (const m of [groundMat, roadMat, treeMat, houseMat]) m.dispose();
+      for (const m of [groundMat, roadMat, treeMat, houseMat, blockMat]) m.dispose();
       inkMat?.dispose();
     },
   };
@@ -364,7 +371,24 @@ export async function buildWorld(
       stand(model, (shape) => houses(shape, model, houseMat, of, heightAt, style.buildings.tints), DETAIL_HOUSES, Infinity, true);
       stats.houses += of.length;
     });
-    if (plain.length > 0) add(buildingBlocks(plain, heightAt, style.buildings), groundMat).castShadow = true;
+    if (plain.length > 0) {
+      const shape = buildingBlocks(plain, heightAt, style.buildings);
+      const mesh = add(shape, blockMat);
+      mesh.castShadow = true;
+      // The style's line round them near the camera (#440), as round its houses.
+      if (inkMat) {
+        const hull = inked(shape, style.ink!.width);
+        const line = new Mesh(hull, inkMat);
+        line.name = INK;
+        line.matrixAutoUpdate = false;
+        mesh.add(line);
+        geometries.push(hull);
+        stats.triangles += triangles(hull);
+        shape.computeBoundingSphere();
+        const { center, radius } = shape.boundingSphere!;
+        pieces.push({ near: mesh, far: null, line, x: center.x, z: center.z, radius, detail: DETAIL_HOUSES, view: Infinity });
+      }
+    }
     stats.buildings += block.length;
     await pause();
     if (gone()) {

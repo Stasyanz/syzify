@@ -144,11 +144,12 @@ function fakeWorld() {
     stats: { tiles: 3, tilesMs: 12, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
     look: vi.fn(),
+    night: vi.fn(),
     wet: vi.fn(),
     snow: (distance: number) => roadSnow(distance),
     dispose: vi.fn(),
   };
-  return world as unknown as World & { look: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; lamps: { lit: ReturnType<typeof vi.fn> } };
+  return world as unknown as World & { look: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; lamps: { lit: ReturnType<typeof vi.fn> }; night: ReturnType<typeof vi.fn> };
 }
 /** A build that is ready at once and done a moment later. */
 function builds(world: World) {
@@ -1093,6 +1094,7 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   expect(Math.abs(south - 220)).toBeLessThan(3);
   expect(dome().uniforms.glowing.value).toBe(0);
   expect(world.lamps.lit).toHaveBeenLastCalledWith(0);
+  expect(world.night).toHaveBeenLastCalledWith(0);
   expect(lampLight().intensity).toBe(0);
   // Unlit, it is no light of the scene: the shaders do not count it.
   expect(lampLight().visible).toBe(false);
@@ -1112,6 +1114,7 @@ it("lights the world by the picked time of the course's day, and anew when anoth
   expect(Math.abs(look().sunFrom[1] - 446)).toBeLessThan(2);
   // The lamps are lit, and their light is carried over the rider, a lamp's height up.
   expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
+  expect(world.night).toHaveBeenLastCalledWith(1);
   expect(lampLight().intensity).toBe(60);
   expect(lampLight().visible).toBe(true);
   expect([lampLight().distance, lampLight().decay]).toEqual([32, 1.6]);
@@ -1155,6 +1158,7 @@ it("follows the real time while the ride goes on, every twenty seconds, and ligh
     await step(120);
     expect(look().background).toBe(NATURAL.times.night.sky.horizon);
     expect(world.lamps.lit).toHaveBeenLastCalledWith(1);
+    expect(world.night).toHaveBeenLastCalledWith(1);
     expect(lampLight().intensity).toBe(0);
     expect(lampLight().visible).toBe(false);
   } finally {
@@ -1170,6 +1174,7 @@ it("takes the time from the clock when given none, and keeps the style's own lig
   await step(16);
   expect(look()).toMatchObject({ background: "#c3d6e6", sunFrom: [-329, 383, 323] });
   expect(world.lamps.lit).toHaveBeenLastCalledWith(0);
+  expect(world.night).toHaveBeenLastCalledWith(0);
   expect(lampLight().intensity).toBe(0);
   // A night is a night whatever today's date is.
   view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime="night" />);

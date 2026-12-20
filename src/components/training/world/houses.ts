@@ -22,9 +22,9 @@ export interface Fit {
 
 /** A building is a house (and not a block) when its outline fills this much
  * of the box around it… */
-const BOXY = 0.82;
+export const BOXY = 0.82;
 /** …and the box is no longer and no narrower than this, metres. */
-const LONGEST = 30;
+export const LONGEST = 30;
 const NARROWEST = 4;
 /** A model is stretched no further than this, either way, along any side. */
 const STRETCH = 1.7;
@@ -72,7 +72,7 @@ export function boxAround(ring: ArrayLike<number>): { x: number; z: number; leng
 }
 
 /** The area of an outline, metres². */
-function areaOf(ring: ArrayLike<number>): number {
+export function areaOf(ring: ArrayLike<number>): number {
   let twice = 0;
   for (let i = 0, n = ring.length; i < n; i += 2) {
     const j = (i + 2) % n;

@@ -92,6 +92,11 @@ it("says what a style lacks, by the names of its parts, before a world is built 
     ["buildings.tints", []],
     ["buildings.roofLow", [1, 1, 1, 1]],
     ["buildings.roofHigh", undefined],
+    ["buildings.windows.glass", [1, 1]],
+    ["buildings.windows.lit", []],
+    ["buildings.windows.share", 1.5],
+    ["buildings.windows.share", -0.1],
+    ["buildings.windows.share", "half"],
     ["times.low.sky.horizon", "orange"],
     ["times.low.sky.zenith", undefined],
     ["times.low.sky.glow", 5],
@@ -172,7 +177,7 @@ it("says what a style lacks, by the names of its parts, before a world is built 
   expect(styleFaults(with_("road", undefined))).toEqual(["road.asphalt", "road.line"]);
   expect(styleFaults(with_("trees", undefined))).toEqual(["trees.tint"]);
   expect(styleFaults(with_("ground", undefined))).toEqual(Object.keys(NATURAL.ground).map((key) => `ground.${key}`));
-  expect(styleFaults(with_("buildings", undefined))).toEqual(["buildings.walls", "buildings.tints", "buildings.roofLow", "buildings.roofHigh"]);
+  expect(styleFaults(with_("buildings", undefined))).toEqual(["buildings.walls", "buildings.tints", "buildings.roofLow", "buildings.roofHigh", "buildings.windows.glass", "buildings.windows.lit", "buildings.windows.share"]);
   // A style may have no seasons, or some, or a season that changes nothing; and more than one fault in one.
   expect(styleFaults(with_("seasons", undefined))).toEqual([]);
   expect(styleFaults(with_("seasons", {}))).toEqual([]);

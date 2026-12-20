@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { hole, square, vectorTile, type FeatureSpec } from "../../../test/vectorTile";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, tileX, tileY, toLat, toLon, toX, toZ } from "./geo";
-import { BUILDING_REACH, COVER_CELL, Cover, CoverGrid, MapPlaces, PLACES_WAIT, PLACES_ZOOM, TerrainPlaces, fetchPlaces, readPlaces, type Lie, type Places, type PlacesTile } from "./places";
+import { BUILDING_REACH, COVER_CELL, Cover, CoverGrid, MapPlaces, PLACES_WAIT, PLACES_ZOOM, TerrainPlaces, fetchPlaces, heightBySize, readPlaces, type Lie, type Places, type PlacesTile } from "./places";
 import { RoadIndex, layRoad } from "./road";
 
 const f = frameAt(45, 7);
@@ -497,4 +497,70 @@ it("asks for the tiles in the order they are named, the course's: those by the s
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("makes a building as high as its kind where the map knows no height: a hall, a town's long house; a house and a shed as told (#483)", () => {
+  const box = (x: number, z: number, long: number, deep: number) => new Float32Array([x, z, x, z + deep, x + long, z + deep, x + long, z]);
+  // Whatever may be one of a style's houses (no longer than 30 m) is as the map guessed, in town or out of it.
+  for (const [long, deep] of [[12, 12], [18, 9], [25, 12], [30, 10], [30, 30]]) {
+    expect(heightBySize(box(0, 0, long, deep), 5, true)).toEqual({ height: 5 });
+    expect(heightBySize(box(0, 0, long, deep), 5, false)).toEqual({ height: 5 });
+  }
+  // A hall: one high floor, however long, in town or out of it; no lower than told.
+  expect(heightBySize(box(0, 0, 60, 30), 5, false)).toEqual({ height: 7, floors: 1 });
+  expect(heightBySize(box(0, 0, 31, 22.5), 6, true)).toEqual({ height: 7, floors: 1 });
+  // Just 22 m deep it is none; nor is an L of two wings, however wide the box round it: in town a house of flats.
+  expect(heightBySize(box(0, 0, 60, 22), 5, false)).toEqual({ height: 5 });
+  const wings = new Float32Array([0, 0, 0, 40, 12, 40, 12, 12, 60, 12, 60, 0]);
+  expect(heightBySize(wings, 5, false)).toEqual({ height: 5 });
+  expect([10, 13, 16]).toContain(heightBySize(wings, 5, true).height);
+  // A row of garages, a long shed, a greenhouse: as told, wherever they stand. From 9 m wide a house of flats.
+  for (const [long, deep] of [[40, 6], [60, 6], [100, 8.9]]) expect(heightBySize(box(0, 0, long, deep), 5, true)).toEqual({ height: 5 });
+  expect(heightBySize(box(0, 0, 100, 9), 5, true).height).toBeGreaterThan(9);
+  // Out of town a long house is as told.
+  expect(heightBySize(box(0, 0, 60, 12), 6, false)).toEqual({ height: 6 });
+  // In town: three to five floors, by its place, and the same whichever way its outline runs.
+  const heights = new Set<number>();
+  for (let i = 0; i < 40; i++) {
+    const ring = box(i * 97, i * 31, 60, 12);
+    const { height, floors } = heightBySize(ring, 5, true);
+    expect([10, 13, 16]).toContain(height);
+    expect(floors).toBeUndefined();
+    expect(heightBySize(new Float32Array([6, 4, 2, 0].flatMap((k) => [ring[k], ring[k + 1]])), 5, true).height).toBe(height);
+    heights.add(height);
+  }
+  expect([...heights].sort()).toEqual([10, 13, 16]);
+});
+
+it("takes a long house's height from the map where it tells one, and from its kind where it tells none (#483)", () => {
+  /** A house 60 m by 12 m, its north-west corner at a place of the world. */
+  const long = (x: number, z: number, tags: FeatureSpec["tags"] = {}): FeatureSpec => {
+    const u = (at: number) => (tileX(toLon(f, at), PLACES_ZOOM) - TX) as number;
+    const v = (at: number) => (tileY(toLat(f, at), PLACES_ZOOM) - TY) as number;
+    return { type: 3, tags, rings: [square(u(x), v(z), u(x + 60), v(z + 12))] };
+  };
+  const places = new MapPlaces(f, roadIndex());
+  const building: FeatureSpec[] = [
+    // In the town. Told: 9 m; a part that begins above the ground, the tiles' guess its top.
+    long(X, row + 40, { render_height: 9 }),
+    long(X, row + 60, { render_height: 5, render_min_height: 2 }),
+    // Not told: no height, the tiles' guess, nothing, no number.
+    long(X, row + 80),
+    long(X, row + 100, { render_height: 5 }),
+    long(X, row + 120, { render_height: 0 }),
+    long(X, row + 140, { render_height: "tall" }),
+    // Out of the town, not told: as the map guessed.
+    long(X + 200, row + 40, { render_height: 5 }),
+    // A hall, out of the town: one floor.
+    { type: 3, tags: {}, rings: [around(X + 300, row + 80, 40)] },
+  ];
+  const landuse: FeatureSpec[] = [{ type: 3, tags: { class: "residential" }, rings: [around(X + 30, row + 100, 160)] }];
+  places.addTile(PLACES_ZOOM, TX, TY, tileOf({ landuse, building }));
+  const told = places.buildings.map((b) => [b.height, b.floors]);
+  expect(told.slice(0, 2)).toEqual([[9, undefined], [3, undefined]]);
+  for (const [height, floors] of told.slice(2, 6)) {
+    expect([10, 13, 16]).toContain(height);
+    expect(floors).toBeUndefined();
+  }
+  expect(told.slice(6)).toEqual([[5, undefined], [7, 1]]);
 });

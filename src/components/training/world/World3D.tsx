@@ -604,6 +604,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       shade.position.set(here.x + sunFrom.x * RIDER_AWAY, here.y + RIDER_MIDDLE + sunFrom.y * RIDER_AWAY, here.z + sunFrom.z * RIDER_AWAY);
       world.look(cx, cz);
       world.lamps.lit(night);
+      world.night(night);
       lamp.intensity = world.lamps.count > 0 ? night * LAMP_POWER : 0;
       lamp.visible = lamp.intensity > 0;
       lamp.position.set(here.x, here.y + LAMP_HIGH, here.z);

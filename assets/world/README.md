@@ -77,6 +77,16 @@ no building lower than `from`, metres. A map gives 4 m for one floor, 8 m for
 two, 11 m for three, and 5 m where it knows no height: with `from` at 9, a
 block stands on three floors and more.
 
+A building that no model fits (longer than 30 m, an L, a yard) is drawn by
+rule (#483): walls on its outline with rows of windows, a coping, a flat roof.
+The windows are no shapes: the walls' material draws them, and a style says
+what they look like in `buildings.windows`: the `glass` by day, and the lights
+(`lit`) that a `share` of them have at night. Where the map knows no height
+such a building is as high as its kind: a deep one is a hall of one high
+floor, a long one in a town a house of three to five floors, anything else as
+low as the map guessed. What a model fits is never made higher: a barn stays
+a barn.
+
 In `build.py` one function, `house`, makes them all: the roof's kind (gable,
 hip, flat), its pitch and how far it reaches over the walls, the floors, the
 walls' colours, shutters, a balcony, shop windows.

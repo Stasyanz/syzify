@@ -1,4 +1,5 @@
-import { fbm, smoothstep, tileX, tileY, toLat, toLon, toX, toZ, type Frame } from "./geo";
+import { fbm, hash2, smoothstep, tileX, tileY, toLat, toLon, toX, toZ, type Frame } from "./geo";
+import { BOXY, LONGEST, areaOf, boxAround } from "./houses";
 import { readTile, ringArea, type TileFeature } from "./mvt";
 import type { RoadIndex } from "./road";
 
@@ -32,6 +33,8 @@ export interface Building {
   ring: Float32Array;
   /** From the ground to the roof's top, metres. */
   height: number;
+  /** How many floors, where the height does not say: a hall's one. */
+  floors?: number;
 }
 
 export interface Places {
@@ -144,6 +147,27 @@ const LOWEST = 2.5;
 const HIGHEST = 150;
 /** No outline smaller than this is a building, m². */
 const SMALLEST = 12;
+/** The height the map's tiles give a building they know none for, metres. */
+const UNTOLD = 5;
+/** Where the map knows no height, a building too long to be one of a style's houses is as high as its kind
+ * (#483). One deeper than this, metres, and a box, is a hall: one high floor… */
+const DEEP = 22;
+const HALL_HEIGHT = 7;
+/** …one in a town and no narrower than this, metres, is a house of flats, of three to five floors… */
+const NARROW = 9;
+const STOREY = 3;
+
+/** How high a building of an outline is where the map tells no height, and of how many floors where its height
+ * does not say: `told`, the map's guess, for whatever may be a house (what it is drawn as is left as it was), a
+ * shed, a row of garages, a greenhouse, and anything out of town; more for a hall and a town's long house.
+ * Which of the heights a long house has is its place's. */
+export function heightBySize(ring: ArrayLike<number>, told: number, town: boolean): { height: number; floors?: number } {
+  const box = boxAround(ring);
+  if (box.length <= LONGEST) return { height: told };
+  if (box.width > DEEP && areaOf(ring) >= BOXY * box.length * box.width) return { height: Math.max(told, HALL_HEIGHT), floors: 1 };
+  if (!town || box.width < NARROW) return { height: told };
+  return { height: (3 + Math.floor(hash2(Math.round(box.x), Math.round(box.z)) * 3)) * STOREY + 1 };
+}
 
 /** What the map calls a cover, as ours. */
 function coverOf(layer: string, feature: TileFeature): Cover {
@@ -240,11 +264,13 @@ export class MapPlaces implements Places {
       const top = Number(feature.tags.render_height ?? USUAL_HEIGHT);
       const foot = Number(feature.tags.render_min_height ?? 0);
       const height = Math.min(HIGHEST, Math.max(LOWEST, (Number.isFinite(top - foot) ? top - foot : USUAL_HEIGHT) || USUAL_HEIGHT));
+      // No height at all, none that is one, or the tiles' own guess: the map knows no height.
+      const untold = feature.tags.render_height === undefined || !Number.isFinite(top - foot) || top - foot === 0 || (top === UNTOLD && foot === 0);
       for (const ring of feature.rings) {
         // An outline runs one way, a courtyard the other: the yard is left
         // out, and the house stands whole.
         if (ringArea(ring) <= 0) continue;
-        const building = this.building(ring, placed(ring), height);
+        const building = this.building(ring, placed(ring), height, untold);
         if (building) {
           this.buildings.push(building);
           this.built.fill([building.ring], Cover.Town);
@@ -261,7 +287,7 @@ export class MapPlaces implements Places {
   /** The building of an outline, if it is one to draw: its middle in the
    * tile itself (one cut by the tile's edge comes in both tiles, each with
    * its own half), big enough, by the road and not on it. */
-  private building(inTile: number[], ring: Float32Array, height: number): Building | null {
+  private building(inTile: number[], ring: Float32Array, height: number, untold: boolean): Building | null {
     let corners = ring.length / 2;
     // A ring's last corner may repeat its first. (Three corners are left at
     // the least: a ring of fewer has no area, and is not an outline.)
@@ -297,7 +323,7 @@ export class MapPlaces implements Places {
         if (this.index.nearest(ax + (outline[j * 2] - ax) * t, az + (outline[j * 2 + 1] - az) * t, BUILDING_CLEAR)) return null;
       }
     }
-    return { ring: outline, height };
+    return { ring: outline, ...(untold ? heightBySize(outline, height, this.grid.at(x, z) === Cover.Town) : { height }) };
   }
 }
 
