@@ -9,9 +9,9 @@
 // horizontal a mirror comes away from the wheels on a hill. The road's bend
 // is not in it: the picture is a few metres long.
 
-import { CustomBlending, EqualStencilFunc, IncrementStencilOp, Matrix4, Mesh, Vector3, Vector4, type Material, type Object3D } from "three";
+import { CustomBlending, EqualStencilFunc, IncrementStencilOp, Matrix4, Mesh, Vector2, Vector3, Vector4, type Material, type Object3D } from "three";
 
-import { pools, snowedOver, standing } from "./meshes";
+import { drops, pools, ROAD_TILE, snowedOver, standing } from "./meshes";
 import type { RiderModel } from "./rider";
 import { HALF_WIDTH, STEP, placeAt, type Road } from "./road";
 import { valueAt } from "./twins";
@@ -54,6 +54,12 @@ export interface MirrorTold {
   mirrorAlong: { value: Vector4 };
   /** How much the road mirrors, 0…1: by how wet it is. */
   mirrorShare: { value: number };
+  /** How much of the rain lands, 0…1, and the rain's clock, seconds: the road's own (#518). */
+  mirrorRain: { value: Vector2 };
+  /** The rider's place along the asphalt within the road's pattern, metres: what the rain's drops are counted
+   * by. A small number, as the road's own is: far along a course the metres themselves are too coarse for a
+   * ring, and the picture's rings would part from the road's. */
+  mirrorTurn: { value: number };
 }
 
 export function mirrorTold(): MirrorTold {
@@ -62,6 +68,8 @@ export function mirrorTold(): MirrorTold {
     mirrorUp: { value: new Vector3(0, 1, 0) },
     mirrorAlong: { value: new Vector4(0, -1, 0, 0) },
     mirrorShare: { value: 0 },
+    mirrorRain: { value: new Vector2(0, 0) },
+    mirrorTurn: { value: 0 },
   };
 }
 
@@ -92,7 +100,7 @@ export function roadUp(road: Road, distance: number, into = new Vector3()): Vect
   return into.set((-climb * (b.x - a.x)) / run, 1, (-climb * (b.z - a.z)) / run).normalize();
 }
 
-const PARS_VERTEX = "uniform vec3 mirrorPoint; uniform vec3 mirrorUp; uniform vec4 mirrorAlong;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad;\n";
+const PARS_VERTEX = "uniform vec3 mirrorPoint; uniform vec3 mirrorUp; uniform vec4 mirrorAlong; uniform float mirrorTurn;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad; varying float vMirrorDrop;\n";
 // The copy's normals are turned back: it is lit as the rider is, the sun over it, and shows the rider's underside dark.
 const NORMAL = "transformedNormal = reflect(transformedNormal, normalize(mat3(viewMatrix) * mirrorUp));\n";
 const PROJECT =
@@ -109,11 +117,17 @@ const PROJECT =
   "  vec2 from = onRoad.xz - mirrorPoint.xz;\n" +
   // The asphalt's metres begin at its right edge and run along it.
   "  vMirrorRoad = vec2(mirrorAlong.z - dot(from, vec2(-mirrorAlong.y, mirrorAlong.x)), mirrorAlong.w + dot(from, mirrorAlong.xy));\n" +
+  // Along the road again, within its pattern: for the rain's drops.
+  "  vMirrorDrop = mirrorTurn + dot(from, mirrorAlong.xy);\n" +
   "}\n";
-const PARS_FRAGMENT = "uniform float mirrorShare;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad;\n" + pools("mirror");
+const PARS_FRAGMENT = "uniform float mirrorShare; uniform vec2 mirrorRain;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad; varying float vMirrorDrop;\n" + pools("mirror") + drops("mirror");
+/** A ring from a drop takes this much of the picture away where its wave is highest (#518). */
+const STIRRED = 0.6;
 const SEEN =
   `diffuseColor.a *= mirrorShare * mix(${BETWEEN.toFixed(2)}, ${IN_POOL.toFixed(2)}, mirrorPool(vMirrorRoad))` +
   ` * mix(1.0, ${FADE_TO.toFixed(2)}, smoothstep(0.0, ${FADE_AT.toFixed(1)}, vMirrorHigh))` +
+  // The rain's rings stir it, as they stir the sky in the pool: the same rings, at the road's own metres.
+  ` * (1.0 - ${STIRRED.toFixed(1)} * min(1.0, abs(mirrorDrops(vec2(vMirrorRoad.x, vMirrorDrop), mirrorRain).x)))` +
   // Streaks along the road, a hand wide.
   ` * mix(${BROKEN.toFixed(2)}, 1.0, mirrorNoise(vMirrorRoad * vec2(11.0, 3.0)))` +
   // On the asphalt only: the verge beside it is not wet.
@@ -220,7 +234,10 @@ export function layMirror(
   place: { x: number; y: number; z: number },
   wet: number,
   snowed = 0,
+  drops = 0,
+  clock = 0,
 ): void {
+  told.mirrorRain.value.set(drops, clock);
   const share = mirrorShare(wet, snowed);
   glass.visible = share > 0;
   if (!glass.visible) return;
@@ -228,6 +245,7 @@ export function layMirror(
   told.mirrorPoint.value.set(place.x, place.y, place.z);
   told.mirrorUp.value.copy(up);
   asphaltAt(road, distance, place.x, place.z, told.mirrorAlong.value);
+  told.mirrorTurn.value = ((told.mirrorAlong.value.w % ROAD_TILE) + ROAD_TILE) % ROAD_TILE;
   told.mirrorShare.value = share;
   bike.updateMatrix();
   glass.matrix.multiplyMatrices(turnedOver(told.mirrorPoint.value, up, over), bike.matrix);

@@ -62,8 +62,9 @@ export interface World {
   lamps: Lamps;
   /** Show the trees near the camera only, and what is near it in detail. */
   look(x: number, z: number): void;
-  /** How wet the road is, 0…1, and the sky it mirrors (#439). */
-  wet(share: number, sky: Color): void;
+  /** How wet the road is, 0…1, and the sky it mirrors (#439); how much of the rain lands on it, 0…1, and the
+   * rain's clock, seconds (#518). */
+  wet(share: number, sky: Color, drops?: number, clock?: number): void;
   /** How much snow lies on the road at a distance of the course, 0…1 (#478). */
   snow(distance: number): number;
   dispose(): void;
@@ -277,10 +278,11 @@ export async function buildWorld(
     places,
     stats,
     lamps,
-    wet(share, sky) {
+    wet(share, sky, drops = 0, clock = 0) {
       const told = roadMat.userData.wet as Wet;
       told.wet.value = share;
       told.wetSky.value.copy(sky);
+      told.rain.value.set(drops, clock);
     },
     snow(distance) {
       return valueAt(snowed, Math.min(road.n - 1, Math.max(0, (distance - road.start) / STEP)));

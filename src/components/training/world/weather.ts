@@ -16,6 +16,8 @@ export interface Air {
   fallLight: number;
   /** How wet the road is, 0…1. */
   wet: number;
+  /** How much of the rain lands on the road, 0…1: none of a snow, all of a downpour (#518). */
+  drops: number;
 }
 
 /** Under this much of the sun's light left nothing casts a shadow: a fog, a
@@ -25,6 +27,9 @@ const SHADOWS_FROM = 0.2;
 /** Rain and snow have no light of their own: at night they are this much
  * of what they are by day, and what is seen of them is a lamp's doing. */
 const FALL_BY_NIGHT = 0.12;
+/** Rain that falls this thick or thicker, drops in the air about the eye, lands on the road as thick as rain
+ * does (#518); a thinner rain lands that much thinner. */
+export const DOWNPOUR = 5000;
 
 const LUMA: [number, number, number] = [0.2126, 0.7152, 0.0722];
 /** A colour so far on its way to the grey as bright as itself. */
@@ -42,7 +47,7 @@ function greyed(color: Color, share: number): Color {
 export function weathered(style: Style, day: Daylight, weather: Weather | undefined): Air {
   const look = weather && weather !== "clear" ? style.weather?.[weather] : undefined;
   const fallLight = 1 - (1 - FALL_BY_NIGHT) * day.night;
-  if (!look) return { day, clouds: { cover: 0, lit: day.sky.horizon.clone(), shade: day.sky.horizon.clone() }, fog: style.fog, shadows: true, fallLight, wet: 0 };
+  if (!look) return { day, clouds: { cover: 0, lit: day.sky.horizon.clone(), shade: day.sky.horizon.clone() }, fog: style.fog, shadows: true, fallLight, wet: 0, drops: 0 };
   const veil = look.veil ?? 0;
   const horizon = greyed(day.sky.horizon, look.grey);
   const zenith = greyed(day.sky.zenith, look.grey).lerp(horizon, veil);
@@ -63,6 +68,7 @@ export function weathered(style: Style, day: Daylight, weather: Weather | undefi
     shadows: look.sun >= SHADOWS_FROM,
     fallLight,
     wet: look.wet ?? 0,
+    drops: look.fall?.kind === "rain" ? Math.min(1, look.fall.count / DOWNPOUR) : 0,
   };
 }
 

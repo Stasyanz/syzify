@@ -1297,6 +1297,8 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   // The road wet, a mirror of the sky's edge as the rain has it.
   expect(damp.mock.lastCall![0]).toBe(1);
   expect(`#${(damp.mock.lastCall![1] as Color).getHexString()}`).toBe(look().background);
+  // The rain lands on the road (#518): all of it.
+  expect(damp.mock.lastCall![2]).toBe(1);
   const rain = NATURAL.weather!.rain!;
   const wet = look();
   // Greyer, the fog near, the sun all but gone and the sky's light a little less; the sun stands where it stood.
@@ -1348,6 +1350,8 @@ it("lays a weather over the day's light: clouds, a nearer fog, a weaker sun, and
   expect(fallen()[0].geometry.getAttribute("position").count).toBe(NATURAL.weather!.snow!.fall!.count);
   expect(look().fog.slice(1)).toEqual([40, 1800]);
   expect(damp.mock.lastCall![0]).toBe(0.35);
+  // Snow lands no drops (#518).
+  expect(damp.mock.lastCall![2]).toBe(0);
   // The same weather at the next frames, and at the light's next setting, keeps its snow.
   const flakes = fallen()[0];
   await step(21_000);
@@ -1612,7 +1616,9 @@ it("takes no model that comes after the view is closed, and lets go of what was 
 });
 
 it("draws the rider once more as a wet road mirrors them: under the wheels, moving as they do, and not on a dry road (#468)", async () => {
-  builds(fakeWorld());
+  const world = fakeWorld();
+  const roadWet = (world as unknown as { wet: ReturnType<typeof vi.fn> }).wet;
+  builds(world);
   const show = (weather: "clear" | "rain" | "snow") => (
     <World3D
       points={points}
@@ -1662,6 +1668,12 @@ it("draws the rider once more as a wet road mirrors them: under the wheels, movi
   const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: "", fragmentShader: "" };
   ((part.material as MeshLambertMaterial).onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
   expect(shader.uniforms.mirrorShare.value).toBe(1);
+  // And the rain that lands on the road, with its clock (#518).
+  const rains = shader.uniforms.mirrorRain.value as { x: number; y: number };
+  expect(rains.x).toBe(1);
+  expect(rains.y).toBeGreaterThan(0);
+  // The road's own, to the number: the picture's rings are the road's rings.
+  expect([rains.x, rains.y]).toEqual(roadWet.mock.lastCall!.slice(2, 4));
   const along = shader.uniforms.mirrorAlong.value as { x: number; y: number; z: number; w: number };
   expect(along.x).toBeCloseTo(1, 6);
   expect(along.z).toBeCloseTo(1.5, 5);
@@ -1674,6 +1686,7 @@ it("draws the rider once more as a wet road mirrors them: under the wheels, movi
   view.rerender(show("snow"));
   await step(16);
   expect(picture.visible).toBe(false);
+  expect(rains.x).toBe(0);
   view.rerender(show("rain"));
   await step(16);
   expect(picture.visible).toBe(true);
@@ -2016,4 +2029,28 @@ it("works the projection out anew in a wide window only as the lens changes with
   expect(set).not.toHaveBeenCalled();
   view.unmount();
   localStorage.removeItem("syzify.world.camera");
+});
+
+it("tells the road the rain that lands, by a clock that goes with the frames and comes round (#518)", async () => {
+  const world = fakeWorld();
+  const damp = (world as unknown as { wet: ReturnType<typeof vi.fn> }).wet;
+  builds(world);
+  const show = (weather: "clear" | "rain") => <World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 0 }} onFail={() => {}} daytime="noon" weather={weather} />;
+  const view = render(show("rain"));
+  await settle();
+  await step(16);
+  expect(damp.mock.lastCall![2]).toBe(1);
+  const clock = damp.mock.lastCall![3] as number;
+  await step(250);
+  expect((damp.mock.lastCall![3] as number) - clock).toBeCloseTo(0.25, 6);
+  // 51.2 s to a round: it begins again and nothing is lost.
+  for (let i = 0; i < 210; i++) await step(250);
+  expect(damp.mock.lastCall![3] as number).toBeGreaterThanOrEqual(0);
+  expect(damp.mock.lastCall![3] as number).toBeLessThan(51.2);
+  expect(damp.mock.lastCall![3] as number).toBeCloseTo((clock + 0.25 * 211) % 51.2, 3);
+  // A clear sky: nothing lands, and the clock goes on.
+  view.rerender(show("clear"));
+  await settle();
+  await step(16);
+  expect(damp.mock.lastCall![2]).toBe(0);
 });

@@ -143,12 +143,16 @@ it("joins the road's pieces end to end, and sets a road with no fine tiles on th
   const roads = world.group.children.filter((c) => c instanceof Mesh && (c.material as { map?: unknown }).map) as Mesh[];
   expect(roads.length).toBe(2);
   // The road is told how wet it is, and the sky it mirrors (#439): every piece of it, and a colour of its own.
-  const wet = roads.map((r) => (r.material as unknown as { userData: { wet: { wet: { value: number }; wetSky: { value: Color } } } }).userData.wet);
+  const wet = roads.map((r) => (r.material as unknown as { userData: { wet: { wet: { value: number }; wetSky: { value: Color }; rain: { value: { toArray(): number[] } } } } }).userData.wet);
   expect(wet[1]).toBe(wet[0]);
   expect(wet[0].wet.value).toBe(0);
   const sky = new Color(0.2, 0.4, 0.6);
   world.wet(0.7, sky);
   expect([wet[0].wet.value, wet[0].wetSky.value.toArray()]).toEqual([0.7, sky.toArray()]);
+  // And how much of the rain lands on it, with the rain's clock (#518): none unless told.
+  expect(wet[0].rain.value.toArray()).toEqual([0, 0]);
+  world.wet(0.7, sky, 0.5, 12.25);
+  expect(wet[0].rain.value.toArray()).toEqual([0.5, 12.25]);
   expect(wet[0].wetSky.value).not.toBe(sky);
   world.wet(0, new Color(0, 0, 0));
   expect([wet[0].wet.value, wet[0].wetSky.value.getHexString()]).toEqual([0, "000000"]);

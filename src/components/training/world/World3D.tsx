@@ -28,7 +28,7 @@ import { followRider, riderDistance, riderSpeed, type Followed } from "../course
 import { buildWorld, type BuildStats, type World } from "./buildWorld";
 import { daylight, toned, type Daylight } from "./daylight";
 import { fetchTerrarium, type TileFetch } from "./dem";
-import { SEA_SHEET, skyDome } from "./meshes";
+import { RAIN_ROUND, SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
 import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "./camera";
@@ -302,6 +302,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const blown = [0, 0];
     /** How wet the road is, by the weather. */
     let damp = 0;
+    // The rain that lands on the road (#518): how much of it, and its clock, which goes with the rain's fall.
+    let drops = 0;
+    let rainClock = 0;
     /** The style's own light, the same always: what the world is lit by when it is not told the time. */
     const still = (): Daylight => ({
       sky: { horizon: new Color(style.sky.horizon), zenith: new Color(style.sky.zenith), glow: new Color(0, 0, 0), glowing: 0 },
@@ -355,6 +358,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       }
       falls?.light(air.fallLight);
       damp = air.wet;
+      drops = air.drops;
       casting(air.shadows);
     };
     const sea = new Mesh(new PlaneGeometry(600_000, 600_000), new MeshLambertMaterial({ color: style.sea, depthTest: false, depthWrite: false }));
@@ -503,7 +507,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       const d = flying ? Math.min(window.start + flight, window.finish) : shown!.at;
       const { road, ground } = world;
       // The road mirrors the sky at its edge: the colour the fog has.
-      world.wet(damp, horizon);
+      rainClock = (rainClock + dt) % RAIN_ROUND;
+      world.wet(damp, horizon, drops, rainClock);
       const here = placeAt(road, d);
       const ahead = placeAt(road, d + AIM_AHEAD);
       let ax = ahead.x - here.x;
@@ -550,7 +555,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       model.pose(crank, d - window.start);
       twin.pose(crank, d - window.start);
       // What of the road is under snow has no pools, and mirrors nothing.
-      layMirror(glass, told, bike, road, d, here, damp, world.snow(d));
+      layMirror(glass, told, bike, road, d, here, damp, world.snow(d), drops, rainClock);
 
       // Behind the rider and over the road, as near as the rider has it with ↑ and ↓ (#482).
       const eye = cameraAt(keys.current!.move(dt));

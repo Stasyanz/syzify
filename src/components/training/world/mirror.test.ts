@@ -2,7 +2,7 @@ import { CustomBlending, EqualStencilFunc, Group, IncrementStencilOp, KeepStenci
 import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, toLat, toLon } from "./geo";
-import { pools } from "./meshes";
+import { drops, pools } from "./meshes";
 import { asphaltAt, layMirror, mirrorMaterial, mirrorShare, mirrorTold, mirrored, roadUp, turnedOver } from "./mirror";
 import { riderModel } from "./rider";
 import { layRoad, placeAt, settle } from "./road";
@@ -116,7 +116,11 @@ it("makes a material draw its shape where the eye sees it on the road, as much a
   expect(shader.uniforms.diffuse).toEqual({ value: 1 });
 
   const vertex = shader.vertexShader;
-  expect(vertex.startsWith("uniform vec3 mirrorPoint; uniform vec3 mirrorUp; uniform vec4 mirrorAlong;\n")).toBe(true);
+  expect(vertex.startsWith("uniform vec3 mirrorPoint; uniform vec3 mirrorUp; uniform vec4 mirrorAlong; uniform float mirrorTurn;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad; varying float vMirrorDrop;\n")).toBe(true);
+  // Along the road within its pattern, a small number: what the rain's drops are counted by (#518).
+  expect(vertex).toContain("vMirrorDrop = mirrorTurn + dot(from, mirrorAlong.xy);");
+  expect(shader.uniforms.mirrorTurn).toBe(told.mirrorTurn);
+  expect(shader.uniforms.mirrorRain).toBe(told.mirrorRain);
   // The normals are turned back before they are handed on: the picture is lit as the rider is.
   const normal = vertex.indexOf("transformedNormal = reflect(transformedNormal, normalize(mat3(viewMatrix) * mirrorUp));");
   expect(normal).toBeGreaterThan(vertex.indexOf("#include <defaultnormal_vertex>"));
@@ -134,11 +138,13 @@ it("makes a material draw its shape where the eye sees it on the road, as much a
   for (const line of ["#include <defaultnormal_vertex>", "#include <project_vertex>"]) expect(vertex.split(line).length).toBe(2);
 
   const fragment = shader.fragmentShader;
-  expect(fragment.startsWith("uniform float mirrorShare;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad;\n" + pools("mirror"))).toBe(true);
+  expect(fragment.startsWith("uniform float mirrorShare; uniform vec2 mirrorRain;\nvarying float vMirrorHigh; varying vec2 vMirrorRoad; varying float vMirrorDrop;\n" + pools("mirror") + drops("mirror"))).toBe(true);
+  // The rain's rings stir the picture as they stir the sky in the pool: the road's own rings (#518).
   // Nothing on a dry road; more in a pool than between the pools; fading from the wheels up.
   // To nothing at the shoulders, and in streaks along the road as rain breaks a pool's face.
   const seen =
     "diffuseColor.a *= mirrorShare * mix(0.08, 0.42, mirrorPool(vMirrorRoad)) * mix(1.0, 0.00, smoothstep(0.0, 1.3, vMirrorHigh))" +
+    " * (1.0 - 0.6 * min(1.0, abs(mirrorDrops(vec2(vMirrorRoad.x, vMirrorDrop), mirrorRain).x)))" +
     " * mix(0.45, 1.0, mirrorNoise(vMirrorRoad * vec2(11.0, 3.0)))" +
     // On the asphalt, 6 m wide, and not on the verge beside it.
     " * step(0.0, vMirrorRoad.x) * step(vMirrorRoad.x, 6.0);";
@@ -216,6 +222,13 @@ it("lays the picture under the rider every frame while the road is wet, and hide
   layMirror(glass, told, bike, road, at, place, 0.5);
   expect([glass.visible, glass.matrixWorldNeedsUpdate]).toEqual([false, false]);
 
+  // No rain until told of one.
+  expect(told.mirrorRain.value.toArray()).toEqual([0, 0]);
+  layMirror(glass, told, bike, road, at, place, 0.8);
+  expect(told.mirrorRain.value.toArray()).toEqual([0, 0]);
+  // The rain that lands and its clock are the road's (#518).
+  layMirror(glass, told, bike, road, at, place, 0.8, 0, 0.5, 12.25);
+  expect(told.mirrorRain.value.toArray()).toEqual([0.5, 12.25]);
   layMirror(glass, told, bike, road, at, place, 0.8);
   expect(glass.visible).toBe(true);
   expect(glass.matrixWorldNeedsUpdate).toBe(true);
@@ -224,6 +237,9 @@ it("lays the picture under the rider every frame while the road is wet, and hide
   expect(told.mirrorPoint.value.toArray()).toEqual([place.x, place.y, place.z]);
   expect(told.mirrorUp.value.distanceTo(roadUp(road, at))).toBe(0);
   expect(told.mirrorAlong.value.equals(asphaltAt(road, at, place.x, place.z))).toBe(true);
+  // The same place within the road's pattern of 13 m, for the rain's drops (#518).
+  expect(told.mirrorTurn.value).toBeCloseTo(told.mirrorAlong.value.w % 13, 9);
+  expect(told.mirrorTurn.value).toBeLessThan(13);
   told.mirrorAlong.value.toArray().forEach((v, i) => expect(v).toBeCloseTo([1, 0, 1.5, at][i], 4));
 
   // The wheels' place on the road is the picture's too; the rider's head is as far under the road as it is over it.
@@ -247,6 +263,8 @@ it("lays the picture under the rider every frame while the road is wet, and hide
   bike.rotation.z = -0.3;
   const moved = { ...place, x: place.x + 5 };
   layMirror(glass, told, bike, road, at + 5, moved, 1);
+  // The place within the road's pattern is this frame's, not the last one's (#518).
+  expect(told.mirrorTurn.value).toBeCloseTo(told.mirrorAlong.value.w % 13, 9);
   expect(told.mirrorShare.value).toBe(1);
   expect(wheels.clone().applyMatrix4(glass.matrix).x).toBeCloseTo(place.x + 5, 6);
   // Dry again: hidden, what it was told last is left.

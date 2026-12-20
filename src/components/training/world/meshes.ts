@@ -222,7 +222,7 @@ export function gridTile(leaves: Leaf[], ground: Ground, index: RoadIndex): Buff
 }
 
 /** The asphalt's pattern repeats every this many metres of road. */
-const ROAD_TILE = 13;
+export const ROAD_TILE = 13;
 
 /** Where a pass comes to an earlier pass's line (#476) its asphalt lies this far under that one's, metres:
  * two sheets at one height flicker, and show two sets of lines. */
@@ -301,13 +301,58 @@ export function pools(name: string): string {
   );
 }
 
+/** A drop that landed is seen this long, seconds: its ring spreads and is gone. */
+export const DROP_LIFE = 0.8;
+/** A cell of the road has this many drops, one after another, before the first comes again. */
+const DROP_TURNS = 64;
+/** The rain's clock goes round in this many seconds: every cell's drops have come round with it, so nothing
+ * jumps when it begins again, and the number told to the shader stays small. */
+export const RAIN_ROUND = DROP_LIFE * DROP_TURNS;
+/** A ring's wave is this wide, metres. */
+const RING = 0.025;
+
+/** Drops landing on a wet road (#518), for a shader: `<name>Drops(metres,
+ * rain)` at the road's own metres, with `rain` = how much of it lands,
+ * 0…1, and the rain's clock, seconds. It gives the ring that spreads from
+ * where a drop landed, a wave about nought, and the flash of the landing
+ * itself, 0…1.
+ *
+ * The drops are counted in cells of the road, a metre and half a metre wide, each cell
+ * with its own moment and each turn with its own place in the cell: as the
+ * grit, a whole number of cells to the road's pattern, so it has no seam
+ * where the pattern begins again. It needs `<name>Hash`, of `pools`. */
+export function drops(name: string): string {
+  return (
+    `vec2 ${name}Landed(vec2 metres, float cells, float seed, vec2 rain) {\n` +
+    "  vec2 c = metres * cells + seed;\n" +
+    "  vec2 i = floor(c);\n" +
+    "  vec2 f = c - i;\n" +
+    `  i.y = mod(i.y, ${ROAD_TILE.toFixed(1)} * cells);\n` +
+    "  i.x += seed * 40.0;\n" +
+    `  float turn = rain.y / ${DROP_LIFE.toFixed(2)} + ${name}Hash(i);\n` +
+    `  float age = fract(turn);\n` +
+    `  vec2 j = i + mod(floor(turn), ${DROP_TURNS.toFixed(1)}) * vec2(17.0, 29.0);\n` +
+    // A drizzle leaves most of the turns empty.
+    `  float lands = float(${name}Hash(j + 3.0) < rain.x);\n` +
+    // In the cell's middle half: the ring stays in the cell it began in.
+    `  vec2 at = 0.25 + 0.5 * vec2(${name}Hash(j + 11.0), ${name}Hash(j + 23.0));\n` +
+    "  float d = length(f - at) / cells;\n" +
+    `  float x = (d - age * (0.25 / cells - ${(2.5 * RING).toFixed(3)})) / ${RING.toFixed(3)};\n` +
+    "  float ring = 2.33 * x * exp(-x * x) * (1.0 - age) * (1.0 - age);\n" +
+    "  float flash = (1.0 - smoothstep(0.0, 0.2, age)) * (1.0 - smoothstep(0.01, 0.04, d));\n" +
+    "  return lands * vec2(ring, flash);\n" +
+    "}\n" +
+    `vec2 ${name}Drops(vec2 metres, vec2 rain) { return ${name}Landed(metres, 1.0, 0.0, rain) + ${name}Landed(metres, 2.0, 0.37, rain) + ${name}Landed(metres, 2.0, 0.71, rain); }\n`
+  );
+}
+
 /** A wet road (#439), in the road's shader: `wet` of it is wet, 0…1. Wet
  * asphalt is darker, and it mirrors the sky: hardly when looked down at,
  * wholly along it, so the road ahead shines and the road underfoot is
  * dark. Water stands in pools, soft noise over the road's own metres: a
  * pool mirrors a good part of the sky from above too, and between the
  * pools the road is only damp. */
-const WET_PARS = "uniform float wet; uniform vec3 wetSky;\n" + pools("wet");
+const WET_PARS = "uniform float wet; uniform vec3 wetSky; uniform vec2 rain;\n" + pools("wet") + drops("wet");
 const WET =
   "if (wet > 0.0) {\n" +
   `  vec2 metres = vMapUv * vec2(${(2 * HALF_WIDTH).toFixed(1)}, ${ROAD_TILE.toFixed(1)});\n` +
@@ -326,6 +371,17 @@ const WET =
   "  float mirror = mix(0.04, 0.3, pool);\n" +
   "  outgoingLight *= 1.0 - damp * mix(0.3, 0.36, pool);\n" +
   "  outgoingLight = mix(outgoingLight, wetSky, damp * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));\n" +
+  // Rain lands on it (#518): a ring on a pool stirs the sky in it, a flash where a drop meets the asphalt. By
+  // the sky's own light: at night they are hardly seen. Not where snow lies; and far away, where a ring is
+  // smaller than a pixel, they are the road's mean, which is the road without them.
+  "  if (rain.x > 0.0) {\n" +
+  `    vec2 here = vec2(metres.x, vAlong * ${ROAD_TILE.toFixed(1)});\n` +
+  `    float near = 1.0 - smoothstep(${(RING * 0.6).toFixed(3)}, ${(RING * 1.6).toFixed(3)}, max(fwidth(here.x), fwidth(here.y)));\n` +
+  "    if (near > 0.0) {\n" +
+  "      vec2 landed = wetDrops(here, rain) * near * damp * (1.0 - snowAlong);\n" +
+  "      outgoingLight = max(vec3(0.0), outgoingLight + wetSky * (landed.x * pool * 0.3 + landed.y * (1.0 - pool) * 0.45));\n" +
+  "    }\n" +
+  "  }\n" +
   "}\n";
 
 /** How many of the grit's cells a metre has, three sizes of them. Each times
@@ -457,6 +513,8 @@ const SNOW_GLOW = "totalEmissiveRadiance *= 1.0 - snowLain;\n";
 export interface Wet {
   wet: { value: number };
   wetSky: { value: Color };
+  /** How much of the rain lands, 0…1, and the rain's clock, seconds (#518). */
+  rain: { value: Vector2 };
 }
 
 /** Asphalt with its lines, drawn once in the style's colours: solid edges,
@@ -508,7 +566,7 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
     material.emissive = new Color(1, 1, 1);
     material.emissiveIntensity = look.glow;
   }
-  const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) } };
+  const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) }, rain: { value: new Vector2(0, 0) } };
   material.userData.wet = wet;
   // The snow that lies on it, in the colour given: the ground's beside it.
   const lain = { snowTint: { value: new Color(snow[0], snow[1], snow[2]) }, grain: { value: look.grain ?? 1 } };

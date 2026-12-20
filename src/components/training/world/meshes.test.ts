@@ -6,7 +6,7 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing, drops, DROP_LIFE, RAIN_ROUND } from "./meshes";
 import { NATURAL } from "./style";
 import { RoadIndex, layRoad, type Road } from "./road";
 
@@ -440,7 +440,7 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   const other = roadMaterial(1);
   getContext.mockRestore();
   // Dry until told, and one road's wet is not another's.
-  const wet = material.userData.wet as { wet: { value: number }; wetSky: { value: Color } };
+  const wet = material.userData.wet as { wet: { value: number }; wetSky: { value: Color }; rain: { value: { toArray(): number[] } } };
   expect([wet.wet.value, wet.wetSky.value.getHexString()]).toEqual([0, "000000"]);
   expect(other.userData.wet).not.toBe(wet);
   // What three.js draws a lit thing with: the line the road's material writes before is there.
@@ -457,7 +457,22 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   expect(shader.uniforms.wetSky).toBe(wet.wetSky);
   expect(shader.uniforms.diffuse).toEqual({ value: 1 });
   const drawn = shader.fragmentShader;
-  expect(drawn.startsWith("uniform float wet; uniform vec3 wetSky;\n")).toBe(true);
+  expect(drawn.startsWith("uniform float wet; uniform vec3 wetSky; uniform vec2 rain;\n" + pools("wet") + drops("wet"))).toBe(true);
+  // Rain lands on it (#518): none until told. Near the eye only, by the road's own metres that come round with
+  // its pattern; rings where water stands and flashes where it does not, by the sky's light; none on snow.
+  expect(shader.uniforms.rain).toBe(wet.rain);
+  expect(wet.rain.value.toArray()).toEqual([0, 0]);
+  const rained = drawn.slice(drawn.indexOf("if (rain.x > 0.0) {"));
+  expect(rained.indexOf("if (rain.x > 0.0) {")).toBe(0);
+  expect(drawn.indexOf("if (rain.x > 0.0) {")).toBeGreaterThan(drawn.indexOf("float damp = wet * (1.0 - snowLain);"));
+  for (const line of [
+    "vec2 here = vec2(metres.x, vAlong * 13.0);",
+    "float near = 1.0 - smoothstep(0.015, 0.040, max(fwidth(here.x), fwidth(here.y)));",
+    "if (near > 0.0) {",
+    "vec2 landed = wetDrops(here, rain) * near * damp * (1.0 - snowAlong);",
+    "outgoingLight = max(vec3(0.0), outgoingLight + wetSky * (landed.x * pool * 0.3 + landed.y * (1.0 - pool) * 0.45));",
+  ])
+    expect(rained).toContain(line);
   // Before the colour is written out, and so before the fog: a wet road far away is lost in the fog as a dry one.
   expect(drawn.indexOf("if (wet > 0.0) {")).toBeGreaterThan(drawn.indexOf("void main()"));
   expect(drawn.indexOf("if (wet > 0.0) {")).toBeLessThan(drawn.indexOf("#include <opaque_fragment>"));
@@ -1053,4 +1068,29 @@ it("sets the road's lines alight when the style says so: the same lines on nothi
   expect([neon.emissive.getHexString(), neon.emissiveIntensity]).toEqual(["ffffff", 1.6]);
   // A wet road it can be still.
   expect(neon.userData.wet).toBeDefined();
+});
+
+it("counts the rain's drops in cells that come round with the road's pattern and with the rain's clock (#518)", () => {
+  const text = drops("x");
+  // Cells a metre and half a metre wide: 13 and 26 of them to the road's 13 m, whole numbers, so no seam.
+  expect(text).toContain("vec2 xDrops(vec2 metres, vec2 rain) { return xLanded(metres, 1.0, 0.0, rain) + xLanded(metres, 2.0, 0.37, rain) + xLanded(metres, 2.0, 0.71, rain); }");
+  expect(text).toContain("i.y = mod(i.y, 13.0 * cells);");
+  // Each cell has its own moment, and each of its turns a place of its own: 64 turns, then the first again.
+  expect(text).toContain("float turn = rain.y / 0.80 + xHash(i);");
+  expect(text).toContain("vec2 j = i + mod(floor(turn), 64.0) * vec2(17.0, 29.0);");
+  // The clock goes round in a whole number of those: nothing jumps when it begins again.
+  expect(DROP_LIFE).toBe(0.8);
+  expect(RAIN_ROUND).toBeCloseTo(51.2, 9);
+  expect(RAIN_ROUND / DROP_LIFE / 64).toBeCloseTo(1, 9);
+  // A drizzle leaves most turns empty; a drop lands in the cell's middle half and its ring stays in the cell.
+  // Less than, not a step: with no rain nothing lands, whatever the dice.
+  expect(text).toContain("float lands = float(xHash(j + 3.0) < rain.x);");
+  expect(text).toContain("vec2 at = 0.25 + 0.5 * vec2(xHash(j + 11.0), xHash(j + 23.0));");
+  expect(text).toContain("float x = (d - age * (0.25 / cells - 0.063)) / 0.025;");
+  // The ring is a wave about nought that dies as it spreads; the flash is the landing's first fifth.
+  expect(text).toContain("float ring = 2.33 * x * exp(-x * x) * (1.0 - age) * (1.0 - age);");
+  expect(text).toContain("float flash = (1.0 - smoothstep(0.0, 0.2, age)) * (1.0 - smoothstep(0.01, 0.04, d));");
+  expect(text).toContain("return lands * vec2(ring, flash);");
+  // In the smallest cell too the ring has somewhere to spread: the quarter of a cell is more than its wave.
+  expect(0.25 / 2 - 0.063).toBeGreaterThan(0.05);
 });

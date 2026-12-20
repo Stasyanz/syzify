@@ -64,6 +64,17 @@ it("greys the day under clouds, takes the sun's light and brings the fog near", 
   // The road is as wet as the weather says, and dry in one that does not say.
   expect(air.wet).toBe(0);
   expect(weathered(styled({ clouds: 1, grey: 0, dark: 0, sun: 1, air: 1, wet: 0.6 }), day(), "rain").wet).toBe(0.6);
+  // Rain lands on the road by how thick it falls (#518): a downpour wholly, a drizzle a little, snow not at
+  // all, and nothing where nothing falls.
+  const lands = (fall?: WeatherLook["fall"]) => weathered(styled({ clouds: 1, grey: 0, dark: 0, sun: 1, air: 1, wet: 1, fall }), day(), "rain").drops;
+  expect(air.drops).toBe(0);
+  expect(weathered(NATURAL, day(), undefined).drops).toBe(0);
+  expect(lands()).toBe(0);
+  expect(lands({ kind: "rain", count: 5000, color: "#ffffff", opacity: 0.3 })).toBe(1);
+  expect(lands({ kind: "rain", count: 20000, color: "#ffffff", opacity: 0.3 })).toBe(1);
+  expect(lands({ kind: "rain", count: 1000, color: "#ffffff", opacity: 0.3 })).toBe(0.2);
+  expect(lands({ kind: "snow", count: 5000, color: "#ffffff", opacity: 0.3 })).toBe(0);
+  expect([weathered(NATURAL, day(), "rain").drops, weathered(NATURAL, day(), "snow").drops]).toEqual([1, 0]);
   expect([NATURAL.weather!.cloudy!.wet, NATURAL.weather!.fog!.wet, NATURAL.weather!.rain!.wet, NATURAL.weather!.snow!.wet]).toEqual([undefined, undefined, 1, 0.35]);
   // What was given is not changed.
   expect(rgb(day().sky.horizon)).toEqual([0.8, 0.6, 0.4]);
