@@ -7,7 +7,7 @@ import { falling, flakeScale, weathered } from "./weather";
 const day = (night = 0): Daylight => ({
   sky: { horizon: new Color(0.8, 0.6, 0.4), zenith: new Color(0.2, 0.4, 0.8), glow: new Color(1, 0.5, 0), glowing: 0.5 },
   air: { sky: new Color(0.6, 0.8, 1), ground: new Color(0.4, 0.4, 0.2), strength: 1.2 },
-  sun: { color: new Color(1, 0.9, 0.7), strength: 2.5, from: [0.6, 0.8, 0] },
+  sun: { color: new Color(1, 0.9, 0.7), strength: 2.5, from: [0.6, 0.8, 0], shown: 0.7 },
   sunAt: [0.6, 0.8, 0],
   exposure: 1.1,
   night,
@@ -38,6 +38,8 @@ it("greys the day under clouds, takes the sun's light and brings the fog near", 
   const high = luma(0.2, 0.4, 0.8);
   expect(rgb(air.day.sky.zenith)).toEqual([0.2, 0.4, 0.8].map((c) => Math.round(((c + high) / 2) * 1e4) / 1e4));
   expect(rgb(air.day.sun.color)[0]).toBeCloseTo((1 + luma(1, 0.9, 0.7)) / 2, 4);
+  // How much of the sun its hour shows is the hour's, whatever the weather takes of its light (#526).
+  expect(air.day.sun.shown).toBe(0.7);
   expect(rgb(air.day.air.sky)[2]).toBeCloseTo((1 + luma(0.6, 0.8, 1)) / 2, 4);
   expect(rgb(air.day.air.ground)[2]).toBeCloseTo((0.2 + luma(0.4, 0.4, 0.2)) / 2, 4);
   expect(rgb(air.day.sky.glow)[2]).toBeCloseTo(luma(1, 0.5, 0) / 2, 4);

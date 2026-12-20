@@ -1,7 +1,7 @@
 import { DirectionalLight, HemisphereLight, PointLight, ShaderChunk } from "three";
 import { WebGLLights } from "three/src/renderers/webgl/WebGLLights.js";
 import { afterEach, expect, it, vi } from "vitest";
-import { NOT_DRAWN, SHADOW_KEEPS_MS, SHADOW_STEP, shadowsStale, teachSecondShadow, type ShadowsDrawn } from "./shadows";
+import { NOT_DRAWN, SHADOW_KEEPS_MS, SHADOW_STEP, SKY_SHARE, SKY_SHARE_UNDER, shadowsStale, teachSecondShadow, type ShadowsDrawn } from "./shadows";
 
 const lights = ShaderChunk.lights_fragment_begin;
 afterEach(() => {
@@ -12,12 +12,16 @@ it("teaches three.js's lighting to dim the first sun by the second shadow map to
   expect(lights).not.toContain("the rider's shadow");
   teachSecondShadow();
   const taught = ShaderChunk.lights_fragment_begin;
-  // What is added, taken out, leaves three.js's own text.
-  const added = taught.slice(taught.indexOf("\n\t\t#if UNROLLED_LOOP_INDEX == 0 && NUM_DIR_LIGHT_SHADOWS > 1"), taught.indexOf("vDirectionalShadowCoord[ 1 ] ) : 1.0;\n\t\t#endif") + "vDirectionalShadowCoord[ 1 ] ) : 1.0;\n\t\t#endif".length);
-  expect(taught.replace(added, "")).toBe(lights);
+  // Three things are added; taken out, they leave three.js's own text.
+  const known = "float riderLit = 1.0;\nfloat riderSun = 1.0;\n";
+  expect(taught.startsWith(known)).toBe(true);
+  const added = taught.slice(taught.indexOf("\n\t\t#if UNROLLED_LOOP_INDEX == 0 && NUM_DIR_LIGHT_SHADOWS > 1"), taught.indexOf("\n\t\t#endif\n\t\t#endif") + "\n\t\t#endif".length);
+  const sky = taught.slice(taught.indexOf("\n\t\t\t#if UNROLLED_LOOP_INDEX == 0 // the rider's shadow"), taught.indexOf("riderSun ) ) );\n\t\t\t#endif") + "riderSun ) ) );\n\t\t\t#endif".length);
+  expect(taught.slice(known.length).replace(added, "").replace(sky, "")).toBe(lights);
   // The first sun alone, where there is a second shadow, by the second light's map and its own numbers.
   expect(added).toContain("directionalLightShadow = directionalLightShadows[ 1 ];");
-  expect(added).toContain("directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 1 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 1 ] ) : 1.0;");
+  expect(added).toContain("riderLit = ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 1 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 1 ] ) : 1.0;");
+  expect(added).toContain("directLight.color *= riderLit;");
   // In the suns' loop, after the sun's own shadow is taken, inside the same asking whether there are shadows at
   // all, and before the thing is lit.
   const own = taught.indexOf("vDirectionalShadowCoord[ i ] ) : 1.0;");
@@ -28,18 +32,41 @@ it("teaches three.js's lighting to dim the first sun by the second shadow map to
   expect(after).toMatch(/^\n\t\t#endif\s+RE_Direct\( directLight/);
   // Nothing in it for the loop's unrolling to trip on: no braces, and the light is named by number.
   expect(added).not.toMatch(/[{}]|\[ i \]/);
+  expect(sky).not.toMatch(/[{}]|\[ i \]/);
   // Taught twice, it is taught once.
   const said = vi.spyOn(console, "warn").mockImplementation(() => {});
   teachSecondShadow();
   expect(ShaderChunk.lights_fragment_begin).toBe(taught);
   expect(said).not.toHaveBeenCalled();
-  // A three.js that words the line otherwise is left as it is, and it is said.
+  // A three.js that words either line otherwise is left as it is, and it is said.
   ShaderChunk.lights_fragment_begin = "another wording";
   teachSecondShadow();
   expect(ShaderChunk.lights_fragment_begin).toBe("another wording");
   expect(said).toHaveBeenCalledTimes(1);
   expect(said.mock.calls[0][0]).toContain("the second shadow map is not read");
+  // One that words the sky's line otherwise keeps the shadow in the sun's light (#515), and that is said too.
+  const half = lights.replace("irradiance += getHemisphereLightIrradiance(", "irradiance += theSky(");
+  ShaderChunk.lights_fragment_begin = half;
+  teachSecondShadow();
+  expect(ShaderChunk.lights_fragment_begin).toBe(known + half.replace("vDirectionalShadowCoord[ i ] ) : 1.0;", "vDirectionalShadowCoord[ i ] ) : 1.0;" + added));
+  expect(said).toHaveBeenCalledTimes(2);
+  expect(said.mock.calls[1][0]).toContain("the sky's light is not dimmed by it");
   said.mockRestore();
+});
+
+it("has the rider's shadow take a share of the sky's light too, the greater the lower the sun (#526)", () => {
+  teachSecondShadow();
+  const taught = ShaderChunk.lights_fragment_begin;
+  // How high the sun stands is read where its shadow is: the way to it against the world's up, as the eye has it.
+  expect(taught).toContain("riderSun = dot( directionalLight.direction, ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );");
+  // The sky's light is dimmed once, right after it is added, in its own loop.
+  const line = "irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal );";
+  const dimmed = "\n\t\t\t#if UNROLLED_LOOP_INDEX == 0 // the rider's shadow\n\t\t\tirradiance *= mix( 1.0, riderLit, 0.45 * ( 1.0 - smoothstep( 0.0, 0.34, riderSun ) ) );\n\t\t\t#endif";
+  expect(taught.indexOf(line + dimmed)).toBeGreaterThan(taught.indexOf("RE_Direct( directLight"));
+  expect([SKY_SHARE, SKY_SHARE_UNDER]).toEqual([0.45, 0.34]);
+  // What is known of the rider's shadow is told before any of the lighting, and is "none" where nothing tells
+  // it: a thing with no second shadow map is lit as three.js lights it.
+  expect(taught.indexOf("float riderLit = 1.0;")).toBe(0);
 });
 
 it("has three.js give the sun's shadow map the first place and the rider's the second, whatever lights stand before (#515)", () => {

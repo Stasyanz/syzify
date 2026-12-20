@@ -58,7 +58,7 @@ export function weathered(style: Style, day: Daylight, weather: Weather | undefi
     day: {
       sky: { horizon, zenith, glow: greyed(day.sky.glow, look.grey), glowing: day.sky.glowing * (1 - look.clouds) },
       air: { sky: greyed(day.air.sky, look.grey), ground: greyed(day.air.ground, look.grey), strength: day.air.strength * look.air },
-      sun: { color: greyed(day.sun.color, look.grey), strength: day.sun.strength * look.sun, from: day.sun.from },
+      sun: { color: greyed(day.sun.color, look.grey), strength: day.sun.strength * look.sun, from: day.sun.from, shown: day.sun.shown },
       sunAt: day.sunAt,
       exposure: day.exposure,
       night: day.night,

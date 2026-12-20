@@ -9,7 +9,7 @@ export interface Daylight {
   air: { sky: Color; ground: Color; strength: number };
   /** The light that casts shadows, the sun's or the moon's: where it shines
    * from (east, up, south), a unit vector. */
-  sun: { color: Color; strength: number; from: Rgb };
+  sun: { color: Color; strength: number; from: Rgb; /** How much of this light there is of what its hour gives, 0…1: none as the sun hands over to the moon. */ shown: number };
   /** Where the sun itself stands in the sky, for its glow: under the horizon too. */
   sunAt: Rgb;
   exposure: number;
@@ -60,7 +60,7 @@ export function daylight(style: Style, sun: SunPlace): Daylight {
   return {
     sky: { horizon: color((p) => p.sky.horizon), zenith: color((p) => p.sky.zenith), glow: color((p) => p.sky.glow), glowing: low },
     air: { sky: color((p) => p.light.sky), ground: color((p) => p.light.ground), strength: number((p) => p.light.ambient) },
-    sun: { color: color((p) => p.light.sun), strength: number((p) => p.light.sunStrength) * handover, from },
+    sun: { color: color((p) => p.light.sun), strength: number((p) => p.light.sunStrength) * handover, from, shown: handover },
     sunAt: skyward(sun),
     exposure: number((p) => p.exposure),
     night,

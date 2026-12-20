@@ -38,6 +38,7 @@ import type { Models } from "./models";
 import { eased, leanQuick, sprung } from "./rider";
 import { layRoad } from "./road";
 import { NATURAL, STYLES, type Style } from "./style";
+import { sunAt } from "./sun";
 import { FAR, LOOK_OVER, NEAR, NEAR_PLANE, lensFor } from "./camera";
 import { toned } from "./daylight";
 
@@ -131,15 +132,17 @@ const points: CourseSample[] = [0, 300].map((x) => ({ distance_m: x, lat: toLat(
 const span = { start: 0, finish: 300 };
 
 let groundY = 0;
+/** The terrain's height everywhere, metres: over the rider's eye, it hides the sun. */
+let terrainY = 0;
 let seaLevel = 0;
 let placesFrom: "osm" | "terrain" = "terrain";
 let lampCount = 3;
 let roadSnow = (_distance: number) => 0;
-function fakeWorld() {
+function fakeWorld(course: CourseSample[] = points) {
   const world = {
     group: new Group(),
-    road: layRoad(points, f),
-    ground: { height: () => groundY, sea: seaLevel },
+    road: layRoad(course, f),
+    ground: { height: () => groundY, land: () => terrainY, sea: seaLevel },
     places: { source: placesFrom },
     stats: { tiles: 3, tilesMs: 12, readyMs: 20, meshMs: 34, triangles: 2_500_000, trees: 99, chunks: 2, squares: 40, roadKm: 0.3 },
     lamps: { count: lampCount, lit: vi.fn(), group: new Group(), dispose: vi.fn() },
@@ -188,6 +191,7 @@ const glass = () => (renderer().scene as Scene).children.find((c: Object3D) => c
 beforeEach(() => {
   clock = 1000;
   groundY = 0;
+  terrainY = 0;
   seaLevel = 0;
   placesFrom = "terrain";
   frame = null;
@@ -2088,4 +2092,86 @@ it("tells the road the rain that lands, by a clock that goes with the frames and
   await settle();
   await step(16);
   expect(damp.mock.lastCall![2]).toBe(0);
+});
+
+it("takes the sun's light and the rider's shadow where the terrain hides the sun, and gives them back smoothly (#526)", async () => {
+  // Under a hill from the first frame: no sun at once, the world is not shown lit and then dimmed.
+  terrainY = 5000;
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const [sun, shade] = (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  expect([sun.intensity, shade.shadow.intensity]).toEqual([0, 0]);
+  // Out of the hill's shade the light comes back in a little more than half a second, not in a frame.
+  terrainY = 0;
+  await step(100);
+  const full = NATURAL.light.sunStrength;
+  const first = 1 - Math.exp(-0.1 / 0.6);
+  expect(sun.intensity).toBeCloseTo(full * first, 6);
+  expect(shade.shadow.intensity).toBeCloseTo(first, 6);
+  for (let i = 0; i < 20; i++) await step(100);
+  expect(sun.intensity).toBeGreaterThan(full * 0.96);
+  expect(sun.intensity).toBeLessThan(full);
+  for (let i = 0; i < 20; i++) await step(250);
+  expect([sun.intensity, shade.shadow.intensity]).toEqual([full, 1]);
+  // And goes as smoothly behind the next one.
+  terrainY = 5000;
+  await step(100);
+  expect(sun.intensity).toBeCloseTo(full * (1 - first), 6);
+  view.unmount();
+});
+
+it("asks the sun of the land from the rider's eye, where the rider is (#526)", async () => {
+  // A road 400 m up and land 3 m over it all about: an eye 1.5 m over the road sees a sun 4° up over it whole
+  // (2.1° against 4°), an eye on the road would not (4.3°); and an eye not as high as the road would see none.
+  const high: CourseSample[] = points.map((p) => ({ ...p, elevation_m: 400 }));
+  const world = fakeWorld(high);
+  const roadY = world.road.y[0];
+  expect(roadY).toBeGreaterThan(50);
+  terrainY = roadY + 3;
+  builds(world);
+  const view = render(<World3D points={high} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} daytime="sunset" clock={() => new Date("2026-06-21T03:00:00Z")} />);
+  await settle();
+  await step(16);
+  const [sun, shade] = (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  expect(shade.shadow.intensity).toBe(1);
+  expect(sun.intensity).toBeGreaterThan(0);
+  view.unmount();
+});
+
+it("lets the rider's shadow go with the sun as it hands over to the moon (#526)", async () => {
+  let nowIs = "2026-06-21T03:00:00Z";
+  const elevationAt = (iso: string) => sunAt(new Date(iso), points[0].lat, points[0].lon).elevation / (Math.PI / 180);
+  // An evening, to the moment the sun is a little less than 4° under: next to the handover's middle at −4°.
+  let t = Date.parse("2026-06-21T16:00:00Z");
+  while (elevationAt(new Date(t).toISOString()) > -3.95) t += 10_000;
+  nowIs = new Date(t).toISOString();
+  const under = elevationAt(nowIs);
+  expect(under).toBeLessThan(-3.95);
+  expect(under).toBeGreaterThan(-4);
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} daytime="now" clock={() => new Date(nowIs)} />);
+  await settle();
+  await step(16);
+  const [sun, shade] = (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  // The sun in the open, and yet next to none of its shadow: the light it is the shadow of is next to none.
+  expect(shade.shadow.intensity).toBeCloseTo((under + 4) / 2.5, 2);
+  expect(shade.shadow.intensity).toBeGreaterThan(0);
+  expect(shade.shadow.intensity).toBeLessThan(0.04);
+  expect(sun.intensity).toBeLessThan(0.1);
+  view.unmount();
+});
+
+it("gives the sun its hour's strength before the world stands (#526)", async () => {
+  // A world that never comes: the sky is drawn, and no frame of the world sets the sun.
+  h.build = () => new Promise(() => {});
+  render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} daytime="night" clock={() => new Date("2026-06-21T03:00:00Z")} />);
+  await settle();
+  await step(16);
+  const [sun] = (renderer().scene as Scene).children.filter((c) => c instanceof DirectionalLight) as DirectionalLight[];
+  // The night's moon, not the style's noon.
+  expect(sun.intensity).toBeGreaterThan(0);
+  expect(sun.intensity).toBeLessThan(NATURAL.light.sunStrength / 2);
+  expect(sun.intensity).toBeCloseTo(NATURAL.times.night.light.sunStrength, 6);
 });

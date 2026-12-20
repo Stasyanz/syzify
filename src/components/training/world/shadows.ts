@@ -4,6 +4,9 @@ import { ShaderChunk } from "three";
 const TAUGHT = "// the rider's shadow";
 /** The end of the line three.js dims a directional light by its own shadow with. */
 const OWN = "vDirectionalShadowCoord[ i ] ) : 1.0;";
+/** How much of the sun the rider leaves at a place, and how high the sun stands (the sine of it): known to all
+ * of the lighting, the sun's part and the sky's. */
+const KNOWN = "float riderLit = 1.0;\nfloat riderSun = 1.0;\n";
 /** The sun dimmed once more, by the second shadow map: the rider's (#515).
  * The first directional light alone, and only where there is a second
  * shadow: a scene with one is lit as three.js lights it. */
@@ -11,8 +14,28 @@ const SECOND =
   "\n\t\t#if UNROLLED_LOOP_INDEX == 0 && NUM_DIR_LIGHT_SHADOWS > 1 " +
   TAUGHT +
   "\n\t\tdirectionalLightShadow = directionalLightShadows[ 1 ];" +
-  "\n\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 1 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 1 ] ) : 1.0;" +
+  "\n\t\triderLit = ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 1 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 1 ] ) : 1.0;" +
+  "\n\t\tdirectLight.color *= riderLit;" +
+  "\n\t\triderSun = dot( directionalLight.direction, ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );" +
   "\n\t\t#endif";
+/** The line three.js adds the sky's light with. */
+const SKY = "irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal );";
+/** With the sun low the rider's shadow takes this share of the sky's light too, and none with the sun this high
+ * (the sine of its height) or higher (#526). */
+export const SKY_SHARE = 0.45;
+export const SKY_SHARE_UNDER = 0.34;
+/** The sky's light dimmed by the rider's shadow, the more the lower the sun (#526): the glow about a low sun is
+ * a light of its own, and the rider stands in its way. A flat road takes next to nothing from a sun on the
+ * horizon, so a shadow that takes the sun's light alone is not seen on it. */
+const SKY_DIMMED =
+  "\n\t\t\t#if UNROLLED_LOOP_INDEX == 0 " +
+  TAUGHT +
+  "\n\t\t\tirradiance *= mix( 1.0, riderLit, " +
+  SKY_SHARE.toFixed(2) +
+  " * ( 1.0 - smoothstep( 0.0, " +
+  SKY_SHARE_UNDER.toFixed(2) +
+  ", riderSun ) ) );" +
+  "\n\t\t\t#endif";
 
 /**
  * One sun, two shadow maps (#514, #515). three.js gives a light one map, and
@@ -28,8 +51,13 @@ export function teachSecondShadow(): void {
   const chunk = ShaderChunk.lights_fragment_begin;
   if (chunk.includes(TAUGHT)) return;
   // Another three.js may word the line otherwise: the rider then has no shadow, and it is said where it is seen.
-  if (!chunk.includes(OWN)) console.warn("The rider's shadow: three.js's lighting is not as it was, the second shadow map is not read");
-  ShaderChunk.lights_fragment_begin = chunk.replace(OWN, OWN + SECOND);
+  if (!chunk.includes(OWN)) {
+    console.warn("The rider's shadow: three.js's lighting is not as it was, the second shadow map is not read");
+    return;
+  }
+  // The sky's line worded otherwise costs the shadow in the sky's light alone, not the shadow.
+  if (!chunk.includes(SKY)) console.warn("The rider's shadow: three.js's lighting is not as it was, the sky's light is not dimmed by it");
+  ShaderChunk.lights_fragment_begin = KNOWN + chunk.replace(OWN, OWN + SECOND).replace(SKY, SKY + SKY_DIMMED);
 }
 
 /** What the world's shadows were last drawn for: where the rider was, where

@@ -40,6 +40,7 @@ import { LAMP_HIGH } from "./lamps";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
+import { sunOver } from "./horizon";
 import { shadowAim } from "./shadow";
 import { NOT_DRAWN, shadowsStale, teachSecondShadow, type ShadowsDrawn } from "./shadows";
 import { groveAt, housesAt, modelsUrl, riderUrl, styleOf, type Style } from "./style";
@@ -92,6 +93,12 @@ const SHADOW_NEAR = 1;
 const SHADOW_DEEP = 1200;
 /** The sun's lamp stands this far from the rider, metres, where the style says the sun is. */
 const SUN_AWAY = 600;
+/** The rider's eye over the road, metres: the sun is hidden from there (#526). */
+const EYE_HIGH = 1.5;
+/** The sun's light follows what the terrain leaves of it: all but a third of the way in this long, seconds. */
+const SUN_EASE = 0.6;
+/** And is that at once when this near it. */
+const SUN_NEAR = 0.002;
 /** The light is set anew this often, ms: in a minute the sun moves a quarter of a degree, in this a twelfth. */
 const RELIGHT_MS = 20_000;
 /** The clouds drift this fast over the sky's plane, a second (east, south): a cloud crosses the sky in some minutes. */
@@ -297,6 +304,11 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     // The sun over the middle of the course: across one course it stands the same to the eye.
     const place = points[Math.floor(points.length / 2)];
     let night = 0;
+    // The sun's strength by the hour, and how much of the sun stands over the terrain where the rider is (#526):
+    // not known before the first frame.
+    let sunStrength = style.light.sunStrength;
+    let sunShown = 1;
+    let sunSeen: number | null = null;
     let lit: { daytime: Daytime | undefined; weather: Weather | undefined; at: number } | null = null;
     let falls: (Falling & { of: Weather | undefined }) | null = null;
     const blown = [0, 0];
@@ -309,7 +321,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const still = (): Daylight => ({
       sky: { horizon: new Color(style.sky.horizon), zenith: new Color(style.sky.zenith), glow: new Color(0, 0, 0), glowing: 0 },
       air: { sky: new Color(style.light.sky), ground: new Color(style.light.ground), strength: style.light.ambient },
-      sun: { color: new Color(style.light.sun), strength: style.light.sunStrength, from: new Vector3(...style.light.sunFrom).normalize().toArray() },
+      sun: { color: new Color(style.light.sun), strength: style.light.sunStrength, from: new Vector3(...style.light.sunFrom).normalize().toArray(), shown: 1 },
       sunAt: [0, 1, 0],
       exposure: style.post.exposure,
       night: 0,
@@ -338,7 +350,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       skyLight.groundColor.copy(day.air.ground);
       skyLight.intensity = day.air.strength;
       sun.color.copy(day.sun.color);
-      sun.intensity = day.sun.strength;
+      sunStrength = day.sun.strength;
+      sunShown = day.sun.shown;
+      sun.intensity = sunStrength * (sunSeen ?? 1);
       sunFrom.set(...day.sun.from);
       renderer.toneMappingExposure = day.exposure;
       night = day.night;
@@ -518,6 +532,16 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       world.wet(damp, horizon, drops, rainClock);
       riderAt = d;
       const here = placeAt(road, d);
+      // A hill between the rider and the sun takes the sun's light, and the shadows with it; the sky's stays
+      // (#526). One answer for the whole picture, eased: a ridge's edge is not a switch.
+      // The land as it is drawn, moved to meet the road: the terrain's own tiles may stand over a road they
+      // do not know of, and would hide the sun from a rider in the open.
+      const over = sunOver((x, z) => ground.land(x, z), [here.x, here.y + EYE_HIGH, here.z], [sunFrom.x, sunFrom.y, sunFrom.z]);
+      sunSeen = sunSeen === null || Math.abs(over - sunSeen) < SUN_NEAR ? over : eased(sunSeen, over, 1 / SUN_EASE, dt);
+      sun.intensity = sunStrength * sunSeen;
+      // The rider's shadow goes with the light it is the shadow of: behind a hill, and as the sun hands over to
+      // the moon, when the sky's light would else keep a shadow of a sun that gives none.
+      shade.shadow.intensity = sunSeen * sunShown;
       const ahead = placeAt(road, d + AIM_AHEAD);
       let ax = ahead.x - here.x;
       let az = ahead.z - here.z;
