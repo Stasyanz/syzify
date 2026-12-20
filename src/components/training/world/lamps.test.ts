@@ -267,12 +267,37 @@ it("stands the lamps 90 m apart unless told otherwise: the road between them is 
   expect(lamps.count).toBe(3);
   const posts = parts(lamps)[0];
   expect([0, 1, 2].map((i) => placed(posts, i).at)).toEqual([[45, 100, -4.4], [135, 100, 4.4], [225, 100, -4.4]]);
-  // A road that comes back and crosses itself at 60 degrees, 5 m past the first pass's lamp at x = 135: another
-  // pass, not the same road, with that lamp all but on its line. Its lamps 35 m before the crossing and 55 m after
-  // would be 38 m and 53 m from that one: by a lamp that lights the place already, which is one within 0.6 of the
-  // gap (54 m), so neither is stood. (Within 27 m, as when lamps were 45 m apart, both would be.)
+  // A road that comes back along itself at 30 degrees, crossing 5 m past the first pass's lamp at x = 135: the
+  // same road to the eye, too far apart by its lamps to be joined. Its lamps 48 m before the crossing and 42 m
+  // after would be 52 m and 38 m from that one: by a lamp that lights the place already, which is one within 0.6
+  // of the gap (54 m), so neither is stood. (Within 27 m, as when lamps were 45 m apart, both would be.)
+  const back = roadOf([[0, 0, 100], [300, 0, 100], [278.6, 80, 100], [10.1, -75, 100]]);
+  const backed = lampsAlong(back, new RoadIndex(back), "#ffd9a0");
+  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at.map(Math.round));
+  expect(lit(backed)).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [296, 100, 15], [259, 100, 69]]);
+});
+
+it("counts as the same road one that runs along it, whichever way the two lie on the map (#533)", () => {
+  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at.map(Math.round));
+  const lampsOf = (points: [number, number, number][]) => {
+    const road = roadOf(points);
+    return lit(lampsAlong(road, new RoadIndex(road), "#ffd9a0"));
+  };
+  // The road that comes back along itself at 30 degrees, turned to run north, and on the diagonal: as when it
+  // runs east, the two lamps by the first pass's are not stood. Five lamps, not seven.
+  expect(lampsOf([[0, 0, 100], [0, 300, 100], [-80, 278.6, 100], [75, 10.1, 100]])).toEqual([[0, 100, 45], [0, 100, 135], [0, 100, 225], [-15, 100, 296], [-69, 100, 259]]);
+  expect(lampsOf([[0, 0, 100], [212.1, 212.1, 100], [140.4, 253.6, 100], [60.2, -45.9, 100]])).toEqual([[32, 100, 32], [95, 100, 95], [159, 100, 159], [199, 100, 220], [135, 100, 232]]);
+  // The way back by a street 25 m to the side is another road: too far to the side for the first one's lamps
+  // to light it, however near along it they are. All its lamps stand.
+  expect(lampsOf([[0, 0, 100], [600, 0, 100], [600, 25, 100], [0, 25, 100]])).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [315, 100, 0], [405, 100, 0], [495, 100, 0], [585, 100, 0], [550, 100, 25], [460, 100, 25], [370, 100, 25], [280, 100, 25], [190, 100, 25], [100, 100, 25]]);
+});
+
+it("keeps the lamps of a road that crosses itself: the other pass's lamp by the crossing is another road's (#533)", () => {
+  // The road comes back and crosses itself at 60 degrees, 5 m past the first pass's lamp at x = 135. Its lamps
+  // 35 m before the crossing and 55 m after it are 38 m and 53 m from that lamp, which is all but on their line:
+  // near enough to be lit by it, were it this road's. It is not: both stand.
   const cross = roadOf([[0, 0, 100], [300, 0, 100], [220, 138.6, 100], [65, -129.9, 100]]);
   const crossed = lampsAlong(cross, new RoadIndex(cross), "#ffd9a0");
   const lit = Array.from({ length: crossed.count }, (_, i) => placed(parts(crossed)[2], i).at.map(Math.round));
-  expect(lit).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [292, 100, 13], [248, 100, 91], [203, 100, 108]]);
+  expect(lit).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [292, 100, 13], [248, 100, 91], [203, 100, 108], [158, 100, 30], [113, 100, -48]]);
 });

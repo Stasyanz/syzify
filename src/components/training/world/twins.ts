@@ -13,7 +13,7 @@ export const REACH = 15;
 /** Once along an earlier pass, it stays so out to this: a receiver wanders. */
 const HOLD = REACH + 5;
 /** Going the same way or the opposite one, within 45° (a cosine). */
-const ALIGNED = 0.7;
+export const ALIGNED = 0.7;
 /** The same way: only a pass this many stations on (200 m) is another
  * pass, nearer it is the road going on, or the leg after next of a
  * mountain's road with short legs. A lap of a track is longer. Legs of

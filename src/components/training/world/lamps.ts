@@ -1,5 +1,6 @@
 import { AdditiveBlending, BoxGeometry, Color, Float32BufferAttribute, Group, InstancedMesh, Matrix4, MeshBasicMaterial, MeshLambertMaterial, RingGeometry, Vector3 } from "three";
 import { HALF_WIDTH, SHOULDER, STEP, placeAt, type Road, type RoadIndex, type RoadPlace } from "./road";
+import { ALIGNED } from "./twins";
 
 /** A lamp every this many metres of road, on one side and the other in turn: far enough apart for the road
  * between them to be dark (#530). */
@@ -14,7 +15,9 @@ const POST_DEEP = 1.5;
  * places on it: a course ridden there and back, or round and round, is one
  * road to the eye, and is lit once. The same road is one whose shoulders
  * meet this one's, no higher or lower than `SAME_HIGH`, metres:
- * the next leg of a hairpin, 12 m up the slope, is another road. A share of the gap between lamps. */
+ * the next leg of a hairpin, 12 m up the slope, is another road. And it runs along this one, the same way or
+ * back, as passes that are joined do (`ALIGNED`): a road that crosses this one is another road, and keeps
+ * its own lamps (#533). A share of the gap between lamps. */
 const LAMP_APART = 0.6;
 const SAME_WIDE = 2 * SHOULDER;
 const SAME_HIGH = 3;
@@ -85,7 +88,8 @@ export function lampsAlong(road: Road, index: RoadIndex, light: string, gap = LA
     const lit = stood.some((by) => {
       const dx = by.x - at.x;
       const dz = by.z - at.z;
-      return Math.hypot(dx, dz) < LAMP_APART * gap && Math.abs(dx * at.fz - dz * at.fx) < SAME_WIDE && Math.abs(by.y - at.y) < SAME_HIGH;
+      const along = Math.abs(by.fx * at.fx + by.fz * at.fz) >= ALIGNED;
+      return along && Math.hypot(dx, dz) < LAMP_APART * gap && Math.abs(dx * at.fz - dz * at.fx) < SAME_WIDE && Math.abs(by.y - at.y) < SAME_HIGH;
     });
     if (lit) continue;
     // Not on the asphalt of another pass of the road: then on the other side, or not at all.
