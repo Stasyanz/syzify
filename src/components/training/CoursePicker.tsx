@@ -98,7 +98,8 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   useEffect(() => ask(null), [ask]);
   // What the rider moved; until then the whole course (worked out as it
   // is drawn: an effect would leave the first click a zero-length ride).
-  const [moved, setMoved] = useState<{ start: number; finish: number } | null>(null);
+  // With the course's length, the same either way: it is turned round with a course that is not drawn, too.
+  const [moved, setMoved] = useState<{ start: number; finish: number; total: number } | null>(null);
   // Ridden from its end to its beginning (#491).
   const [reversed, setReversed] = useState(false);
   const pickSource = (next: CourseSource | null) => {
@@ -130,8 +131,8 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   const ready = course != null && !preview.isPlaceholderData;
   const ends = moved ?? { start: 0, finish: course?.total_m ?? 0 };
   const turn = () => {
-    // What the rider moved stays where it is on the ground.
-    if (moved && course) setMoved(turnedEnds(moved, course.total_m));
+    // What the rider moved stays where it is on the ground, whether the course is drawn or could not be.
+    if (moved) setMoved({ ...turnedEnds(moved, moved.total), total: moved.total });
     setReversed(!reversed);
   };
   const bikes = (gear.data ?? []).filter((g) => g.kind === "bike" && !g.retired_at);
@@ -227,20 +228,26 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
                   max={course.total_m}
                   step="any"
                   value={ends[which]}
-                  onChange={(e) => setMoved(moveEnds(which, Number(e.target.value), ends, course.total_m))}
+                  onChange={(e) => setMoved({ ...moveEnds(which, Number(e.target.value), ends, course.total_m), total: course.total_m })}
                 />
               </label>
             ))}
           </div>
-          {/* The switch stands under the gap between the two sliders. */}
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-sm">
-            <p>{t("training.course.length", { length: formatDistance(length) })}</p>
-            <label className="flex items-center gap-2">
-              <Toggle on={reversed} onToggle={turn} ariaLabel={t("training.course.reversed")} />
-              <span aria-hidden="true">{t("training.course.reversed")}</span>
-            </label>
-          </div>
-
+        </>
+      )}
+      {/* The switch stands under the gap between the two sliders. A course that could not be turned round is not
+          drawn, and the switch stays, to turn it back: the same switch, so a rider at the keyboard still has it. */}
+      {(course != null || reversed) && (
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-sm">
+          <p>{course && t("training.course.length", { length: formatDistance(length) })}</p>
+          <label className="flex items-center gap-2">
+            <Toggle on={reversed} onToggle={turn} ariaLabel={t("training.course.reversed")} />
+            <span aria-hidden="true">{t("training.course.reversed")}</span>
+          </label>
+        </div>
+      )}
+      {course && source && (
+        <>
           {bikes.length > 1 && bike && (
             <div className="flex items-center gap-2 text-sm">
               <span className="text-muted">{t("training.course.bike")}</span>

@@ -427,12 +427,84 @@ describe("CoursePicker", () => {
     await waitFor(() => expect(mocked.trainingStartCourse).toHaveBeenCalledWith({ kind: "activity", id: "r1" }, false, 0, 2_000, null));
   });
 
+  it("keeps the switch when a course could not be turned round, to turn it back (#491)", async () => {
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    mocked.trainingCourse.mockRejectedValueOnce(commandError("course.noTrack", "This has no track to ride"));
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    // Said, not drawn, and nothing for Start to ride; the switch is there, on.
+    expect((await screen.findByRole("alert")).textContent).toBe("This has no track to ride");
+    expect(screen.queryByTestId("map")).toBeNull();
+    expect(screen.queryByText(/^You ride/)).toBeNull();
+    expect(useSimCourseStore.getState().chosen).toBeNull();
+    const turn = screen.getByRole("switch", { name: "In the opposite direction" });
+    expect(turn.getAttribute("aria-checked")).toBe("true");
+    // Turned back: the course as it was recorded, known already.
+    fireEvent.click(turn);
+    expect((await screen.findByTestId("map")).dataset.from).toBe("100");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: false }));
+  });
+
+  it("keeps the stretch moved where it is on the ground when a course that could not be turned round is turned back (#503)", async () => {
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    fireEvent.change(screen.getAllByRole("slider")[0], { target: { value: "300" } });
+    await waitFor(() => expect(screen.getByTestId("map").textContent).toBe("300-2000"));
+    mocked.trainingCourse.mockRejectedValueOnce(commandError("course.noTrack", "This has no track to ride"));
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("This has no track to ride");
+    fireEvent.click(screen.getByRole("switch", { name: "In the opposite direction" }));
+    expect((await screen.findByTestId("map")).dataset.from).toBe("100");
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: false, start: 300, finish: 2_000 }));
+    expect(screen.getByTestId("map").textContent).toBe("300-2000");
+  });
+
+  it("leaves the switch under the hand that turned it when the course could not be turned round (#503)", async () => {
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    const turn = screen.getByRole("switch", { name: "In the opposite direction" });
+    turn.focus();
+    mocked.trainingCourse.mockRejectedValueOnce(commandError("course.noTrack", "This has no track to ride"));
+    fireEvent.click(turn);
+    await screen.findByRole("alert");
+    // The very switch, not another like it: the keyboard's place is on it still.
+    expect(screen.getByRole("switch", { name: "In the opposite direction" })).toBe(turn);
+    expect(document.activeElement).toBe(turn);
+    fireEvent.click(turn);
+    await screen.findByTestId("map");
+    expect(screen.getByRole("switch", { name: "In the opposite direction" })).toBe(turn);
+    expect(document.activeElement).toBe(turn);
+  });
+
+  it("draws a turned course known already, and refused anew, with its one switch (#503)", async () => {
+    renderPicker(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
+    expect(await screen.findByTestId("map")).toBeTruthy();
+    const turn = () => screen.getByRole("switch", { name: "In the opposite direction" });
+    fireEvent.click(turn());
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: true }));
+    fireEvent.click(turn());
+    await waitFor(() => expect(useSimCourseStore.getState().chosen).toMatchObject({ reversed: false }));
+    // Turned again: the course turned is known, and asked anew (staleTime 0 here), and refused.
+    mocked.trainingCourse.mockRejectedValueOnce(commandError("course.noTrack", "This has no track to ride"));
+    fireEvent.click(turn());
+    expect((await screen.findByRole("alert")).textContent).toBe("This has no track to ride");
+    expect(screen.getByTestId("map")).toBeTruthy();
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+  });
+
   it("says a refusal in the interface's words", async () => {
     mocked.trainingCourse.mockRejectedValue(commandError("course.noTrack", "This has no track to ride"));
     renderPicker();
     fireEvent.click(await screen.findByRole("button", { name: /Col du Galibier/ }));
     expect((await screen.findByRole("alert")).textContent).toBe("This has no track to ride");
     expect(screen.queryByText("Loading the route…")).toBeNull();
+    // A course that never came has no direction to turn back from.
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   it("shows the date for an untitled ride", async () => {
