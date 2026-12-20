@@ -1,7 +1,7 @@
 import type { HeightField } from "./dem";
 import { fbm, hash2, lerp, smoothstep } from "./geo";
 import { Cover, type Places } from "./places";
-import { SHOULDER, type Road, type RoadIndex } from "./road";
+import { HALF_WIDTH, SHOULDER, type Road, type RoadIndex } from "./road";
 import { NATURAL, type GroundPalette, type Rgb, type Snow } from "./style";
 
 export { SHOULDER };
@@ -35,8 +35,12 @@ export const SEABED = 12;
 export const QUAY = 2;
 /** The terrain's sea is flat at 0: no farther from it than this, metres. */
 export const SEA_FLAT = 0.05;
-/** The roadbed under the asphalt, metres below it. */
-const BED = 0.12;
+/** The roadbed under the asphalt, metres below it: the ground never shows through the road. It comes up to the
+ * road's own height over the last `BED_EDGE` metres to the asphalt's edge, and beside the road the ground is
+ * level with it (#520): a shadow that leaves the asphalt for the verge goes on unbroken, where a step under
+ * it, with no face to be seen, moved it aside. */
+export const BED = 0.12;
+export const BED_EDGE = 0.2;
 /** No trees above this height, metres, thinning from `TREE_THIN`. */
 export const TREE_LINE = 2100;
 export const TREE_THIN = 1700;
@@ -173,23 +177,28 @@ export class Ground {
 
   /** The ground's height: the roadbed at the road, the terrain away from
    * it, eased between: a cutting where the slope stood above the road, a
-   * fill where it fell away. */
-  height(x: number, z: number): number {
+   * fill where it fell away. `bedded`: with the roadbed's pit under the
+   * asphalt; without it, the ground as it is seen, the asphalt its top. */
+  height(x: number, z: number, bedded = true): number {
     const base = this.land(x, z);
     const near = this.index.nearest(x, z, BLEND_OUT);
     if (!near) return base;
     // The road's own height on the road and its shoulder; farther, every
     // near stretch's.
     const bed = lerp(near.y, near.among, smoothstep(SHOULDER, SHOULDER + 6, near.dist));
-    return lerp(bed - BED, base, smoothstep(SHOULDER, BLEND_OUT, near.dist));
+    const under = bedded ? BED * (1 - smoothstep(HALF_WIDTH - BED_EDGE, HALF_WIDTH, near.dist)) : 0;
+    return lerp(bed - under, base, smoothstep(SHOULDER, BLEND_OUT, near.dist));
   }
 
   /** The height, the slope and the road's distance at a place; the slope
    * over `eps` metres. */
   spot(x: number, z: number, eps: number): Spot {
     const y = this.height(x, z);
-    const gx = -(this.height(x + eps, z) - y) / eps;
-    const gz = -(this.height(x, z + eps) - y) / eps;
+    // The slope is the seen ground's: by the asphalt's edge the pit under the road is no slope of the verge's,
+    // and read as one it would light one side of the road and shade the other (#520).
+    const top = this.height(x, z, false);
+    const gx = -(this.height(x + eps, z, false) - top) / eps;
+    const gz = -(this.height(x, z + eps, false) - top) / eps;
     const near = this.index.nearest(x, z, BLEND_OUT);
     return { y, gx, gz, slope: Math.hypot(gx, gz), road: near ? near.dist : BLEND_OUT, cover: this.cover(x, z) };
   }

@@ -23,7 +23,7 @@ import {
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { hash2, lerp } from "./geo";
-import { BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn, QUAY, SEABED, SEA_FLAT, SHORE } from "./ground";
+import { BED, BED_EDGE, BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, treeIn, QUAY, SEABED, SEA_FLAT, SHORE } from "./ground";
 import { CELLS, FINEST, type Leaf } from "./grid";
 import { HALF_WIDTH, STEP, type Road, type RoadIndex } from "./road";
 import { NATURAL, type Rgb, type Style } from "./style";
@@ -33,8 +33,12 @@ export const CORRIDOR = 1500;
 /** The verge's rings: metres from the road's middle. This strip follows the
  * road, so the asphalt's edge, the cut and the fill are exact; the last
  * ring is its lip, tucked under the squares of the ground. */
-const RINGS = [3.3, 3.9, 5, 7, 10, 14, 20];
+const RINGS = [HALF_WIDTH - 0.3, HALF_WIDTH, 3.9, 5, 7, 10, 14, 20];
 const LIP_DROP = 2;
+/** The verge's first ring is under the asphalt, this far below its edge, metres: the verge meets the road at
+ * the asphalt's own edge and height (#520), and goes steeply down under it from there, so that near the edge
+ * no ground lies just under the road for the depths to mistake for it far away (#454). */
+const TUCKED = 0.5;
 /** The squares' ground within this far of the road goes under the verge. */
 const UNDER_VERGE = 9;
 /** Squares up to this size may be near enough to the road for the land to
@@ -111,9 +115,24 @@ export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): 
       // And a point by the asphalt that is on another pass's asphalt is that pass's: where the way back comes
       // to the way out's line from another height (#476), or the road crosses itself, the verge of one would
       // lie over the other's asphalt.
-      const others = spot.road < (ring > 2 ? reach * OTHERS : HALF_WIDTH - 0.2);
+      const others = spot.road < (reach > 5 ? reach * OTHERS : HALF_WIDTH - BED_EDGE);
+      // At the asphalt's edge the verge is the asphalt's own height, to the bit: the station's, not the ground's
+      // reading of it, which on the inside of a bend is another place of the road's.
+      const edge = asphaltY(road, s);
+      // A point nearer another piece of road than its own keeps the bed's depth: that road's edge is not this
+      // row's, and a triangle across it at that road's own height would flicker on its asphalt (#476).
+      const besides = ring >= 2 && spot.road < reach - 0.5 ? BED : 0;
       pos[k] = x;
-      pos[k + 1] = spot.y - (others ? SINK : ring === RINGS.length - 1 ? LIP_DROP : 0);
+      pos[k + 1] =
+        // The first ring is under this pass's own asphalt wherever it is.
+        ring === 0
+          ? edge - TUCKED
+          : others
+            ? // Under another pass's asphalt, and no higher than this pass's own edge where that pass is far above.
+              Math.min(ring === 1 ? edge : Infinity, spot.y - SINK)
+            : ring === 1
+              ? edge
+              : spot.y - besides - (ring === RINGS.length - 1 ? LIP_DROP : 0);
       pos[k + 2] = z;
       const len = Math.hypot(spot.gx, 1, spot.gz);
       normal[k] = spot.gx / len;
@@ -228,6 +247,12 @@ export const ROAD_TILE = 13;
  * two sheets at one height flicker, and show two sets of lines. */
 export const RAMP_UNDER = 0.05;
 
+/** The asphalt's height at a station: the road's, less what a pass that comes to an earlier one's line lies
+ * under it. The verge's edge is at the same (#520). */
+export function asphaltY(road: Road, s: number): number {
+  return road.y[s] - RAMP_UNDER * Math.min(1, 4 * road.joined[s]);
+}
+
 /** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide.
  * `snowed`: how much snow lies at every station of the road, 0…1 (#478);
  * none if left out. */
@@ -244,7 +269,7 @@ export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike
   for (let s = s0, k = 0, u = 0; s <= s1; s++) {
     for (const side of [-1, 1]) {
       pos[k] = road.x[s] + road.nx[s] * HALF_WIDTH * side;
-      pos[k + 1] = road.y[s] - RAMP_UNDER * Math.min(1, 4 * road.joined[s]);
+      pos[k + 1] = asphaltY(road, s);
       pos[k + 2] = road.z[s] + road.nz[s] * HALF_WIDTH * side;
       normal[k + 1] = 1;
       k += 3;

@@ -178,7 +178,7 @@ it("draws one road for a course ridden there and back: the way back has no aspha
   // 60 m aside the way back is another road: 1.2 km of asphalt.
   const two = (await buildWorld(thereAndBack(60), tilesAt(500), 4, () => false, () => {}))!;
   expect(long(roadsOf(two))).toBeGreaterThan(1200);
-  const verges = (world: World) => world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.geometry.getAttribute("position").count % 14 === 0 && c.geometry.getAttribute("position").count <= 65 * 14).length;
+  const verges = (world: World) => world.group.children.filter((c) => c instanceof Mesh && !(c instanceof InstancedMesh) && c.geometry.getAttribute("position").count % 16 === 0 && c.geometry.getAttribute("position").count <= 65 * 16).length;
   // 8 m aside it is the same road: its asphalt, and a few steps of the way back's at the turn.
   const one = (await buildWorld(thereAndBack(8), tilesAt(500), 4, () => false, () => {}))!;
   expect(long(roadsOf(one))).toBeGreaterThan(600);

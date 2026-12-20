@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
-import { BLEND_OUT, Ground, SHOULDER, SNOW, TREE_CELL, WARP_IN, WARP_OUT, groundColor, snowAlong, snowLies, treeIn, type Spot } from "./ground";
+import { BED_EDGE, BLEND_OUT, Ground, SHOULDER, SNOW, TREE_CELL, WARP_IN, WARP_OUT, groundColor, snowAlong, snowLies, treeIn, type Spot } from "./ground";
 import { NATURAL, type GroundPalette } from "./style";
 import { Cover, type Places } from "./places";
-import { RoadIndex, layRoad, settle } from "./road";
+import { HALF_WIDTH, RoadIndex, layRoad, settle } from "./road";
 
 const f = frameAt(45, 7);
 
@@ -66,9 +66,17 @@ it("cuts the roadbed into a slope: flat to the shoulder, a bank above, a fill be
   const ground = hillside(300, 0.5);
   // The land at the road is the road's own height.
   expect(ground.land(0, 0)).toBeCloseTo(300, 0);
-  expect(ground.height(0, 0)).toBeCloseTo(299.88, 1);
-  expect(ground.height(0, SHOULDER - 0.1)).toBeCloseTo(299.88, 1);
-  expect(ground.height(0, -(SHOULDER - 0.1))).toBeCloseTo(299.88, 1);
+  // Under the asphalt the bed lies 12 cm below it; it comes up over the last 20 cm to the asphalt's edge, and
+  // from the edge to the shoulder the ground is level with the road (#520).
+  expect(ground.height(0, 0)).toBeCloseTo(299.88, 5);
+  expect(BED_EDGE).toBe(0.2);
+  for (const side of [-1, 1]) {
+    expect(ground.height(0, side * (HALF_WIDTH - BED_EDGE))).toBeCloseTo(299.88, 5);
+    expect(ground.height(0, side * (HALF_WIDTH - BED_EDGE / 2))).toBeCloseTo(299.94, 5);
+    expect(ground.height(0, side * HALF_WIDTH)).toBeCloseTo(300, 5);
+    expect(ground.height(0, side * (HALF_WIDTH + 0.4))).toBeCloseTo(300, 5);
+    expect(ground.height(0, side * (SHOULDER - 0.01))).toBeCloseTo(300, 5);
+  }
   // Uphill of the road the bank rises to the slope, downhill the fill falls to it.
   expect(ground.height(0, 12)).toBeGreaterThan(300.5);
   expect(ground.height(0, 12)).toBeLessThan(ground.land(0, 12));

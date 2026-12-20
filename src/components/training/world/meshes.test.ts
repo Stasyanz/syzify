@@ -6,7 +6,7 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing, drops, DROP_LIFE, RAIN_ROUND } from "./meshes";
+import { asphaltY, CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing, drops, DROP_LIFE, RAIN_ROUND } from "./meshes";
 import { NATURAL } from "./style";
 import { RoadIndex, layRoad, type Road } from "./road";
 
@@ -63,21 +63,29 @@ it("lays the asphalt 6 m wide at the road's height, its pattern every 13 m (#434
 it("lays the verge on the roadbed and tucks its lip under the ground", () => {
   const { road, ground } = straight(600);
   const g = vergeChunk(road, ground, 0, 4);
-  // Seven rings each side of five stations.
-  expect(g.getAttribute("position").count).toBe(5 * 14);
-  expect(g.index!.count).toBe(4 * 13 * 6);
-  // The two rings at the asphalt's edge: 3.3 m right (south) and left, on the bed.
+  // Eight rings each side of five stations.
+  expect(g.getAttribute("position").count).toBe(5 * 16);
+  expect(g.index!.count).toBe(4 * 15 * 6);
+  // The two rings at the asphalt's edge, right (south) and left: the asphalt's own corners, to the bit (#520).
+  const asphalt = roadChunk(road, 0, 4);
   const right = at(g, 6);
-  const left = at(g, 7);
-  expect(right.z).toBeCloseTo(3.3, 5);
-  expect(left.z).toBeCloseTo(-3.3, 5);
-  expect(left.y).toBeCloseTo(599.88, 2);
+  const left = at(g, 9);
+  expect([right.x, right.y, right.z]).toEqual([at(asphalt, 0).x, 600, 3]);
+  expect([left.x, left.y, left.z]).toEqual([at(asphalt, 1).x, 600, -3]);
+  expect(at(asphalt, 0).z).toBe(3);
+  // The two under the asphalt, 30 cm in: half a metre down, so the verge goes steeply under the road.
+  expect([at(g, 7).z, at(g, 7).y]).toEqual([expect.closeTo(2.7, 5), 599.5]);
+  expect([at(g, 8).z, at(g, 8).y]).toEqual([expect.closeTo(-2.7, 5), 599.5]);
+  // Beside the asphalt the verge is level with it: 3.9 m out, on the shoulder.
+  expect(at(g, 5).z).toBeCloseTo(3.9, 5);
+  expect(at(g, 5).y).toBeCloseTo(600, 5);
+  expect(at(g, 10).y).toBeCloseTo(600, 5);
   // 14 m out: the ground's own height. The lip, 20 m out, 2 m under it.
   expect(at(g, 1).z).toBeCloseTo(14, 5);
   expect(at(g, 1).y).toBeCloseTo(ground.height(-400, 14), 3);
   expect(at(g, 0).y).toBeCloseTo(ground.height(-400, 20) - 2, 3);
-  expect(at(g, 13).y).toBeCloseTo(ground.height(-400, -20) - 2, 3);
-  for (let t = 0; t < 4 * 13 * 2; t++) expect(facing(g, t).y).toBeGreaterThan(0);
+  expect(at(g, 15).y).toBeCloseTo(ground.height(-400, -20) - 2, 3);
+  for (let t = 0; t < 4 * 15 * 2; t++) expect(facing(g, t).y).toBeGreaterThan(0);
   // Gravel by the asphalt, grass farther out.
   const color = g.getAttribute("color");
   expect(color.getX(6)).toBeCloseTo(0.47, 2);
@@ -98,7 +106,7 @@ it("leaves the verge near another leg of the road to that leg", () => {
   // Station 20 is at x = 100 on the first leg; the second is 16 m to the south (its right).
   const g = vergeChunk(road, ground, 20, 21);
   const ring = (reach: number) => {
-    for (let i = 0; i < 14; i++) if (Math.abs(at(g, i).z - reach) < 0.01) return at(g, i);
+    for (let i = 0; i < 16; i++) if (Math.abs(at(g, i).z - reach) < 0.01) return at(g, i);
     throw new Error(`no ring at ${reach}`);
   };
   // 7 m out is 9 m from the other leg: this leg's own. 14 m out is 2 m from it: sunk under it.
@@ -606,15 +614,17 @@ it("keeps the verge by the asphalt off another pass's asphalt: where the road cr
   // East through the middle, round, and south across it again, 2.5 m east of the middle.
   const { road, ground } = worldOf([[-300, 0, 600], [300, 0, 600], [300, -300, 600], [2.5, -300, 600], [2.5, 300, 600]], 600);
   const g = vergeChunk(road, ground, 56, 60);
-  // A row is 14 points: the rings to the right from the lip in, then to the left from the asphalt out.
-  const row = (s: number) => Array.from({ length: 14 }, (_, c) => at(g, (s - 56) * 14 + c));
-  // 20 m before the crossing the verge by the asphalt is at the road's height, give or take the bed.
-  for (const c of [4, 5, 6, 7, 8, 9]) expect(Math.abs(row(56)[c].y - 600)).toBeLessThan(0.5);
+  // A row is 16 points: the rings to the right from the lip in, then to the left from under the asphalt out.
+  const row = (s: number) => Array.from({ length: 16 }, (_, c) => at(g, (s - 56) * 16 + c));
+  // 20 m before the crossing the verge by the asphalt is at the road's height, and tucked under it within.
+  for (const c of [4, 5, 6, 9, 10, 11]) expect(Math.abs(row(56)[c].y - 600)).toBeLessThan(0.01);
+  for (const c of [7, 8]) expect(row(56)[c].y).toBe(599.5);
   // At the crossing every point of the row is on the other pass's asphalt, 2.5 m from its middle, and under it.
-  expect(Math.abs(row(60)[6].x)).toBeLessThan(0.2);
-  for (const c of [4, 5, 6, 7, 8, 9]) expect(row(60)[c].y).toBeLessThan(600 - 2);
+  expect(Math.abs(row(60)[6].x)).toBeLessThan(0.5);
+  for (const c of [4, 5, 6, 9, 10, 11]) expect(row(60)[c].y).toBeLessThan(600 - 2);
+  for (const c of [7, 8]) expect(row(60)[c].y).toBe(599.5);
   // 5 m before it the points are still beside that asphalt, and stay.
-  for (const c of [4, 5, 6, 7, 8, 9]) expect(Math.abs(row(59)[c].y - 600)).toBeLessThan(0.5);
+  for (const c of [4, 5, 6, 9, 10, 11]) expect(Math.abs(row(59)[c].y - 600)).toBeLessThan(0.01);
 });
 
 it("turns the verge's triangles up where its rows cross inside a tight bend", () => {
@@ -1093,4 +1103,106 @@ it("counts the rain's drops in cells that come round with the road's pattern and
   expect(text).toContain("return lands * vec2(ring, flash);");
   // In the smallest cell too the ring has somewhere to spread: the quarter of a cell is more than its wave.
   expect(0.25 / 2 - 0.063).toBeGreaterThan(0.05);
+});
+
+it("meets the asphalt's edge with the verge on a climbing bend, and where a pass comes down to an earlier one's line (#520)", () => {
+  // A bend that climbs: on its inside the ground's nearest place of the road is not the station's own.
+  const line: [number, number, number][] = [];
+  for (let a = 0; a <= 40; a++) line.push([60 * Math.sin((a * Math.PI) / 40), 60 - 60 * Math.cos((a * Math.PI) / 40), 200 + a * 0.6]);
+  const { road, ground } = worldOf(line, 210);
+  const from = 8;
+  const to = road.n - 8;
+  const verge = vergeChunk(road, ground, from, to);
+  const asphalt = roadChunk(road, from, to);
+  for (let s = from; s <= to; s++) {
+    const row = (s - from) * 16;
+    // The asphalt's corners of the station: right, then left; the verge's at its edge: right (6), left (9).
+    for (const [mine, its] of [[6, 0], [9, 1]]) {
+      const a = at(verge, row + mine);
+      const b = at(asphalt, (s - from) * 2 + its);
+      expect([a.x, a.y, a.z]).toEqual([b.x, b.y, b.z]);
+    }
+    expect(at(verge, row + 7).y).toBe(at(asphalt, (s - from) * 2).y - 0.5);
+    expect(at(verge, row + 8).y).toBe(at(asphalt, (s - from) * 2).y - 0.5);
+  }
+  // Where the way back comes down under the way out's line, its verge comes down with its asphalt.
+  const back: [number, number, number][] = [];
+  for (let x = 0; x <= 300; x += 5) back.push([x, 0, 100]);
+  for (let a = 1; a < 8; a++) back.push([300 + 4 * Math.sin((a * Math.PI) / 8), 4 - 4 * Math.cos((a * Math.PI) / 8), 100]);
+  for (let x = 300; x >= 0; x -= 5) back.push([x, 8, 100]);
+  const twin = worldOf(back, 100);
+  const ramp = Array.from({ length: twin.road.n }, (_, s) => s).find((s) => twin.road.joined[s] > 0 && twin.road.joined[s] < 0.25)!;
+  expect(ramp).toBeGreaterThan(0);
+  const one = vergeChunk(twin.road, twin.ground, ramp, ramp + 1);
+  const its = roadChunk(twin.road, ramp, ramp + 1);
+  expect(at(its, 0).y).toBeLessThan(twin.road.y[ramp]);
+  for (const c of [6, 9]) if (at(one, c).y > twin.road.y[ramp] - 1) expect(at(one, c).y).toBe(at(its, 0).y);
+});
+
+it("lights the verge by the asphalt as level ground, whichever way the road runs (#520)", () => {
+  // The pit under the asphalt is no slope of the verge's: read as one, it tilted the verge toward the road on
+  // one side of it, by 4° to 6°, and lit that side unlike the other.
+  for (const turn of [0, 45, 90, 135, 180, 225, 270, 315]) {
+    const [dx, dz] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
+    const { road, ground } = worldOf([[-400 * dx, -400 * dz, 300], [400 * dx, 400 * dz, 300]], 300);
+    const s = Math.floor(road.n / 2);
+    const g = vergeChunk(road, ground, s, s + 1);
+    const normal = g.getAttribute("normal");
+    // The rings at the edge and 3.9 m and 5 m out, both sides.
+    for (const c of [4, 5, 6, 9, 10, 11]) expect([turn, c, normal.getX(c), normal.getY(c), normal.getZ(c)]).toEqual([turn, c, expect.closeTo(0, 4), expect.closeTo(1, 4), expect.closeTo(0, 4)]);
+    // And the ground under the asphalt is still its bed.
+    expect(ground.spot(road.x[s], road.z[s], 1.5).y).toBeCloseTo(299.88, 4);
+    expect(ground.height(road.x[s], road.z[s], false)).toBeCloseTo(300, 4);
+  }
+});
+
+it("keeps the verge a bed's depth under another leg's edge, and under that leg's asphalt as before (#476, #520)", () => {
+  /** Out east along z = 0 at 100 m and back west `apart` metres to the south at 106 m: too high over it to be one road with it (#476). */
+  const legs = (apart: number) => {
+    const line: [number, number, number][] = [];
+    for (let x = 0; x <= 300; x += 5) line.push([x, 0, 100]);
+    for (let a = 1; a < 8; a++) line.push([300 + (apart / 2) * Math.sin((a * Math.PI) / 8), apart / 2 - (apart / 2) * Math.cos((a * Math.PI) / 8), 100 + (a * 3) / 4]);
+    for (let x = 300; x >= 0; x -= 5) line.push([x, apart, 106]);
+    return worldOf(line, 103);
+  };
+  const ring = (g: BufferGeometry, reach: number) => {
+    for (let i = 0; i < 16; i++) if (Math.abs(at(g, i).z - reach) < 0.01) return at(g, i);
+    throw new Error(`no ring at ${reach}`);
+  };
+  // 8 m apart: 5 m out to the south is the other leg's edge. Not on its asphalt, so not sunk; and not at its
+  // height either, where the triangle on to the next ring would lie in that asphalt.
+  const eight = legs(8);
+  const g = vergeChunk(eight.road, eight.ground, 20, 21);
+  expect(eight.road.joined[20]).toBe(0);
+  expect(eight.ground.spot(100, 5, 1.5).road).toBeCloseTo(3, 3);
+  expect(ring(g, 5).y).toBeCloseTo(eight.ground.height(100, 5) - 0.12, 5);
+  expect(eight.ground.height(100, 5)).toBeGreaterThan(105.9);
+  // 3.9 m out is nearer this leg than that, and the other side has no leg near: the ground as it is.
+  expect(ring(g, 3.9).y).toBe(Math.fround(eight.ground.height(100, 3.9)));
+  expect(ring(g, -5).y).toBe(Math.fround(eight.ground.height(100, -5)));
+  expect(ring(g, -7).y).toBe(Math.fround(eight.ground.height(100, -7)));
+  // 7 m out is on the other leg's asphalt, a metre from its middle: sunk.
+  expect(ring(g, 7).y).toBeLessThan(106 - 2.9);
+  // 7.9 m apart: 5 m out is 10 cm in from the other leg's edge, on the rise of its bed. Still not sunk: a ring
+  // this near its own road is sunk on that asphalt proper only, 20 cm in.
+  const close = legs(7.9);
+  const near = ring(vergeChunk(close.road, close.ground, 20, 21), 5).y;
+  expect(near).toBeGreaterThan(106 - 0.25);
+  expect(near).toBeLessThan(106 - 0.12);
+});
+
+it("keeps the verge's edge no higher than its own asphalt under a pass far above (#520)", () => {
+  // East through the middle at 600 m, round, and south across it again 6 m higher, 2.5 m east of the middle.
+  const { road, ground } = worldOf([[-300, 0, 600], [300, 0, 600], [300, -300, 606], [2.5, -300, 606], [2.5, 300, 606]], 600);
+  const g = vergeChunk(road, ground, 56, 60);
+  const row = (s: number) => Array.from({ length: 16 }, (_, c) => at(g, (s - 56) * 16 + c));
+  // At the crossing the edge's points are on the upper pass's asphalt: 3 m under it would be 3 m over this one.
+  expect(ground.height(row(60)[6].x, row(60)[6].z)).toBeGreaterThan(605);
+  for (const c of [6, 9]) expect(row(60)[c].y).toBe(600);
+  for (const c of [7, 8]) expect(row(60)[c].y).toBe(599.5);
+});
+
+it("tells the asphalt's height at a station: the road's, down to 5 cm under it where it comes to an earlier pass's line", () => {
+  const road = { y: [100, 100, 100, 100], joined: [0, 0.1, 0.25, 1] } as unknown as Road;
+  expect([0, 1, 2, 3].map((s) => asphaltY(road, s))).toEqual([100, 100 - 0.4 * RAMP_UNDER, 100 - RAMP_UNDER, 100 - RAMP_UNDER]);
 });
