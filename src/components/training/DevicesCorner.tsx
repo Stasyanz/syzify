@@ -103,6 +103,9 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
 
   const links = live?.links ?? [];
   const devices = live?.devices ?? [];
+  // Whether the session holds a device (#489): one linked, or lost and searched for again. One that failed for
+  // good (the radio off) is held no more, whatever it was before.
+  const holds = links.some((l) => l.state === "connected" || l.state === "lost");
   const trainer = links.find((l) => l.role === "trainer");
   // The trainer's name once it is linked; why one is not is in the page.
   const linked = trainer?.state === "connected";
@@ -186,7 +189,9 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
                       disabled={leave.isPending}
                       onClick={() => leave.mutate()}
                     >
-                      {t("training.disconnect")}
+                      {/* Nothing linked, searched for or failed: there is a search to call off, and no device
+                          to leave. */}
+                      {t(holds ? "training.disconnect" : "common.cancel")}
                     </button>
                   </div>
                 )}

@@ -670,6 +670,33 @@ describe("Training while pairing", () => {
     expect(mocked.trainingLeave).toHaveBeenCalledTimes(1);
   });
 
+  it("calls the search off, and disconnects only what the session holds (#489)", async () => {
+    const says = () => screen.getAllByRole("button").filter((b) => b.textContent === "Cancel" || b.textContent === "Disconnect").map((b) => b.textContent);
+    const pairing = { phase: "pairing" as const, ride_s: 0 };
+    // Every device still searched for: there is nothing to disconnect.
+    hook.live = live({ ...pairing, links: [link({ state: "searching" }), link({ role: "strap", state: "searching" })] });
+    const { again } = renderPage();
+    fireEvent.click(corner());
+    expect(says()).toEqual(["Cancel"]);
+    // The same button, and what it does is the same.
+    mocked.trainingLeave.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(mocked.trainingLeave).toHaveBeenCalledTimes(1));
+    // Linked and lost between two reports, searched for again: the session holds it, though the panel never saw
+    // it linked.
+    hook.live = live({ ...pairing, links: [link({ state: "searching" }), link({ role: "strap", state: "lost" })] });
+    again();
+    expect(says()).toEqual(["Disconnect"]);
+    // One device linked, the other still searched for.
+    hook.live = live({ ...pairing, links: [link({ state: "searching" }), link({ role: "strap", name: "HRM" })] });
+    again();
+    expect(says()).toEqual(["Disconnect"]);
+    // The radio turned off: the trainer that was linked has its name still, and is held no more.
+    hook.live = live({ ...pairing, links: [link({ name: "AVANTI COG", state: "failed", problem: "radio_off" }), link({ role: "strap", state: "failed", problem: "radio_off" })] });
+    again();
+    expect(says()).toEqual(["Cancel"]);
+  });
+
   it("removes a strap in the ride, pedals before it, never the trainer (#430)", async () => {
     hook.live = live();
     renderPage();
