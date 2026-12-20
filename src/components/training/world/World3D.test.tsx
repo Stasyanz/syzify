@@ -28,7 +28,7 @@ import {
   type Object3D,
   type Scene,
 } from "three";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import type { World } from "./buildWorld";
 import { frameAt, toLat, toLon } from "./geo";
@@ -37,7 +37,7 @@ import type { Models } from "./models";
 import { eased, leanQuick, sprung } from "./rider";
 import { layRoad } from "./road";
 import { NATURAL, STYLES, type Style } from "./style";
-import { FAR, LOOK_OVER, NEAR, NEAR_PLANE } from "./camera";
+import { FAR, LOOK_OVER, NEAR, NEAR_PLANE, lensFor } from "./camera";
 import { toned } from "./daylight";
 
 const h = vi.hoisted(() => ({
@@ -1806,4 +1806,92 @@ it("draws the sky before the world through the lens of the place kept, from the 
     expect(lens.projectionMatrix.elements[5]).toBeCloseTo(1 / Math.tan((fov * Math.PI) / 360), 9);
     view.unmount();
   }
+});
+
+/** A window of this size, and what tells the view that it changed. */
+function sized(size: [number, number]) {
+  const told = { changed: () => {} };
+  // The page's own, put back as they were: they are declared on this very prototype.
+  const own = (["clientWidth", "clientHeight"] as const).map((key) => [key, Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)!] as const);
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => size[0] });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => size[1] });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(then: () => void) {
+        told.changed = then;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  return {
+    to(width: number, height: number) {
+      size[0] = width;
+      size[1] = height;
+      act(() => told.changed());
+    },
+    undo() {
+      vi.unstubAllGlobals();
+      for (const [key, was] of own) Object.defineProperty(HTMLElement.prototype, key, was);
+    },
+  };
+}
+
+it("holds the lens to the window's shape from the first picture on, and anew at once when the window changes (#501)", async () => {
+  localStorage.setItem("syzify.world.camera", "1");
+  const win = sized([2100, 900]);
+  onTestFinished(() => win.undo());
+  // The world is never built here: the sky alone is drawn, and through the lens held already.
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const lens = camera() as PerspectiveCamera;
+  const drawn = () => [lens.projectionMatrix.elements[0], lens.projectionMatrix.elements[5]];
+  // 21 to 9: the near end's own lens would see 126° across; it is held to 120°.
+  expect(lens.fov).toBe(lensFor(NEAR.fov, 21 / 9));
+  expect(lens.fov).toBeLessThan(NEAR.fov);
+  expect(drawn()[0]).toBeCloseTo(1 / Math.tan(Math.PI / 3), 9);
+  expect(drawn()[1]).toBeCloseTo(1 / Math.tan((lens.fov * Math.PI) / 360), 9);
+  // The window is made 16 to 9: the place's own lens, before any frame is drawn.
+  win.to(1600, 900);
+  expect(lens.fov).toBe(NEAR.fov);
+  expect(drawn()[1]).toBeCloseTo(1 / Math.tan((NEAR.fov * Math.PI) / 360), 9);
+  expect(drawn()[0]).toBeCloseTo(9 / 16 / Math.tan((NEAR.fov * Math.PI) / 360), 9);
+  // And a strip four times as wide as high: no narrower than keeps the rider in the picture.
+  win.to(1600, 400);
+  expect(lens.fov).toBe(lensFor(NEAR.fov, 4));
+  expect(drawn()[1]).toBeCloseTo(1 / Math.tan((lens.fov * Math.PI) / 360), 9);
+  view.unmount();
+  localStorage.removeItem("syzify.world.camera");
+  // Put back, the page's own sizes are numbers again: the next test's window has a shape.
+  win.undo();
+  expect(document.body.clientWidth).toBe(0);
+  expect(document.body.clientHeight).toBe(0);
+});
+
+it("works the projection out anew in a wide window only as the lens changes with the camera's place (#501)", async () => {
+  const win = sized([2100, 900]);
+  onTestFinished(() => win.undo());
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  await step(16);
+  const lens = camera() as PerspectiveCamera;
+  expect(lens.fov).toBe(FAR.fov);
+  const set = vi.spyOn(lens, "updateProjectionMatrix");
+  for (let i = 0; i < 5; i++) await step(100);
+  expect(set).not.toHaveBeenCalled();
+  // Z, with a long frame: the camera goes to the near end at once, and its lens is held to the window.
+  act(() => void globalThis.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", cancelable: true })));
+  await step(250);
+  await step(16);
+  expect(lens.fov).toBe(lensFor(NEAR.fov, 21 / 9));
+  expect(lens.projectionMatrix.elements[5]).toBeCloseTo(1 / Math.tan((lens.fov * Math.PI) / 360), 9);
+  // At rest there, nothing is worked out again.
+  set.mockClear();
+  for (let i = 0; i < 5; i++) await step(100);
+  expect(set).not.toHaveBeenCalled();
+  view.unmount();
+  localStorage.removeItem("syzify.world.camera");
 });

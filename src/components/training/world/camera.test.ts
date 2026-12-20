@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { CAMERA_KEY, FAR, LOOK_OVER, NEAR, NEAR_PLANE, cameraAt, cameraKeys, keptNear } from "./camera";
+import { CAMERA_KEY, FAR, LEAST_LENS, LOOK_OVER, MAX_ACROSS, NEAR, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "./camera";
 
 let keys: ReturnType<typeof cameraKeys> | null = null;
 beforeEach(() => localStorage.removeItem(CAMERA_KEY));
@@ -142,6 +142,60 @@ it("sees no ground from under it: held clear of the ground, the near plane's low
     // With half a metre to spare: the ground rises ahead of a camera carried off the road in a hairpin.
     expect(place.clear - under).toBeGreaterThan(0.5);
   }
+});
+
+it("draws through a narrower lens in a window too wide for the place's: no wider across than is held to", () => {
+  const across = (fov: number, aspect: number) => (Math.atan(Math.tan((fov * Math.PI) / 360) * aspect) * 360) / Math.PI;
+  expect(MAX_ACROSS).toBe(120);
+  // A window of 16 to 9, and any less wide: both ends as they are.
+  for (const aspect of [1, 4 / 3, 16 / 10, 16 / 9]) {
+    expect(lensFor(NEAR.fov, aspect)).toBe(NEAR.fov);
+    expect(lensFor(FAR.fov, aspect)).toBe(FAR.fov);
+  }
+  // 21 to 9: the near end is held, to 120° across; the far one sees less than that already.
+  expect(across(NEAR.fov, 21 / 9)).toBeGreaterThan(125);
+  expect(lensFor(NEAR.fov, 21 / 9)).toBeLessThan(NEAR.fov);
+  expect(across(lensFor(NEAR.fov, 21 / 9), 21 / 9)).toBeCloseTo(120, 9);
+  expect(lensFor(FAR.fov, 21 / 9)).toBe(FAR.fov);
+  // A strip three or four times as wide as high: the near end's lens is made no narrower than keeps the rider
+  // in the picture, and sees wider than 120° across after all; the far end's is its own.
+  expect(LEAST_LENS).toBe(68);
+  expect(lensFor(NEAR.fov, 2.5)).toBeGreaterThan(LEAST_LENS);
+  for (const aspect of [3, 4, 6]) {
+    expect(lensFor(NEAR.fov, aspect)).toBe(LEAST_LENS);
+    expect(across(lensFor(NEAR.fov, aspect), aspect)).toBeGreaterThan(120);
+    expect(lensFor(FAR.fov, aspect)).toBe(FAR.fov);
+  }
+  // A window of no height yet has no shape to hold a lens to.
+  expect(lensFor(NEAR.fov, 0)).toBe(NEAR.fov);
+});
+
+it("keeps the rider's saddle in the picture from the near end, in a window of any shape", () => {
+  // From the side: the camera looks down at the road ahead of the rider, whatever the road's grade; the bike
+  // tips with the road about where it stands. How far under where the camera looks a point of it lies, degrees.
+  const looks = Math.atan2(LOOK_OVER - NEAR.above, NEAR.ahead + NEAR.back);
+  const under = (x: number, y: number, grade: number) => {
+    const tip = Math.atan(grade);
+    const at = [x * Math.cos(tip) - y * Math.sin(tip), x * Math.sin(tip) + y * Math.cos(tip)];
+    return ((looks - Math.atan2(at[1] - NEAR.above, NEAR.back + at[0])) * 180) / Math.PI;
+  };
+  // The saddle's end, as in the check of the near plane, and the rider's seat on it.
+  const saddle = [-0.4, 1.03] as const;
+  const seat = [-0.23, 1.1] as const;
+  expect(under(...saddle, 0)).toBeCloseTo(32, 0);
+  for (const aspect of [1, 16 / 9, 21 / 9, 2.6, 3, 4, 6]) {
+    const half = lensFor(NEAR.fov, aspect) / 2;
+    // On the flat the saddle whole, with a degree and a half to spare; up a climb of 20 % the rider's seat still.
+    expect(half - under(...saddle, 0)).toBeGreaterThan(1.5);
+    expect(half - under(...seat, 0.1)).toBeGreaterThan(4);
+    expect(half - under(...seat, 0.2)).toBeGreaterThan(1);
+  }
+  // Up a climb the tail drops: at 10 % the saddle's end is under the foot of a window held to the least lens,
+  // and in one of 16 to 9 it is not.
+  expect(under(...saddle, 0.1)).toBeGreaterThan(LEAST_LENS / 2);
+  expect(under(...saddle, 0.1)).toBeLessThan(NEAR.fov / 2);
+  // A lens held to the width alone would lose the saddle on the flat: in a strip three times as wide as high, 60°.
+  expect(60 / 2 - under(...saddle, 0)).toBeLessThan(0);
 });
 
 it("reads the place kept: the far end where none is kept, or what is kept is no place", () => {

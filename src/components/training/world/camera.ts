@@ -30,6 +30,32 @@ export const NEAR_PLANE = 1;
 export const FAR: CameraPlace = { back: 10, above: 3.6, ahead: 16, clear: 1.6, fov: 58 };
 export const NEAR: CameraPlace = { back: 1.6, above: 1.9, ahead: 10, clear: 1.6, fov: 80 };
 
+/** The camera sees no wider than this from side to side, degrees. A lens is
+ * told top to bottom, and the wider the window, the wider it sees across:
+ * 80° on a window of 21 to 9 is 126°, and on a strip three times as wide as
+ * it is high 137°, where what is at the picture's sides is pulled out of
+ * shape. A window of 16 to 9 sees 112° at the near end, and is left alone. */
+export const MAX_ACROSS = 120;
+/** Nor is a lens made narrower than this for that, degrees top to bottom:
+ * through a narrower one the near end loses the rider's saddle under the
+ * picture's foot (on the flat its end lies 32° under where the camera
+ * looks). Up a climb the bike's tail drops: from some 6 % on the saddle's
+ * end goes under the foot of such a window, and the rider's seat stays in
+ * it up to 20 %. So a
+ * window more than two and a half times as wide as it is high sees wider
+ * than `MAX_ACROSS` from the near end after all: the rider whole comes
+ * before the picture's sides. The far end's lens is narrower than this as
+ * it is, and is never touched. */
+export const LEAST_LENS = 68;
+
+/** The lens a window as wide for its height as `aspect` draws through, for
+ * one of `fov` degrees top to bottom: that, or less where that would see
+ * too wide across, down to `LEAST_LENS`. */
+export function lensFor(fov: number, aspect: number): number {
+  const most = (Math.atan(Math.tan((MAX_ACROSS * Math.PI) / 360) / aspect) * 360) / Math.PI;
+  return Math.min(fov, Math.max(most, LEAST_LENS));
+}
+
 /** The camera's place `near` of the way from the far end to the near one, 0…1. */
 export function cameraAt(near: number): CameraPlace {
   const t = Math.min(1, Math.max(0, near));

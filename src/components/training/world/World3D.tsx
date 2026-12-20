@@ -31,7 +31,7 @@ import { fetchTerrarium, type TileFetch } from "./dem";
 import { SEA_SHEET, skyDome } from "./meshes";
 import { readModels } from "./models";
 import type { PlacesFetch } from "./places";
-import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear } from "./camera";
+import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung } from "./rider";
@@ -244,7 +244,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     scene.add(sun, sun.target);
     // With the lens of the place the rider left the camera in: the sky drawn before the world is built is seen
     // through it too.
-    const camera = new PerspectiveCamera(cameraAt(keptNear()).fov, 1, NEAR_PLANE, 90_000);
+    let placeLens = cameraAt(keptNear()).fov;
+    const camera = new PerspectiveCamera(placeLens, 1, NEAR_PLANE, 90_000);
     const sky = skyDome(horizon, new Color(style.sky.zenith));
     sky.scale.setScalar(80_000);
     scene.add(sky);
@@ -347,6 +348,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     const resize = () => {
       renderer.setSize(el.clientWidth, el.clientHeight);
       camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
+      // The place's lens, or a narrower one in a window too wide for it.
+      camera.fov = lensFor(placeLens, camera.aspect);
       camera.updateProjectionMatrix();
     };
     resize();
@@ -516,9 +519,12 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       camY = camY === null ? wantY : camY + (wantY - camY) * Math.min(1, dt * 6);
       camera.position.set(cx, camY, cz);
       camera.lookAt(here.x + fx * eye.ahead, here.y + LOOK_OVER, here.z + fz * eye.ahead);
-      // Nearer, the camera sees wider. The lens is set anew only as the camera moves.
-      if (camera.fov !== eye.fov) {
-        camera.fov = eye.fov;
+      // Nearer, the camera sees wider, as wide as the window's shape lets it. The projection is worked out anew
+      // only as the lens changes with the place; for a window that changed it has been already.
+      placeLens = eye.fov;
+      const lens = lensFor(placeLens, camera.aspect);
+      if (camera.fov !== lens) {
+        camera.fov = lens;
         camera.updateProjectionMatrix();
       }
       sky.position.copy(camera.position);
