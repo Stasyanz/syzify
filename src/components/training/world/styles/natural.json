@@ -37,7 +37,7 @@
   "fog": { "near": 1500, "far": 30000 },
   "sea": "#3f7fa8",
   "post": { "tone": "neutral", "exposure": 1 },
-  "road": { "asphalt": "#3b3b3f", "line": "#e8e8e2" },
+  "road": { "asphalt": "#48484c", "line": "#e8e8e2" },
   "trees": {
     "tint": [
       [0.8, 0.85, 0.8],

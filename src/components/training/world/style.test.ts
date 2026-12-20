@@ -332,11 +332,14 @@ it("says what is wrong with a style's time of day and with what glows (#440)", (
     ["glow", Number.NaN],
     ["road.glow", -1],
     ["road.glow", "on"],
+    ["road.grain", -0.1],
+    ["road.grain", 1.5],
+    ["road.grain", "rough"],
   ] as [string, unknown][]) {
     expect(styleFaults(with_(path, value)), `${path} = ${JSON.stringify(value)}`).toEqual([path]);
   }
   for (const time of ["morning", "noon", "sunset", "night"]) expect(styleFaults(with_("daytime", time))).toEqual([]);
-  for (const [path, value] of [["glow", 0], ["glow", 5], ["road.glow", 0], ["road.glow", 2.5]] as [string, number][]) expect(styleFaults(with_(path, value))).toEqual([]);
+  for (const [path, value] of [["glow", 0], ["glow", 5], ["road.glow", 0], ["road.glow", 2.5], ["road.grain", 0], ["road.grain", 0.5], ["road.grain", 1]] as [string, number][]) expect(styleFaults(with_(path, value))).toEqual([]);
 });
 
 it("has a name in every language for every style there is, and for no other: the ones the rider picks from (#440)", () => {
@@ -351,4 +354,15 @@ it("has a name in every language for every style there is, and for no other: the
 it("says where the rider's model is served from: the app's own file (#470)", () => {
   expect(riderUrl()).toMatch(/rider.*\.glb/);
   expect(riderUrl()).not.toBe(modelsUrl(NATURAL));
+});
+
+it("has roads whose paint is told from their asphalt by its light: the shader's grit is the asphalt's (#512)", async () => {
+  const { Color } = await import("three");
+  const lit = (hex: string) => Math.max(...new Color(hex).toArray());
+  const styles = import.meta.glob<{ default: { road: { asphalt: string; line: string } } }>("./styles/*.json", { eager: true });
+  expect(Object.keys(styles).length).toBeGreaterThanOrEqual(3);
+  for (const [name, { default: style }] of Object.entries(styles)) {
+    expect(lit(style.road.asphalt), name).toBeLessThan(0.3);
+    expect(lit(style.road.line), name).toBeGreaterThan(0.55);
+  }
 });

@@ -237,6 +237,10 @@ export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike
   const pos = new Float32Array(rows * 2 * 3);
   const normal = new Float32Array(rows * 2 * 3);
   const uv = new Float32Array(rows * 2 * 2);
+  // Metres along, in the road's patterns, from the pattern's last beginning before the chunk: the same place in
+  // the pattern as `uv` has, in numbers small enough to tell a stone from the next (#512).
+  const along = new Float32Array(rows * 2);
+  const before = Math.floor((s0 * STEP) / ROAD_TILE) * ROAD_TILE;
   for (let s = s0, k = 0, u = 0; s <= s1; s++) {
     for (const side of [-1, 1]) {
       pos[k] = road.x[s] + road.nx[s] * HALF_WIDTH * side;
@@ -245,11 +249,12 @@ export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike
       normal[k + 1] = 1;
       k += 3;
       snow[u / 2] = snowed?.[s] ?? 0;
+      along[u / 2] = (s * STEP - before) / ROAD_TILE;
       uv[u++] = side < 0 ? 0 : 1;
       uv[u++] = (s * STEP) / ROAD_TILE;
     }
   }
-  return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2), snow: new BufferAttribute(snow, 1) });
+  return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2), snow: new BufferAttribute(snow, 1), along: new BufferAttribute(along, 1) });
 }
 
 /** Soft noise for a shader, 0…1 at a place: `<name>Noise(vec2)`, and the
@@ -314,12 +319,109 @@ const WET =
   `  pool *= clamp((wet - ${DAMP.toFixed(2)}) / ${(1 - DAMP).toFixed(2)}, 0.0, 1.0) * (1.0 - snowAlong);\n` +
   // And not where snow lies on it.
   "  float damp = wet * (1.0 - snowLain);\n" +
-  "  float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);\n" +
+  // By the road's own face, not a stone's: water lies level over the grit, and a sky mirrored stone by stone
+  // is a road strewn with salt (#512).
+  "  float graze = pow(1.0 - clamp(dot(roadFlat, normalize(vViewPosition)), 0.0, 1.0), 4.0);\n" +
   // A pool looked down at is water still: it mirrors a good part of the sky from above too, or it is a dark stain.
   "  float mirror = mix(0.04, 0.3, pool);\n" +
   "  outgoingLight *= 1.0 - damp * mix(0.3, 0.36, pool);\n" +
   "  outgoingLight = mix(outgoingLight, wetSky, damp * mix(0.35, 1.0, pool) * (mirror + (1.0 - mirror) * graze));\n" +
   "}\n";
+
+/** How many of the grit's cells a metre has, three sizes of them. Each times
+ * the road's pattern is a whole number: the grit comes round with the
+ * pattern, and has no seam where the pattern begins again. */
+const GRIT = { fine: 90, coarse: 41, gap: 63 } as const;
+const GRAIN_VERTEX_PARS = "attribute float along; varying float vAlong;\n";
+const GRAIN_VERTEX = "vAlong = along;\n";
+/** Soft noise that comes round every `period` cells along the road, and the
+ * sun's light as it reaches the road: in a shadow, none. */
+const GRAIN_PARS =
+  "uniform float grain; varying float vAlong;\n" +
+  "float gritNoise(vec2 p, float period) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); float y0 = mod(i.y, period); float y1 = mod(i.y + 1.0, period); return mix(mix(wetHash(vec2(i.x, y0)), wetHash(vec2(i.x + 1.0, y0)), f.x), mix(wetHash(vec2(i.x, y1)), wetHash(vec2(i.x + 1.0, y1)), f.x), f.y); }\n" +
+  "vec3 roadSun = vec3(0.0);\n";
+/** How much of a thing with `cells` of it to a metre is seen: all of it
+ * while a cell is some pixels wide, none once a pixel covers most of a cell.
+ * What is not seen is its mean: a road far away does not glitter. */
+const seen = (cells: number) => `(1.0 - smoothstep(0.3, 0.8, roadPx * ${cells.toFixed(1)}))`;
+/** The means of the grit's stones and gaps, as the noise gives them. */
+const MEAN = { fine: 0.243, coarse: 0.181, gap: 0.181 } as const;
+/**
+ * Asphalt's own look (#512), where the road's picture is read: stones and the
+ * dark gaps between, patches, stains, the wheels' tracks, cracks.
+ *
+ * The stones are counted by `vAlong`, metres along the road from near the
+ * chunk's own start: the road's own count, from the course's start, has
+ * steps of millimetres by the 30th kilometre, and a stone is a centimetre.
+ * What is slow (patches, stains, tracks, cracks) is counted from the
+ * course's start, as the pools are.
+ */
+const GRAIN =
+  `vec2 roadAt = vMapUv * vec2(${(2 * HALF_WIDTH).toFixed(1)}, ${ROAD_TILE.toFixed(1)});\n` +
+  `vec2 stones = vec2(roadAt.x, vAlong * ${ROAD_TILE.toFixed(1)});\n` +
+  // Metres of road to a pixel.
+  "float roadPx = max(fwidth(stones.x), fwidth(stones.y));\n" +
+  // The relief, metres.
+  "float roadRelief = 0.0;\n" +
+  "if (grain > 0.0) {\n" +
+  `  float seeFine = ${seen(GRIT.fine)};\n` +
+  `  float seeCoarse = ${seen(GRIT.coarse)};\n` +
+  `  float seeGap = ${seen(GRIT.gap)};\n` +
+  `  float fine = gritNoise(stones * ${GRIT.fine.toFixed(1)}, ${(ROAD_TILE * GRIT.fine).toFixed(1)});\n` +
+  `  float coarse = gritNoise(stones * ${GRIT.coarse.toFixed(1)} + 13.0, ${(ROAD_TILE * GRIT.coarse).toFixed(1)});\n` +
+  `  float gap = gritNoise(stones * ${GRIT.gap.toFixed(1)} + 29.0, ${(ROAD_TILE * GRIT.gap).toFixed(1)});\n` +
+  // Stones lighter than what binds them, and the dark gaps between: asphalt is speckled, not mottled.
+  `  float stone = 0.9 * mix(${MEAN.fine}, smoothstep(0.5, 0.85, fine), seeFine) + 0.5 * mix(${MEAN.coarse}, smoothstep(0.55, 0.9, coarse), seeCoarse);\n` +
+  `  float grit = 0.95 * stone - 0.4 * mix(${MEAN.gap}, smoothstep(0.55, 0.9, gap), seeGap);\n` +
+  `  float patchy = mix(0.5, wetNoise(roadAt * 7.0 + 3.0), ${seen(7)});\n` +
+  "  float stain = wetNoise(roadAt * vec2(0.8, 0.28) + 9.0);\n" +
+  // A lane's middle is a quarter of the road from its middle; a wheel runs 0.75 m either side of that.
+  `  float fromLane = abs(abs(roadAt.x - ${HALF_WIDTH.toFixed(1)}) - ${(HALF_WIDTH / 2).toFixed(2)});\n` +
+  "  float track = 1.0 - smoothstep(0.18, 0.5, abs(fromLane - 0.75) + (wetNoise(roadAt * vec2(0.9, 0.2) + 21.0) - 0.5) * 0.3);\n" +
+  "  float seam = abs(wetNoise(roadAt * vec2(1.4, 0.6) + 60.0) - 0.5);\n" +
+  // A crack is a centimetre wide.
+  `  float crack = (1.0 - smoothstep(0.0, 0.012, seam)) * smoothstep(0.52, 0.68, wetNoise(roadAt * 0.13 + 80.0)) * ${seen(60)};\n` +
+  "  roadRelief = 0.0006 * ((fine - 0.5) * seeFine + (coarse - 0.5) * seeCoarse) - 0.002 * crack;\n" +
+  // Paint has no grit of its own and is not worn as asphalt is: a crack goes through it all the same.
+  "  float paint = 0.0;\n" +
+  "  #ifdef USE_MAP\n" +
+  "  paint = smoothstep(0.3, 0.55, max(sampledDiffuseColor.r, max(sampledDiffuseColor.g, sampledDiffuseColor.b)));\n" +
+  "  #endif\n" +
+  "  diffuseColor.rgb *= max(0.0, 1.0 + grain * ((grit + (patchy - 0.5) * 0.2 + track * 0.16) * (1.0 - paint) + (stain - 0.5) * 0.5 - crack * 0.5));\n" +
+  "}\n";
+/** The relief of the grit: the road's face leans by it, as a bump map's
+ * would, by its height in metres. `roadFlat` is the face as it was: water
+ * mirrors by that. */
+const GRAIN_RELIEF =
+  "vec3 roadFlat = normal;\n" +
+  "if (grain > 0.0) {\n" +
+  // Snow and standing water lie level over the grit.
+  `  roadRelief *= (1.0 - snowLain) * (1.0 - 0.8 * clamp((wet - ${DAMP.toFixed(2)}) / ${(1 - DAMP).toFixed(2)}, 0.0, 1.0));\n` +
+  "  vec3 reliefX = dFdx(-vViewPosition);\n" +
+  "  vec3 reliefY = dFdy(-vViewPosition);\n" +
+  "  vec3 r1 = cross(reliefY, normal);\n" +
+  "  vec3 r2 = cross(normal, reliefX);\n" +
+  "  float det = dot(reliefX, r1);\n" +
+  "  vec3 slope = sign(det) * (dFdx(roadRelief) * r1 + dFdy(roadRelief) * r2);\n" +
+  "  normal = normalize(abs(det) * normal - grain * slope);\n" +
+  "}\n";
+/** Where three.js lights a thing by the suns, the first sun's light is kept
+ * as it reaches the road, its shadows taken: the glint is of that. */
+const SUN_LIGHTS = "getDirectionalLightInfo( directionalLight, directLight );";
+const SUN_KEPT = "#if UNROLLED_LOOP_INDEX == 0\n\t\troadSun = directLight.color;\n\t\t#endif\n\t\t";
+export function sunKept(lights: string): string {
+  const from = lights.indexOf(SUN_LIGHTS);
+  const at = lights.indexOf("RE_Direct(", from);
+  return from < 0 || at < 0 ? lights : lights.slice(0, at) + SUN_KEPT + lights.slice(at);
+}
+/** The sun's glint in the grit: none in a shadow, none under snow. A matte thing has no shine of its own. */
+const GRAIN_GLINT =
+  "#if NUM_DIR_LIGHTS > 0\n" +
+  "if (grain > 0.0) {\n" +
+  "  vec3 between = normalize(directionalLights[0].direction + normalize(vViewPosition));\n" +
+  "  outgoingLight += roadSun * pow(max(dot(normal, between), 0.0), 22.0) * 0.12 * grain * (1.0 - snowLain);\n" +
+  "}\n" +
+  "#endif\n";
 
 /** Snow on a road (#478), in the road's shader, where the road's stations
  * say it lies (`snow`, 0…1 in every corner): the road is ridden clear, and
@@ -369,9 +471,10 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = look.asphalt;
   ctx.fillRect(0, 0, w, h);
-  // Grit: asphalt is never one color. The same grit every time.
+  // Grit: asphalt is never one color. The same grit every time. Painted only where the shader's own is not
+  // asked for: a dot of this picture is 5 cm of road, a blot beside a stone.
   const base = new Color(look.asphalt).convertLinearToSRGB();
-  for (let i = 0; i < 5000; i++) {
+  for (let i = 0; i < ((look.grain ?? 1) > 0 ? 0 : 5000); i++) {
     const by = -11 + Math.floor(hash2(i, 1) * 34);
     const part = (c: number, more: number) => Math.max(0, Math.min(255, Math.round(c * 255) + by + more));
     ctx.fillStyle = `rgb(${part(base.r, 0)},${part(base.g, 0)},${part(base.b, -2)})`;
@@ -408,17 +511,22 @@ export function roadMaterial(anisotropy: number, look: Style["road"] = NATURAL.r
   const wet: Wet = { wet: { value: 0 }, wetSky: { value: new Color(0, 0, 0) } };
   material.userData.wet = wet;
   // The snow that lies on it, in the colour given: the ground's beside it.
-  const lain = { snowTint: { value: new Color(snow[0], snow[1], snow[2]) } };
+  const lain = { snowTint: { value: new Color(snow[0], snow[1], snow[2]) }, grain: { value: look.grain ?? 1 } };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, wet, lain);
-    shader.vertexShader = SNOW_VERTEX_PARS + shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>\n${SNOW_VERTEX}`);
+    shader.vertexShader = SNOW_VERTEX_PARS + GRAIN_VERTEX_PARS + shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>\n${SNOW_VERTEX}${GRAIN_VERTEX}`);
     shader.fragmentShader =
       WET_PARS +
       SNOW_PARS +
+      GRAIN_PARS +
       shader.fragmentShader
-        .replace("#include <map_fragment>", `#include <map_fragment>\n${SNOW}`)
+        // The asphalt's look first: the snow lies over it.
+        .replace("#include <map_fragment>", `#include <map_fragment>\n${GRAIN}${SNOW}`)
+        .replace("#include <normal_fragment_begin>", `#include <normal_fragment_begin>\n${GRAIN_RELIEF}`)
+        .replace("#include <lights_fragment_begin>", sunKept(ShaderChunk.lights_fragment_begin))
         .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${SNOW_GLOW}`)
-        .replace("#include <opaque_fragment>", `${WET}#include <opaque_fragment>`);
+        // The glint before the wet: water dims it with the rest.
+        .replace("#include <opaque_fragment>", `${GRAIN_GLINT}${WET}#include <opaque_fragment>`);
   };
   // A program of its own: not the one a plain material of the same kind has. Every road shares it, each with its
   // own uniforms: nothing of a style may be written into the shader's text unless it is written into this key too.

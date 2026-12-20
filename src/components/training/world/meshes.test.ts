@@ -6,7 +6,7 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing } from "./meshes";
+import { CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing } from "./meshes";
 import { NATURAL } from "./style";
 import { RoadIndex, layRoad, type Road } from "./road";
 
@@ -264,12 +264,174 @@ it("paints the asphalt once, with its lines, to repeat along the road", () => {
   const ctx = { fillStyle: "", fillRect: vi.fn() };
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
   const material = roadMaterial(8);
-  getContext.mockRestore();
   expect(material.map!.wrapT).toBe(RepeatWrapping);
   expect(material.map!.anisotropy).toBe(8);
-  // The ground, the grit, two edge lines and the middle one.
+  // The ground, two edge lines and the middle one: the grit is the shader's (#512).
+  expect(ctx.fillRect).toHaveBeenCalledTimes(1 + 3);
+  expect(ctx.fillRect).toHaveBeenLastCalledWith(128 / 2 - 1.5, 0, 3, (512 * 3) / 13);
+  // A road without the shader's grit has it painted: the ground, the grit, the lines.
+  ctx.fillRect.mockClear();
+  roadMaterial(8, { ...NATURAL.road, grain: 0 });
+  expect(ctx.fillRect).toHaveBeenCalledTimes(1 + 5000 + 3);
+  // A part of the shader's grit is the shader's grit: none is painted under it.
+  ctx.fillRect.mockClear();
+  roadMaterial(8, { ...NATURAL.road, grain: 0.4 });
+  expect(ctx.fillRect).toHaveBeenCalledTimes(1 + 3);
+  ctx.fillRect.mockClear();
+  roadMaterial(8, { ...NATURAL.road, grain: 0 });
+  getContext.mockRestore();
   expect(ctx.fillRect).toHaveBeenCalledTimes(1 + 5000 + 3);
   expect(ctx.fillRect).toHaveBeenLastCalledWith(128 / 2 - 1.5, 0, 3, (512 * 3) / 13);
+});
+
+it("gives the road asphalt's own look in its shader, as much of it as the style says (#512)", () => {
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillStyle: "", fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const compiled = (look?: { asphalt: string; line: string; grain?: number }) => {
+    const shader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: "void main() {\n#include <begin_vertex>\n}",
+      fragmentShader: "void main() {\n#include <map_fragment>\n#include <normal_fragment_begin>\n#include <lights_fragment_begin>\n#include <emissivemap_fragment>\n#include <opaque_fragment>\n}",
+    };
+    const material = roadMaterial(1, look);
+    (material.onBeforeCompile as unknown as (s: typeof shader) => void)(shader);
+    return { shader, material };
+  };
+  const { shader, material } = compiled();
+  // The whole of it unless the style says, none where it says none, a part where it says a part.
+  expect(shader.uniforms.grain.value).toBe(1);
+  expect(compiled({ ...NATURAL.road, grain: 0 }).shader.uniforms.grain.value).toBe(0);
+  expect(compiled({ ...NATURAL.road, grain: 0.4 }).shader.uniforms.grain.value).toBe(0.4);
+  // What three.js draws a lit thing with has the places the look is written at.
+  for (const at of ["#include <map_fragment>", "#include <normal_fragment_begin>", "#include <opaque_fragment>"]) expect(ShaderChunk.meshlambert_frag).toContain(at);
+  expect(ShaderChunk.meshlambert_frag.indexOf("#include <map_fragment>")).toBeLessThan(ShaderChunk.meshlambert_frag.indexOf("#include <normal_fragment_begin>"));
+  expect(ShaderChunk.meshlambert_frag.indexOf("#include <normal_fragment_begin>")).toBeLessThan(ShaderChunk.meshlambert_frag.indexOf("#include <lights_lambert_fragment>"));
+  const drawn = shader.fragmentShader;
+  expect(drawn).toContain("uniform float grain;");
+  expect(shader.vertexShader).toContain("attribute float along; varying float vAlong;");
+  expect(shader.vertexShader).toContain("#include <begin_vertex>\nvSnow = snow;\nvAlong = along;\n");
+  // In order: the asphalt's colour, the snow over it; the relief before the light falls; the sun's light kept
+  // where the lights are counted; the glint before the wet, which dims it, and before the colour is written out.
+  const at = (text: string) => drawn.indexOf(text);
+  const order = [
+    at("#include <map_fragment>"),
+    at("float roadRelief = 0.0;"),
+    at("float snowLain = 0.0;"),
+    at("#include <normal_fragment_begin>"),
+    at("vec3 roadFlat = normal;"),
+    at("roadRelief *= (1.0 - snowLain) * (1.0 - 0.8 * clamp((wet - 0.50) / 0.50, 0.0, 1.0));"),
+    at("normal = normalize(abs(det) * normal - grain * slope);"),
+    at("roadSun = directLight.color;"),
+    at("#include <emissivemap_fragment>"),
+    at("outgoingLight += roadSun * pow(max(dot(normal, between), 0.0), 22.0) * 0.12 * grain * (1.0 - snowLain);"),
+    at("if (wet > 0.0) {"),
+    at("#include <opaque_fragment>"),
+  ];
+  expect(order.every((o) => o >= 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  // The stones are counted by the chunk's own metres along, and each size of them comes round with the road's
+  // 13 m: a whole number of cells, and no seam where the pattern begins again.
+  expect(drawn).toContain("vec2 stones = vec2(roadAt.x, vAlong * 13.0);");
+  for (const [cells, offset] of [[90, ""], [41, " + 13.0"], [63, " + 29.0"]] as [number, string][]) {
+    expect(Number.isInteger(13 * cells)).toBe(true);
+    expect(drawn).toContain(`gritNoise(stones * ${cells}.0${offset}, ${13 * cells}.0);`);
+  }
+  expect(drawn).toContain("float y0 = mod(i.y, period); float y1 = mod(i.y + 1.0, period);");
+  // The relief's height is metres: the road's face leans by metres of road, not by pixels of the screen.
+  expect(drawn).toContain("vec3 reliefX = dFdx(-vViewPosition);");
+  expect(drawn).toContain("vec3 reliefY = dFdy(-vViewPosition);");
+  expect(drawn).not.toContain("normalize(dFdx");
+  // Paint is told by the road's picture, where there is one.
+  expect(drawn).toContain("#ifdef USE_MAP\n  paint = smoothstep(0.3, 0.55, max(sampledDiffuseColor.r, max(sampledDiffuseColor.g, sampledDiffuseColor.b)));\n  #endif");
+  // Each size fades by itself where a pixel covers its cell, to its mean; so do the patches and the cracks.
+  for (const cells of [90, 41, 63, 7, 60]) expect(drawn).toContain(`(1.0 - smoothstep(0.3, 0.8, roadPx * ${cells}.0))`);
+  expect(drawn).toContain("mix(0.243, smoothstep(0.5, 0.85, fine), seeFine)");
+  expect(drawn).toContain("mix(0.181, smoothstep(0.55, 0.9, coarse), seeCoarse)");
+  expect(drawn).toContain("mix(0.181, smoothstep(0.55, 0.9, gap), seeGap)");
+  expect(drawn).toContain("roadRelief = 0.0006 * ((fine - 0.5) * seeFine + (coarse - 0.5) * seeCoarse) - 0.002 * crack;");
+  // How many metres a pixel covers is read outside any question of the style.
+  expect(at("float roadPx = max(fwidth(stones.x), fwidth(stones.y));")).toBeLessThan(at("if (grain > 0.0) {"));
+  // The wet road mirrors the sky by the road's own face, kept before the stones tilt it: not stone by stone.
+  expect(drawn).toContain("dot(roadFlat, normalize(vViewPosition))");
+  // The glint is of the sun's light as it reaches the road, and only with a sun in the scene.
+  expect(drawn).not.toContain("directionalLights[0].color");
+  expect(at("#if NUM_DIR_LIGHTS > 0\nif (grain > 0.0)")).toBeLessThan(at("directionalLights[0].direction"));
+  // With no grain asked for the road is what it was: outside the grain's own blocks nothing of the colour, the
+  // face or the light is written by it, and inside each is written by as much grain as there is.
+  const blocks: string[] = [];
+  let rest = "";
+  for (let i = 0; i < drawn.length; ) {
+    if (!drawn.startsWith("if (grain > 0.0) {", i)) {
+      rest += drawn[i++];
+      continue;
+    }
+    let depth = 0;
+    let j = drawn.indexOf("{", i);
+    do {
+      if (drawn[j] === "{") depth++;
+      if (drawn[j] === "}") depth--;
+      j++;
+    } while (depth > 0);
+    blocks.push(drawn.slice(i, j));
+    i = j;
+  }
+  expect(blocks.length).toBe(3);
+  // The glint is the sun's alone: no light of the sky is added by it.
+  expect(blocks[2]).not.toContain("ambientLightColor");
+  const mine = rest.split("if (wet > 0.0) {")[0].replace(/float snowLain[\s\S]*?#include <normal_fragment_begin>/, "");
+  for (const written of ["diffuseColor.rgb *=", "diffuseColor.rgb =", "normal =", "outgoingLight +="]) expect(mine).not.toContain(written);
+  const writes = blocks.map((b) => b.split("\n").filter((line) => /^\s*(diffuseColor\.rgb \*=|normal =|outgoingLight \+=)/.test(line)));
+  expect(writes.map((w) => w.length)).toEqual([1, 1, 1]);
+  for (const [line] of writes) expect(line).toMatch(/grain \*/);
+  // The paint of the lines keeps its colour: grit and wear are the asphalt's.
+  expect(writes[0][0]).toContain("(grit + (patchy - 0.5) * 0.2 + track * 0.16) * (1.0 - paint)");
+  expect(writes[0][0]).toContain("max(0.0, 1.0 + grain * (");
+  // One program for every road: the style's part is a number told to it, not a text of its own.
+  expect(material.customProgramCacheKey()).toBe("road");
+  expect(compiled({ ...NATURAL.road, grain: 0 }).shader.fragmentShader).toBe(drawn);
+  getContext.mockRestore();
+});
+
+it("keeps the sun's light as it reaches the road, where three.js counts the suns (#512)", () => {
+  const lights = ShaderChunk.lights_fragment_begin;
+  const kept = sunKept(lights);
+  // Once, in the suns' loop, after the shadows are taken from the light and before the road is lit by it.
+  expect(kept.split("roadSun = directLight.color;").length).toBe(2);
+  const [before, after] = kept.split("#if UNROLLED_LOOP_INDEX == 0\n\t\troadSun = directLight.color;\n\t\t#endif\n\t\t");
+  expect(before + after).toBe(lights);
+  expect(after.startsWith("RE_Direct( directLight")).toBe(true);
+  const loop = before.slice(before.lastIndexOf("#pragma unroll_loop_start"));
+  expect(loop).toContain("for ( int i = 0; i < NUM_DIR_LIGHTS; i ++ )");
+  expect(loop).toContain("directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ]");
+  // A text of the lights with no suns in it, or none lit, is left as it is.
+  expect(sunKept("no lights here")).toBe("no lights here");
+  expect(sunKept("getDirectionalLightInfo( directionalLight, directLight );")).toBe("getDirectionalLightInfo( directionalLight, directLight );");
+});
+
+it("counts the road's stones from near the chunk's own start: a stone is told from the next at the 60th kilometre (#512)", () => {
+  const n = 12_010;
+  const flat = () => new Float32Array(n);
+  const road = { x: flat(), y: flat(), z: flat(), nx: flat(), nz: flat(), joined: flat(), n } as unknown as Road;
+  const [s0, s1] = [11_990, 12_006];
+  const g = roadChunk(road, s0, s1);
+  const along = g.getAttribute("along");
+  expect(along.count).toBe((s1 - s0 + 1) * 2);
+  const frac = (v: number) => v - Math.floor(v);
+  for (let s = s0; s <= s1; s++) {
+    for (const side of [0, 1]) {
+      const kept = along.getX((s - s0) * 2 + side);
+      // Small: within the chunk and one pattern before it.
+      expect(kept).toBeGreaterThanOrEqual(0);
+      expect(kept).toBeLessThan(((s1 - s0) * 5) / 13 + 1);
+      // The same place in the pattern as the road's own count has, to a twentieth of a millimetre.
+      const exact = frac((s * 5) / 13);
+      const off = Math.abs(frac(kept) - exact);
+      expect(Math.min(off, 1 - off) * 13).toBeLessThan(0.00005);
+    }
+  }
+  // The road's own count there has steps of millimetres: what this is for.
+  expect(Math.abs(Math.fround((s0 * 5) / 13) - (s0 * 5) / 13) * 13).toBeGreaterThan(0.0005);
+  // A chunk at the course's start counts from the start.
+  expect(roadChunk(road, 0, 2).getAttribute("along").getX(2)).toBeCloseTo(5 / 13, 6);
 });
 
 it("makes a road that can be wet: darker, and a mirror of the sky along it (#439)", () => {
@@ -309,7 +471,7 @@ it("makes a road that can be wet: darker, and a mirror of the sky along it (#439
   expect(pools("mirror")).toBe(pools("wet").split("wet").join("mirror"));
   expect(drawn).toContain("pool = mix(pool, 0.5, clamp(fwidth(metres.y) * 1.2, 0.0, 1.0));");
   // Darker where wet, a little more so in a pool; between the pools the sky's mirror hardly from above, wholly along the road.
-  expect(drawn).toContain("float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);");
+  expect(drawn).toContain("float graze = pow(1.0 - clamp(dot(roadFlat, normalize(vViewPosition)), 0.0, 1.0), 4.0);");
   expect(drawn).toContain("outgoingLight *= 1.0 - damp * mix(0.3, 0.36, pool);");
   // Water stands on a road more than half wet only: a damp one, as under falling snow, has no pools (#478).
   // Nor where snow lies along the road: there is slush.
@@ -570,7 +732,7 @@ it("gives a tree one of its kind's models, the same one always, all of them in a
 });
 
 it("paints the road in the style's colours, the same grit every time (#437)", () => {
-  const paint = (look?: { asphalt: string; line: string }) => {
+  const paint = (look?: { asphalt: string; line: string; grain?: number }) => {
     const drawn: [string, number, number, number, number][] = [];
     const ctx = { fillStyle: "", fillRect: (x: number, y: number, w: number, h: number) => drawn.push([ctx.fillStyle, x, y, w, h]) };
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
@@ -578,10 +740,13 @@ it("paints the road in the style's colours, the same grit every time (#437)", ()
     getContext.mockRestore();
     return drawn;
   };
-  const natural = paint();
+  // The natural road: its asphalt and its lines, and no grit painted, the shader has its own (#512).
+  expect(paint().map((d) => d[0])).toEqual(["#48484c", "#e8e8e2", "#e8e8e2", "#e8e8e2"]);
+  const plain = { asphalt: "#3b3b3f", line: "#e8e8e2", grain: 0 };
+  const natural = paint(plain);
   expect(natural[0]).toEqual(["#3b3b3f", 0, 0, 128, 512]);
   expect(natural.slice(-3).every((d) => d[0] === "#e8e8e2")).toBe(true);
-  // The grit of the natural asphalt (59, 59, 63): from 11 darker to 22 lighter, a little less blue than it.
+  // The grit of an asphalt of (59, 59, 63): from 11 darker to 22 lighter, a little less blue than it.
   const grit = natural.slice(1, -3).map((d) => /^rgb\((\d+),(\d+),(\d+)\)$/.exec(d[0])!.slice(1).map(Number));
   expect(grit.length).toBe(5000);
   expect(Math.min(...grit.map((g) => g[0]))).toBe(48);
@@ -593,15 +758,15 @@ it("paints the road in the style's colours, the same grit every time (#437)", ()
   expect([Math.min(...xs) < 5, Math.max(...xs) > 123, Math.max(...xs) < 128, Math.min(...ys) < 10, Math.max(...ys) > 500, Math.max(...ys) < 512]).toEqual(Array(6).fill(true));
   expect(new Set(xs.map((x) => Math.round(x))).size).toBeGreaterThan(100);
   expect(xs.some((x, i) => Math.abs(x / 128 - ys[i] / 512) > 0.3)).toBe(true);
-  expect(paint()).toEqual(natural);
+  expect(paint(plain)).toEqual(natural);
 
-  const night = paint({ asphalt: "#000004", line: "#ffee00" });
+  const night = paint({ asphalt: "#000004", line: "#ffee00", grain: 0 });
   expect(night[0][0]).toBe("#000004");
   expect(night[night.length - 1][0]).toBe("#ffee00");
   // No darker than black; a white road's grit no lighter than white.
   expect(night.slice(1, -3).some((d) => d[0] === "rgb(0,0,0)")).toBe(true);
   expect(night.slice(1, -3).some((d) => d[0] === "rgb(22,22,24)")).toBe(true);
-  const white = paint({ asphalt: "#ffffff", line: "#000000" });
+  const white = paint({ asphalt: "#ffffff", line: "#000000", grain: 0 });
   expect(white.slice(1, -3).some((d) => d[0] === "rgb(255,255,253)")).toBe(true);
   expect(white.slice(1, -3).every((d) => !/25[6-9]|2[6-9]\d/.test(d[0]))).toBe(true);
 });
@@ -874,7 +1039,7 @@ it("sets the road's lines alight when the style says so: the same lines on nothi
   getContext.mockRestore();
   expect(drawn.length).toBe(2);
   // The road as ever, then black and the three lines alone, where the road has them.
-  expect(drawn[0].fillRect).toHaveBeenCalledTimes(1 + 5000 + 3);
+  expect(drawn[0].fillRect).toHaveBeenCalledTimes(1 + 3);
   expect(drawn[1].fillRect.mock.calls).toEqual([[0, 0, 128, 512], ...drawn[0].fillRect.mock.calls.slice(-3)]);
   // Black all over, then the lines in their colour: nothing but the lines is alight.
   expect(drawn[1].filled).toEqual(["#000000", "#36e6ff", "#36e6ff", "#36e6ff"]);

@@ -154,8 +154,10 @@ export interface Style {
   sea: string;
   /** What is done to the picture once drawn. */
   post: { tone: "neutral" | "aces" | "linear" | "none"; exposure: number };
-  /** `glow`: the lines are alight, that many times their colour (#440). */
-  road: { asphalt: string; line: string; glow?: number };
+  /** `glow`: the lines are alight, that many times their colour (#440).
+   * `grain`: how much of asphalt's own look the road has, 0…1: its grit, its
+   * wear, its cracks and the sun's glint in it; the whole of it unless said. */
+  road: { asphalt: string; line: string; glow?: number; grain?: number };
   /** Trees are tinted one by one, from the first of these to the second. */
   trees: { tint: [Rgb, Rgb] };
   ground: GroundPalette;
@@ -230,6 +232,7 @@ export function styleFaults(style: Style): string[] {
   need(style.daytime === undefined || TIMES.includes(style.daytime as string), "daytime");
   need(some(style.glow), "glow");
   need(some(s.road?.glow), "road.glow");
+  need(s.road?.grain === undefined || isShare(s.road.grain), "road.grain");
   need(style.ink === undefined || (!!style.ink && isHex(s.ink!.color) && isNumber(s.ink!.width) && (s.ink!.width as number) > 0 && (s.ink!.width as number) <= MOST_INK), "ink");
   for (const key of ["horizon", "zenith"]) need(isHex(s.sky?.[key]), `sky.${key}`);
   for (const key of ["sky", "ground", "sun"]) need(isHex(s.light?.[key]), `light.${key}`);

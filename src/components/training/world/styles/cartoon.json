@@ -62,7 +62,8 @@
   },
   "road": {
     "asphalt": "#4a4a58",
-    "line": "#fff7d6"
+    "line": "#fff7d6",
+    "grain": 0
   },
   "trees": {
     "tint": [
