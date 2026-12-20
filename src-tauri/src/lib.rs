@@ -64,6 +64,19 @@ fn drop_keyless_satellite(state: &AppState) {
     let _ = fs::remove_dir_all(old);
 }
 
+/// The tiles of the 3D world's places go at a start while the places are off
+/// (#441), however they came to be off: see `places::sweep`. In the vault's
+/// slot, as the satellite's above; the slot taken, they wait for the next
+/// start.
+fn drop_unallowed_places(state: &AppState) {
+    let tiles = state.vault_path.join("tiles");
+    if !tiles.join(places::LAYER).exists() {
+        return;
+    }
+    let Some(_flight) = state.vault_flight.try_begin() else { return };
+    places::sweep(&state.db, &tiles);
+}
+
 /// WAL + migrations on an already-open connection. Kept cheap so it can run in
 /// the synchronous boot path; heavy data backfills run separately off-thread
 /// (see `run_startup_backfills`). Its refusals are what the vault error
@@ -470,6 +483,7 @@ pub(crate) fn start_background_services(handle: &tauri::AppHandle) {
     std::thread::spawn(move || {
         let state = bf_handle.state::<AppState>();
         drop_keyless_satellite(&state);
+        drop_unallowed_places(&state);
         // Heavy per-activity work first, with per-chunk locking — the block
         // below holds the lock for its whole run, so it must come after.
         run_power_curve_backfill(&state);
@@ -1127,6 +1141,37 @@ mod tile_tests {
         assert!(vault.join("tiles/osm").exists() && vault.join("tiles/esri").exists());
         assert!(state.vault_flight.try_begin().is_some(), "the slot is given back");
         drop_keyless_satellite(&state);
+    }
+
+    /// What is kept of the 3D world's places goes at start while they are off
+    /// (#441): a backup restored, or a crash, turns them off past the switch.
+    #[test]
+    fn the_tiles_of_places_that_are_off_go_at_start() {
+        use tauri::Manager;
+        let vault = crate::test_support::ScratchDir::new("unallowed_places");
+        let keep = || {
+            for layer in [places::LAYER, "osm"] {
+                tile_cache::save_tile(&vault.join("tiles"), layer, 1, 0, 0, b"tile").unwrap();
+            }
+        };
+        let app = crate::test_support::mock_app_at(&vault);
+        let state = app.state::<AppState>();
+        // Nothing kept: nothing is asked.
+        drop_unallowed_places(&state);
+        keep();
+        {
+            let _moving = state.vault_flight.try_begin().unwrap();
+            drop_unallowed_places(&state);
+            assert!(vault.join("tiles/places").exists(), "the vault is busy");
+        }
+        drop_unallowed_places(&state);
+        assert!(!vault.join("tiles/places").exists() && vault.join("tiles/osm").exists());
+        assert!(state.vault_flight.try_begin().is_some(), "the slot is given back");
+        // Allowed, they stay.
+        db::settings::set_setting(&state.db.lock().unwrap(), places::SETTING, "true").unwrap();
+        keep();
+        drop_unallowed_places(&state);
+        assert!(vault.join("tiles/places").exists());
     }
 }
 

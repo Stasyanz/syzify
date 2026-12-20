@@ -1167,6 +1167,7 @@ export const ru: Messages = {
   "error.satellite.unchecked": "Не удалось проверить ключ: {detail}",
   "error.satellite.notRemoved": "Не удалось удалить ключ: {detail}",
   "error.satellite.notSaved": "Не удалось сохранить ключ: {detail}",
+  "error.world.placesNotRemoved": "Места 3D-мира выключены, но сохранённые для них тайлы карты не удалось удалить: {detail}",
   "error.updates.checkFailed": "Не удалось проверить обновления: {detail}",
   "error.updates.noReleases": "Ещё не опубликовано ни одного релиза",
   "error.updates.badStatus": "GitHub ответил статусом {status}",

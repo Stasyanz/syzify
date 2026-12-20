@@ -13,6 +13,7 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 
 use crate::db::settings;
+use crate::error::CommandError;
 use crate::maps::satellite::TileError;
 use crate::maps::tile_cache;
 
@@ -38,6 +39,50 @@ const DEEPEST: u32 = 14;
 /// no network call the user did not ask for.
 pub fn allowed(conn: &Connection) -> bool {
     matches!(settings::get_setting(conn, SETTING), Ok(Some(v)) if v == "true")
+}
+
+/// The user's word on the places, kept: `value` is "true" to allow them.
+/// Turned off, what was kept of them goes at once (#441): the tiles on the
+/// disk tell where the courses are. The word is kept first, so no tile is
+/// asked for or kept meanwhile (`tile` keeps one only with `conn` in hand);
+/// tiles that cannot be removed are said, and go at the next asking or the
+/// next start (`sweep`).
+pub fn switch(conn: &Connection, tiles_dir: &Path, value: &str) -> Result<(), CommandError> {
+    settings::set_setting(conn, SETTING, value).map_err(|e| e.to_string())?;
+    if value == "true" {
+        return Ok(());
+    }
+    drop_tiles(tiles_dir).map_err(|e| {
+        CommandError::coded("world.placesNotRemoved", format!("The 3D world's places are off, but the map tiles kept for them could not be removed: {e}")).param("detail", e)
+    })
+}
+
+/// Every tile of places on disk, gone.
+fn drop_tiles(tiles_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(tiles_dir.join(LAYER)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// What is kept of the places while they are off, gone: at a start, for the
+/// ways they are turned off past `switch`. A backup restored brings its own
+/// word and leaves the tiles where they are; the app may have been closed
+/// between the word and the tiles; the tiles may not have gone when asked.
+/// Nothing is looked at where there is no folder. Best effort: a cache.
+pub fn sweep(db: &Mutex<Connection>, tiles_dir: &Path) {
+    if !tiles_dir.join(LAYER).exists() {
+        return;
+    }
+    // With `db` in hand, as `tile` keeps one: none lands between the asking and the removing.
+    let Ok(conn) = db.lock() else { return };
+    if !allowed(&conn) {
+        let _ = drop_tiles(tiles_dir);
+    }
+}
+
+fn off() -> TileError {
+    TileError::Refused { code: OFF, message: "the places of the 3D world are off".into() }
 }
 
 /// The tiles' address is read again once it is this old: every build of the
@@ -89,14 +134,21 @@ fn server<T>(about: &str, with: impl FnOnce(&mut Server) -> T) -> T {
 /// A tile of places: the cache's, else OpenFreeMap's, kept. `about` is where
 /// the tiles' address is told (`ABOUT`). Nothing at all, not even what is
 /// kept, unless the user allowed it: one switch turns the places on and off.
-/// Turned off, what was kept is thrown away at the first asking: the tiles
-/// on the disk tell where the courses are. `db` is not held while the
-/// server is asked.
+/// Turned off, what was kept is thrown away, at the first asking too: the
+/// tiles on the disk tell where the courses are. `db` is not held while the
+/// server is asked; a tile that comes after the places were turned off
+/// meanwhile is neither kept nor shown.
 pub fn tile(about: &str, tiles_dir: &Path, db: &Mutex<Connection>, (z, x, y): (u32, u32, u32)) -> Result<Vec<u8>, TileError> {
-    let on = db.lock().map(|conn| allowed(&conn)).unwrap_or(false);
+    // Thrown away with `db` in hand: turned on again meanwhile, a tile kept since is not taken with them.
+    let on = db.lock().is_ok_and(|conn| {
+        let on = allowed(&conn);
+        if !on {
+            let _ = drop_tiles(tiles_dir);
+        }
+        on
+    });
     if !on {
-        let _ = std::fs::remove_dir_all(tiles_dir.join(LAYER));
-        return Err(TileError::Refused { code: OFF, message: "the places of the 3D world are off".into() });
+        return Err(off());
     }
     if z > DEEPEST {
         return Err(TileError::None(format!("no tiles of places deeper than {DEEPEST}")));
@@ -119,8 +171,18 @@ pub fn tile(about: &str, tiles_dir: &Path, db: &Mutex<Connection>, (z, x, y): (u
         _ => s.failed = 0,
     });
     let data = got.map_err(|miss| TileError::None(miss.why))?;
-    // Best effort, as for every layer: without it the tile is asked for again.
-    let _ = tile_cache::save_tile(tiles_dir, LAYER, z, x, y, &data);
+    // Kept with `db` in hand, and only if the places are on still: `switch` holds it while it removes what was
+    // kept, so no tile lands after that. Best effort, as for every layer: without it the tile is asked for again.
+    let keep = |conn: &Connection| {
+        let on = allowed(conn);
+        if on {
+            let _ = tile_cache::save_tile(tiles_dir, LAYER, z, x, y, &data);
+        }
+        on
+    };
+    if !db.lock().map(|conn| keep(&conn)).unwrap_or(false) {
+        return Err(off());
+    }
     Ok(data)
 }
 
@@ -242,6 +304,87 @@ mod tests {
         assert!(tile("http://127.0.0.1:1/planet", &dir, &db(None), (14, 1, 2)).is_err());
         assert!(!allowed(&db(None).lock().unwrap()));
         assert!(allowed(&db(Some("true")).lock().unwrap()));
+    }
+
+    #[test]
+    fn turned_off_the_places_take_what_was_kept_of_them_at_once() {
+        let dir = ScratchDir::new("places-switch");
+        let conn = crate::db::test_db();
+        for layer in [LAYER, "osm"] {
+            tile_cache::save_tile(&dir, layer, 14, 1, 2, TILE).unwrap();
+        }
+        // Turned on: nothing is touched.
+        switch(&conn, &dir, "true").unwrap();
+        assert!(allowed(&conn) && tile_cache::get_cached_tile(&dir, LAYER, 14, 1, 2).is_some());
+        // Turned off: the places' tiles are gone, the other layers' stay.
+        switch(&conn, &dir, "false").unwrap();
+        assert!(!allowed(&conn));
+        assert!(!dir.join(LAYER).exists() && tile_cache::get_cached_tile(&dir, "osm", 14, 1, 2).is_some());
+        // Nothing kept: nothing to take.
+        switch(&conn, &dir, "false").unwrap();
+        // Tiles that cannot be removed are said, and the places are off all the same.
+        switch(&conn, &dir, "true").unwrap();
+        std::fs::write(dir.join(LAYER), b"a file").unwrap();
+        let err = switch(&conn, &dir, "false").unwrap_err();
+        assert_eq!(err.code, Some("world.placesNotRemoved"));
+        assert!(err.message.starts_with("The 3D world's places are off, but the map tiles kept for them could not be removed: "), "{}", err.message);
+        assert!(!allowed(&conn));
+        // Any word but the one that allows them turns them off.
+        std::fs::remove_file(dir.join(LAYER)).unwrap();
+        for word in ["", "yes", "TRUE", " true", "1"] {
+            switch(&conn, &dir, "true").unwrap();
+            tile_cache::save_tile(&dir, LAYER, 14, 1, 2, TILE).unwrap();
+            switch(&conn, &dir, word).unwrap();
+            assert!(!allowed(&conn) && !dir.join(LAYER).exists(), "{word:?}");
+        }
+    }
+
+    #[test]
+    fn at_a_start_what_is_kept_of_places_that_are_off_goes() {
+        let dir = ScratchDir::new("places-sweep");
+        let keep = || {
+            for layer in [LAYER, "osm"] {
+                tile_cache::save_tile(&dir, layer, 14, 1, 2, TILE).unwrap();
+            }
+        };
+        // Allowed: nothing is touched.
+        keep();
+        sweep(&db(Some("true")), &dir);
+        assert!(tile_cache::get_cached_tile(&dir, LAYER, 14, 1, 2).is_some());
+        // Off, as a backup restored may leave them, or never asked about: the places' tiles go, the others stay.
+        for word in [Some("false"), None] {
+            keep();
+            sweep(&db(word), &dir);
+            assert!(!dir.join(LAYER).exists(), "{word:?}");
+            assert!(tile_cache::get_cached_tile(&dir, "osm", 14, 1, 2).is_some());
+        }
+        // Nothing kept, or nothing that can be removed: no harm done.
+        sweep(&db(None), &dir);
+        std::fs::write(dir.join(LAYER), b"a file").unwrap();
+        sweep(&db(None), &dir);
+        assert!(dir.join(LAYER).exists());
+    }
+
+    #[test]
+    fn a_tile_that_comes_after_the_places_were_turned_off_is_neither_kept_nor_shown() {
+        let dir = ScratchDir::new("places-late");
+        let db = Arc::new(db(Some("true")));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (theirs, tiles) = (db.clone(), dir.to_path_buf());
+        let json = format!(r#"{{"tiles":["{origin}/planet/build/{{z}}/{{x}}/{{y}}.pbf"]}}"#);
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            fake::answer(&mut stream, "200 OK", "", json.as_bytes());
+            // The tile is asked for; before it is answered the user turns the places off.
+            let (mut stream, _) = listener.accept().unwrap();
+            switch(&theirs.lock().unwrap(), &tiles, "false").unwrap();
+            fake::answer(&mut stream, "200 OK", "", TILE);
+        });
+        let err = tile(&format!("{origin}/planet"), &dir, &db, (14, 3, 4)).unwrap_err();
+        served.join().unwrap();
+        assert_eq!(err, TileError::Refused { code: 403, message: "the places of the 3D world are off".into() });
+        assert!(!dir.join(LAYER).exists());
     }
 
     #[test]

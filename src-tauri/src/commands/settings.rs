@@ -35,6 +35,10 @@ pub fn get_setting(key: String, state: State<AppState>) -> Result<Option<String>
 pub fn set_setting(key: String, value: String, state: State<AppState>) -> Result<(), CommandError> {
     not_a_secret(&key)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    // The 3D world's places turned off take what was kept of them along (#441).
+    if key == crate::maps::places::SETTING {
+        return Ok(crate::maps::places::switch(&conn, &state.vault_path.join("tiles"), &value)?);
+    }
     Ok(db::settings::set_setting(&conn, &key, &value).map_err(|e| e.to_string())?)
 }
 
@@ -2669,6 +2673,32 @@ mod tests {
         assert_eq!(get_setting("theme".into(), app.state()).unwrap().as_deref(), Some("dark"));
         let key = crate::maps::satellite::key(&app.state::<AppState>().db.lock().unwrap(), None).unwrap();
         assert_eq!(key.as_deref(), Some("esri-1"));
+    }
+
+    /// The 3D world's places turned off in Settings take what was kept of
+    /// them at that moment (#441), not at the next opening of the world.
+    #[test]
+    fn turning_the_places_off_takes_their_tiles_at_once() {
+        use crate::maps::{places, tile_cache};
+        let vault = ScratchDir::new("settings_places");
+        let app = crate::test_support::mock_app_at(&vault);
+        let tiles = vault.join("tiles");
+        let set = |value: &str| set_setting(places::SETTING.into(), value.into(), app.state());
+        set("true").unwrap();
+        assert_eq!(get_setting(places::SETTING.into(), app.state()).unwrap().as_deref(), Some("true"));
+        for layer in [places::LAYER, "osm"] {
+            tile_cache::save_tile(&tiles, layer, 14, 1, 2, b"tile").unwrap();
+        }
+        set("false").unwrap();
+        assert_eq!(get_setting(places::SETTING.into(), app.state()).unwrap().as_deref(), Some("false"));
+        assert!(!tiles.join(places::LAYER).exists() && tile_cache::get_cached_tile(&tiles, "osm", 14, 1, 2).is_some());
+        // Tiles that cannot be removed are said: the places are off all the same.
+        set("true").unwrap();
+        std::fs::write(tiles.join(places::LAYER), b"a file").unwrap();
+        let err = set("false").unwrap_err();
+        assert_eq!(err.code, Some("world.placesNotRemoved"));
+        assert!(err.params.get("detail").and_then(|d| d.as_str()).is_some_and(|d| !d.is_empty()));
+        assert_eq!(get_setting(places::SETTING.into(), app.state()).unwrap().as_deref(), Some("false"));
     }
 
     /// The case #351 is about: a Disable crashed with everything decrypted

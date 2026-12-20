@@ -1070,6 +1070,7 @@ export const it: Messages = {
   "error.satellite.unchecked": "Impossibile verificare la chiave: {detail}",
   "error.satellite.notRemoved": "Impossibile rimuovere la chiave: {detail}",
   "error.satellite.notSaved": "Impossibile salvare la chiave: {detail}",
+  "error.world.placesNotRemoved": "I luoghi del mondo 3D sono disattivati, ma non è stato possibile rimuovere i riquadri della mappa conservati: {detail}",
   "error.updates.checkFailed": "Controllo degli aggiornamenti non riuscito: {detail}",
   "error.updates.noReleases": "Nessuna versione ancora pubblicata",
   "error.updates.badStatus": "GitHub ha risposto con lo stato {status}",

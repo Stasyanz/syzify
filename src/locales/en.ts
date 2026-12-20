@@ -1470,6 +1470,7 @@ export const en = {
   "error.satellite.unchecked": "The key could not be checked: {detail}",
   "error.satellite.notRemoved": "The key could not be removed: {detail}",
   "error.satellite.notSaved": "The key could not be saved: {detail}",
+  "error.world.placesNotRemoved": "The 3D world's places are off, but the map tiles kept for them could not be removed: {detail}",
   "error.updates.checkFailed": "Update check failed: {detail}",
   "error.updates.noReleases": "No releases published yet",
   // {status} is the HTTP status, "503 Service Unavailable".

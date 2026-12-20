@@ -15,7 +15,9 @@ pub fn get_cached_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32) ->
 
 /// Save tile bytes to cache: whole or not at all. Written beside its place
 /// and moved there, so a tile cut short (the app closed, the disk full) is
-/// never taken for a tile and kept.
+/// never taken for a tile and kept. What was written beside it goes when the
+/// write fails; only an app closed in the middle leaves it, until the cache
+/// is cleared.
 pub fn save_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32, data: &[u8]) -> Result<PathBuf, String> {
     let path = tile_path(tiles_dir, layer, z, x, y);
     if let Some(parent) = path.parent() {
@@ -23,9 +25,12 @@ pub fn save_tile(tiles_dir: &Path, layer: &str, z: u32, x: u32, y: u32, data: &[
     }
     static PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let part = path.with_extension(format!("part{}-{}", std::process::id(), PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    fs::write(&part, data).map_err(|e| format!("Failed to write tile: {}", e))?;
-    fs::rename(&part, &path).map_err(|e| format!("Failed to keep tile: {}", e))?;
-    Ok(path)
+    let written = fs::write(&part, data).map_err(|e| format!("Failed to write tile: {}", e));
+    let kept = written.and_then(|()| fs::rename(&part, &path).map_err(|e| format!("Failed to keep tile: {}", e)));
+    if kept.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    kept.map(|()| path)
 }
 
 /// Until when (Unix seconds) a tile may be shown without asking, and the
@@ -123,6 +128,10 @@ mod tests {
         fs::create_dir_all(tmp.join("osm/3/1/5.png/inside")).unwrap();
         let err = save_tile(&tmp, "osm", 3, 1, 5, b"tile").unwrap_err();
         assert!(err.starts_with("Failed to keep tile"), "{err}");
+        // And what was written beside it is gone (#441): the two tiles' places, and nothing else.
+        let mut beside: Vec<_> = fs::read_dir(tmp.join("osm/3/1")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        beside.sort();
+        assert_eq!(beside, ["2.png", "5.png"]);
         // Its folder cannot be made: a file stands where it should be.
         fs::write(tmp.join("osm/4"), b"").unwrap();
         assert!(save_tile(&tmp, "osm", 4, 1, 5, b"tile").unwrap_err().starts_with("Failed to create tile dir"));
