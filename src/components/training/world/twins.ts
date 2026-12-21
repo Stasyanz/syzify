@@ -194,6 +194,7 @@ export function rejoin(x: Float32Array, z: Float32Array, elevation: ArrayLike<nu
   // the station and near its height: a mountain's leg taken for the leg after next would be laid, leg by
   // leg, on the lowest of them all. Such a station is on its own.
   const line = twin.slice();
+  const stretch = kept.slice();
   for (let i = 1; i < n; i++) {
     if (!kept[i]) continue;
     const j = Math.min(n - 2, Math.floor(twin[i]));
@@ -207,6 +208,24 @@ export function rejoin(x: Float32Array, z: Float32Array, elevation: ArrayLike<nu
     line[i] = Math.min(n - 1, Math.max(0, first));
     const off = Math.hypot(valueAt(x, line[i]) - x[i], valueAt(z, line[i]) - z[i]);
     if (off >= HOLD + 2 || Math.abs(elevation[i] - valueAt(elevation, line[i])) >= HIGH + DRIFT * (i - line[i]) + 0.5) kept[i] = 0;
+  }
+  // A few stations of a stretch let go of there, with the stretch going on both sides of them, are of it
+  // all the same: a receiver's leap aside, as where no earlier pass was found. No more of them than the
+  // stretch takes to come to the line (#484).
+  for (let i = 1; i < n; i++) {
+    if (kept[i] || !stretch[i] || !kept[i - 1]) continue;
+    let b = i;
+    while (b < n && !kept[b] && stretch[b]) b++;
+    if (b < n && kept[b] && b - i <= RAMP) kept.fill(1, i, b);
+    i = b;
+  }
+  // More of them may leave a few of the stretch between them: too few to come to the line and leave it,
+  // they would step aside toward it and back. Left as recorded, as any short stretch is.
+  for (let a = 0; a < n; ) {
+    let b = a;
+    while (b < n && kept[b]) b++;
+    if (b - a < MIN_RUN) kept.fill(0, a, b);
+    a = b + 1;
   }
   // A stretch comes to the line from where the course is on its own, and leaves it so: not where one stretch
   // follows another (a lap after a lap), nor at the course's end.

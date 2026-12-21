@@ -432,3 +432,78 @@ it("follows a pass that is itself coming to an earlier one's line where that pas
     }
   }
 });
+
+it("leaves as recorded the few stations left of a stretch where the ones about them were let go: no step aside and back (#484)", () => {
+  // Three passes east, each back round a block far to the north. The second is 10 m south of the first and
+  // lies on its line. The third is along the second, 10 m south of it again: 20 m from the first's line, within
+  // reach of it by way of the second. Twice it swings 4 m farther out for 100 m, which is beyond that reach,
+  // and those stations are let go. Between the two swings 100 m of it are left: too short a stretch.
+  const round = (z: number): Point[] => [[1100, z, 100], [1100, -200 + z * 5, 100], [-100, -200 + z * 5, 100], [-100, z + 10, 100]];
+  const third: Point[] = [[0, 20, 100], [300, 20, 100], [310, 24, 100], [400, 24, 100], [410, 20, 100], [500, 20, 100], [510, 24, 100], [600, 24, 100], [610, 20, 100], [1000, 20, 100]];
+  const road = roadOf(track([[0, 0, 100], [1000, 0, 100], ...round(0), [0, 10, 100], [1000, 10, 100], ...round(10), ...third]));
+  /** The stations of the third pass between two places along it, by their own x. */
+  const last = road.n - 1;
+  const from = last - Math.round(1000 / STEP);
+  const between = (x0: number, x1: number) => Array.from({ length: last - from + 1 }, (_, k) => from + k).filter((i) => (i - from) * STEP >= x0 && (i - from) * STEP <= x1);
+  // Nothing of the third pass is drawn toward the line for less than a whole stretch: a station on the line
+  // or coming to it is one of thirty and more in a row.
+  let run = 0;
+  for (let i = from; i <= last + 1; i++) {
+    if (i <= last && road.joined[i] > 0) run++;
+    else {
+      expect([i, run === 0 || run >= MIN_RUN]).toEqual([i, true]);
+      run = 0;
+    }
+  }
+  // The long stretches before and after are on the first pass's line.
+  for (const i of [...between(100, 250), ...between(700, 900)]) expect([i, road.joined[i], Math.abs(road.z[i]) < 0.01]).toEqual([i, 1, true]);
+  // The 100 m between the swings stay where they were ridden, 20 m from it, on their own: not drawn to the line
+  // and let go again within 100 m, a step of 20 m aside and back.
+  const left = between(425, 490);
+  expect(left.length).toBeGreaterThan(10);
+  expect(left.length).toBeLessThan(MIN_RUN);
+  for (const i of left) expect([i, road.joined[i], Math.abs(road.z[i] - 20) < 0.5, Number.isNaN(road.twin[i])]).toEqual([i, 0, true, true]);
+  // And the swings themselves, as before.
+  for (const i of [...between(340, 390), ...between(540, 590)]) expect([i, road.joined[i], Math.abs(road.z[i] - 24) < 0.5]).toEqual([i, 0, true]);
+});
+
+it("keeps on the line a few stations of a stretch that leap aside, and lets go of more than a few (#484)", () => {
+  // Three passes east as above: the third 20 m from the first's line. It leaps 5 m farther out for 30 m, and
+  // for 70 m: both beyond the first line's reach. The 30 m are a receiver's leap: of the stretch, and on the
+  // line. The 70 m are another road, and the stretch comes off the line before them and back to it after.
+  const round = (z: number): Point[] => [[1100, z, 100], [1100, -200 + z * 5, 100], [-100, -200 + z * 5, 100], [-100, z + 10, 100]];
+  const third: Point[] = [[0, 20, 100], [300, 20, 100], [302, 25, 100], [328, 25, 100], [330, 20, 100], [600, 20, 100], [602, 25, 100], [668, 25, 100], [670, 20, 100], [1000, 20, 100]];
+  const road = roadOf(track([[0, 0, 100], [1000, 0, 100], ...round(0), [0, 10, 100], [1000, 10, 100], ...round(10), ...third]));
+  const last = road.n - 1;
+  const from = last - Math.round(1014 / STEP);
+  const at = (x: number) => from + Math.round(x / STEP);
+  const all = (x0: number, x1: number) => Array.from({ length: Math.round((x1 - x0) / STEP) + 1 }, (_, k) => at(x0 + k * STEP));
+  // Before the short leap, through it and after it: on the line, every station.
+  for (const i of all(100, 550)) expect([i, road.joined[i], Math.abs(road.z[i]) < 0.01]).toEqual([i, 1, true]);
+  // The long one: where it was ridden, on its own.
+  for (const i of all(630, 665)) expect([i, road.joined[i], Math.abs(road.z[i] - 25) < 0.5]).toEqual([i, 0, true]);
+  // And on the line again after it.
+  for (const i of all(760, 900)) expect([i, road.joined[i], Math.abs(road.z[i]) < 0.01]).toEqual([i, 1, true]);
+});
+
+it("keeps on the line eight stations that leap aside and not nine, and two leaps with a few stations between them (#484)", () => {
+  // The third pass of three, 20 m from the first's line, leaping 5 m farther out from `x` for `long` metres.
+  const round = (z: number): Point[] => [[1100, z, 100], [1100, -200 + z * 5, 100], [-100, -200 + z * 5, 100], [-100, z + 10, 100]];
+  const leap = (x: number, long: number): Point[] => [[x, 20, 100], [x + 2, 25, 100], [x + long - 2, 25, 100], [x + long, 20, 100]];
+  const ridden = (...leaps: Point[][]) => {
+    const road = roadOf(track([[0, 0, 100], [1000, 0, 100], ...round(0), [0, 10, 100], [1000, 10, 100], ...round(10), [0, 20, 100], ...leaps.flat(), [1000, 20, 100]]));
+    const from = road.n - 1 - Math.round((1000 + 7 * leaps.length) / STEP);
+    return { road, all: (x0: number, x1: number) => Array.from({ length: Math.round((x1 - x0) / STEP) + 1 }, (_, k) => from + Math.round(x0 / STEP) + k) };
+  };
+  const onLine = ({ road, all }: ReturnType<typeof ridden>) => all(100, 550).filter((i) => road.joined[i] !== 1 || Math.abs(road.z[i]) > 0.01);
+  // Eight stations let go of: as many as a stretch takes to come to the line. Still of the stretch.
+  expect(onLine(ridden(leap(300, 35)))).toEqual([]);
+  // Nine: a road of its own.
+  const longer = ridden(leap(300, 40));
+  expect(onLine(longer).length).toBeGreaterThan(8);
+  const [middle] = longer.all(320, 320);
+  expect([longer.road.joined[middle], Math.abs(longer.road.z[middle] - 25) < 0.5]).toEqual([0, true]);
+  // Two leaps with a few stations on the line between them: those few are not a short stretch to let go of,
+  // which would make of the two leaps and them one long way off the line.
+  expect(onLine(ridden(leap(300, 30), leap(365, 30)))).toEqual([]);
+});
