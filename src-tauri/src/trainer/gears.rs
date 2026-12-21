@@ -17,6 +17,11 @@
 //!   from the trainer's speed over the cadence in the first seconds of
 //!   pedalling, and starts in the gear nearest it: turning the gears on
 //!   changes nothing until the rider shifts. The Avanti's cog is about 2.7.
+//! - **The table is uneven, as a cassette is** (#527): large steps at the
+//!   bottom, small ones at the top. On a flat road the power rises with
+//!   about the cube of the speed, so a gear 9 % faster asks a quarter more
+//!   power: a wall. From 30 km/h up at a riding cadence a step is 4–5 % of
+//!   speed, some 13 % of power.
 //!
 //! Measured on the Avanti (2026-12-11, `docs/trainers/elite-avanti.md`): the
 //! power held within 2–4 % of the gear's, a shift felt in 2–6 s. Below its
@@ -25,12 +30,15 @@
 
 use super::physics::G;
 
-/// As many gears as Zwift's, over its range.
-pub const GEARS: u8 = 24;
-/// The lowest gear's ratio, wheel turns a crank turn.
-pub const LOWEST_RATIO: f64 = 0.75;
-/// The highest gear's ratio.
-pub const HIGHEST_RATIO: f64 = 5.49;
+/// The gears' ratios, wheel turns a crank turn, over a road bike's range:
+/// the lowest climbs at 11 km/h and the highest rides at 48 km/h, both at
+/// 85 rpm. A step is 13 % at the bottom and falls to under 5 % from the
+/// thirteenth gear, which is 29 km/h at that cadence.
+const RATIOS: [f64; 24] = [
+    1.00, 1.13, 1.26, 1.40, 1.55, 1.70, 1.86, 2.02, 2.18, 2.33, 2.47, 2.60, 2.73, 2.86, 2.99, 3.13, 3.27, 3.42, 3.58, 3.74, 3.91, 4.09, 4.28, 4.48,
+];
+/// How many gears there are.
+pub const GEARS: u8 = RATIOS.len() as u8;
 /// A 700×25c wheel's roll, m: what the trainer's own speed takes too.
 pub const WHEEL_M: f64 = 2.105;
 /// Seconds of no cadence in a row that are freewheeling, not a dropped page.
@@ -48,11 +56,9 @@ const MEASURE_MIN_MPS: f64 = 3.0;
 /// Below this the trainer's speed says nothing of its resistance, m/s.
 const MIN_FLYWHEEL_MPS: f64 = 1.0;
 
-/// The ratio of `gear` (1-based; outside the table, its nearest end),
-/// spread evenly on a log scale.
+/// The ratio of `gear` (1-based; outside the table, its nearest end).
 pub fn ratio(gear: u8) -> f64 {
-    let g = gear.clamp(1, GEARS) - 1;
-    LOWEST_RATIO * (HIGHEST_RATIO / LOWEST_RATIO).powf(f64::from(g) / f64::from(GEARS - 1))
+    RATIOS[usize::from(gear.clamp(1, GEARS) - 1)]
 }
 
 /// The gear whose ratio is nearest `r` (on the log scale).
@@ -164,6 +170,7 @@ impl Gears {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trainer::physics::{Body, RHO_SEA_LEVEL};
 
     const AVANTI: TrainerRoad = TrainerRoad { mass_kg: 85.0, crr: 0.004, cw: 0.4 };
 
@@ -174,13 +181,43 @@ mod tests {
     }
 
     #[test]
-    fn the_table_spans_zwift_s_range_evenly() {
-        assert!((ratio(1) - LOWEST_RATIO).abs() < 1e-9 && (ratio(GEARS) - HIGHEST_RATIO).abs() < 1e-9);
-        assert!((1..GEARS).all(|g| ratio(g + 1) > ratio(g)));
-        let steps: Vec<f64> = (1..GEARS).map(|g| ratio(g + 1) / ratio(g)).collect();
-        assert!(steps.iter().all(|s| (s - steps[0]).abs() < 1e-9), "{steps:?}");
+    fn the_table_is_a_road_bike_s_with_small_steps_at_the_top() {
+        assert_eq!((GEARS, ratio(1), ratio(GEARS)), (24, 1.0, 4.48));
         // Outside the table, its ends.
         assert_eq!((ratio(0), ratio(GEARS + 5)), (ratio(1), ratio(GEARS)));
+        // Every gear is harder than the last: by no more than 13 %, and by
+        // less the higher it is (the ratios are of two decimals, so a step
+        // may be a half per cent over the one below it).
+        let steps: Vec<f64> = (1..GEARS).map(|g| ratio(g + 1) / ratio(g) - 1.0).collect();
+        assert!(steps.iter().all(|&s| s > 0.04 && s <= 0.1301), "{steps:?}");
+        assert!(steps.windows(2).all(|w| w[1] < w[0] + 0.003), "{steps:?}");
+        assert!(steps[0] > 0.12 && steps[5] > 0.09 && steps[10] > 0.05, "{steps:?}");
+        // From 30 km/h up at 85 rpm a step is no more than 5 % of speed…
+        let kmh = |g: u8| road_speed_mps(85.0, ratio(g)) * 3.6;
+        assert!(kmh(13) < 30.0 && kmh(14) > 30.0 && kmh(GEARS) < 49.0, "{} {} {}", kmh(13), kmh(14), kmh(GEARS));
+        assert!(steps[12..].iter().all(|&s| s < 0.05), "{steps:?}");
+        // …which on a flat road is no more than 15 % of power: felt, and no
+        // wall. A rider and bike of 84 kg, on the hoods, at sea level.
+        let body = Body::new(Some(75.0), Some(9.0), None);
+        let watts = |rpm: f64, g: u8| body.power_w(road_speed_mps(rpm, ratio(g)), 0.0, RHO_SEA_LEVEL);
+        for g in 13..GEARS {
+            let step = watts(85.0, g + 1) / watts(85.0, g) - 1.0;
+            assert!(step > 0.10 && step < 0.15, "gear {g} to {}: {step}", g + 1);
+        }
+        // And at any riding cadence: every shift that ends between 30 and
+        // 45 km/h, whichever gears those are at that cadence.
+        let mut shifts = 0;
+        for rpm in [75.0, 80.0, 85.0, 90.0, 95.0] {
+            for g in 1..GEARS {
+                let to = road_speed_mps(rpm, ratio(g + 1)) * 3.6;
+                if (30.0..=45.0).contains(&to) {
+                    let step = watts(rpm, g + 1) / watts(rpm, g) - 1.0;
+                    assert!(step < 0.15, "{rpm} rpm, gear {g} to {}: {step}", g + 1);
+                    shifts += 1;
+                }
+            }
+        }
+        assert!(shifts >= 40, "{shifts}");
     }
 
     #[test]
@@ -189,10 +226,14 @@ mod tests {
         assert_eq!(nearest_gear(ratio(7) * 1.02), 7);
         assert_eq!(nearest_gear(0.1), 1);
         assert_eq!(nearest_gear(50.0), GEARS);
-        // The Avanti's cog, 0.340 km/h a rpm: about 2.7, gear 16.
+        // The Avanti's cog, 0.340 km/h a rpm: about 2.7, gear 13, and well
+        // within it: a measure a per cent off is the same gear.
         let cog = 0.340 / 3.6 / road_speed_mps(1.0, 1.0);
         assert!((cog - 2.69).abs() < 0.01, "{cog}");
-        assert_eq!(nearest_gear(cog), 16);
+        assert_eq!((nearest_gear(cog * 0.99), nearest_gear(cog), nearest_gear(cog * 1.01)), (13, 13, 13));
+        // Half-way between two gears on the log scale, not on the plain one.
+        let between = (ratio(1) * ratio(2)).sqrt();
+        assert_eq!((nearest_gear(between * 0.999), nearest_gear(between * 1.001)), (1, 2));
         for r in [0.0, -1.0, f64::NAN] {
             assert_eq!(nearest_gear(r), GEARS / 2, "{r}");
         }
@@ -244,7 +285,7 @@ mod tests {
         }
         assert_eq!(g.gear(), None, "four seconds are not the measure");
         g.second(Some(85), Some(85.0 * 0.340 / 3.6));
-        assert_eq!(g.gear(), Some(16));
+        assert_eq!(g.gear(), Some(13));
         assert_eq!(measured(), g);
         // Slow pedalling, a still flywheel or no speed do not count.
         let mut slow = Gears::default();
@@ -266,9 +307,9 @@ mod tests {
     fn shifting_moves_within_the_table() {
         let mut g = measured();
         g.shift(1);
-        assert_eq!(g.gear(), Some(17));
-        g.shift(-3);
         assert_eq!(g.gear(), Some(14));
+        g.shift(-3);
+        assert_eq!(g.gear(), Some(11));
         g.shift(i8::MAX);
         assert_eq!(g.gear(), Some(GEARS));
         g.shift(i8::MIN);
@@ -283,7 +324,7 @@ mod tests {
         let mut part = Gears::default();
         part.second(Some(85), Some(85.0 * 0.340 / 3.6));
         part.shift(1);
-        assert_eq!(part.gear(), Some(17));
+        assert_eq!(part.gear(), Some(14));
     }
 
     #[test]
@@ -309,13 +350,13 @@ mod tests {
         let own = g.grade_pct(Some(85.0 * 0.340 / 3.6), AVANTI, flat).unwrap();
         assert!(own.abs() < 0.3, "{own}");
         // Harder gears, harder grades; easier, easier.
-        g.shift(4);
+        g.shift(6);
         let hard = g.grade_pct(Some(85.0 * 0.340 / 3.6), AVANTI, flat).unwrap();
-        g.shift(-8);
+        g.shift(-12);
         let easy = g.grade_pct(Some(85.0 * 0.340 / 3.6), AVANTI, flat).unwrap();
         assert!(hard > own + 1.0 && easy < own - 1.0, "{easy} {own} {hard}");
         // Exactly: the trainer resists with the road's power at the gear's speed.
-        let road_v = road_speed_mps(85.0, ratio(12));
+        let road_v = road_speed_mps(85.0, ratio(7));
         assert!((trainer_watts(85.0 * 0.340 / 3.6, easy, AVANTI) - flat(road_v)).abs() < 1e-6);
         // None freewheeling, measuring, or with a still flywheel.
         assert_eq!(g.grade_pct(None, AVANTI, flat), None);

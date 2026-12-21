@@ -1094,7 +1094,7 @@ mod tests {
     /// freewheeling holds the last one; off, the course's grade again.
     #[test]
     fn virtual_gears_send_the_grade_the_gear_would_be_felt_at() {
-        // The fake's flywheel: 0.36 km/h a rpm, a cog of ratio ~2.85 (gear 16).
+        // The fake's flywheel: 0.36 km/h a rpm, a cog of ratio ~2.85 (gear 14).
         let mut cfg = FakeConfig::steady(85);
         cfg.cadence = vec![(Duration::ZERO, 85), (secs(80), 0), (secs(90), 85)];
         let mut r = Ride::on(cfg, plan(course(5_000.0, 0.0, 0.0), None));
@@ -1103,18 +1103,18 @@ mod tests {
         assert_eq!(r.view().gears, Some(None), "measuring the cog");
         assert_eq!(r.grades(), [0], "the course's grade meanwhile");
         r.to(secs(20));
-        assert_eq!(r.view().gears, Some(Some(16)));
+        assert_eq!(r.view().gears, Some(Some(14)));
         let own = *r.grades().last().unwrap();
         assert!(own.abs() <= 60, "about the course's flat: {own}");
 
         r.sim.shift(4);
         r.to(secs(40));
         let hard = *r.grades().last().unwrap();
-        assert_eq!(r.view().gears, Some(Some(20)));
+        assert_eq!(r.view().gears, Some(Some(18)));
         assert!(hard > own + 100, "{own} → {hard}");
         assert_eq!(r.view().trainer_grade_pct, Some(f64::from(hard) / 100.0));
 
-        r.sim.shift(-8);
+        r.sim.shift(-12);
         r.to(secs(60));
         let easy = *r.grades().last().unwrap();
         assert!(easy < own - 100, "{own} → {easy}");

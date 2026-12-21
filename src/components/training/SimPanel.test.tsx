@@ -331,9 +331,9 @@ describe("SimPanel", () => {
 
     again(sim({ gears: { gear: null, count: 24, ratio: null } }));
     expect(screen.getByText("Measuring your cog — keep pedalling…")).toBeTruthy();
-    again(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
-    expect(screen.getByText("Gear 16 of 24")).toBeTruthy();
-    expect(screen.getByText("ratio 2.75")).toBeTruthy();
+    again(sim({ gears: { gear: 13, count: 24, ratio: 2.734 } }));
+    expect(screen.getByText("Gear 13 of 24")).toBeTruthy();
+    expect(screen.getByText("ratio 2.73")).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("true");
 
     // Off again.
@@ -353,7 +353,7 @@ describe("SimPanel", () => {
     expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
     expect(mocked.trainingSetGears).toHaveBeenLastCalledWith(true);
     again(sim({ gears: { gear: null, count: 24, ratio: null } }));
-    again(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
+    again(sim({ gears: { gear: 13, count: 24, ratio: 2.734 } }));
     await act(async () => {});
     expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
     // A ride that has them while the rider does not want them: off.
@@ -409,9 +409,9 @@ describe("SimPanel", () => {
     expect(mocked.trainingShift).not.toHaveBeenCalled();
 
     // At the table's ends the way out is closed.
-    again(sim({ gears: { gear: 24, count: 24, ratio: 5.49 } }));
+    again(sim({ gears: { gear: 24, count: 24, ratio: 4.48 } }));
     expect((screen.getByRole("button", { name: "Harder gear" }) as HTMLButtonElement).disabled).toBe(true);
-    again(sim({ gears: { gear: 1, count: 24, ratio: 0.75 } }));
+    again(sim({ gears: { gear: 1, count: 24, ratio: 1 } }));
     expect((screen.getByRole("button", { name: "Easier gear" }) as HTMLButtonElement).disabled).toBe(true);
 
     // A refused shift is said.

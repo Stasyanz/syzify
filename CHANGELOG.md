@@ -6,6 +6,16 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Changed
+- Virtual gears have small steps at the top (#527). The 24 gears were spread
+  evenly, each 9 % faster than the last: on a flat road that is a quarter
+  more power a shift, a wall from about 35 km/h up. Now the table is uneven,
+  as a cassette is: from 30 km/h at a riding cadence a gear is 4–5 % faster,
+  some 13 % more power, and the larger steps are at the bottom, for climbs.
+  The range is a road bike's: the highest gear is 48 km/h at 85 rpm, not 59,
+  and the easiest is 11 km/h, not 8, so a steep climb asks more in it.
+  A gear's number means another ratio than before.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added
