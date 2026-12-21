@@ -24,7 +24,7 @@ const GAP_SAME = 40;
 const GAP_BACK = 4;
 /** Along a pass its place on the earlier one moves evenly: a leap of more
  * than this many stations is another stretch. */
-const LEAP = 3;
+export const LEAP = 3;
 /** A pass this much higher or lower, metres, is another road: a bridge
  * over the first, a floor of a ramp. */
 export const HIGH = 4.5;

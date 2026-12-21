@@ -6,9 +6,9 @@ import { HeightField, TILE } from "./dem";
 import { frameAt, tileX, tileY, toLat, toLon } from "./geo";
 import { Ground } from "./ground";
 import { leavesIn, rootsAround } from "./grid";
-import { asphaltY, CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing, drops, DROP_LIFE, RAIN_ROUND } from "./meshes";
+import { roadRows, asphaltY, CORRIDOR, farHills, gridTile, modelMaterial, plant, RAMP_UNDER, roadChunk, roadMaterial, skyDome, sunKept, treeMaterial, treeModels, treesBeside, variantOf, vergeChunk, pools, DAMP, snowedOver, standing, drops, DROP_LIFE, RAIN_ROUND } from "./meshes";
 import { NATURAL } from "./style";
-import { RoadIndex, layRoad, type Road } from "./road";
+import { HALF_WIDTH, RoadIndex, layRoad, type Road } from "./road";
 
 const f = frameAt(45, 7);
 const flat = (zoom: number, height: number) => {
@@ -418,7 +418,7 @@ it("keeps the sun's light as it reaches the road, where three.js counts the suns
 it("counts the road's stones from near the chunk's own start: a stone is told from the next at the 60th kilometre (#512)", () => {
   const n = 12_010;
   const flat = () => new Float32Array(n);
-  const road = { x: flat(), y: flat(), z: flat(), nx: flat(), nz: flat(), joined: flat(), n } as unknown as Road;
+  const road = { x: flat(), y: flat(), z: flat(), nx: flat(), nz: flat(), joined: flat(), twin: flat().fill(NaN), n } as unknown as Road;
   const [s0, s1] = [11_990, 12_006];
   const g = roadChunk(road, s0, s1);
   const along = g.getAttribute("along");
@@ -600,13 +600,18 @@ it("lays the asphalt of a pass that comes to an earlier pass's line just under t
   const first = Array.from(road.joined).indexOf(1);
   expect(first).toBeGreaterThan(120);
   const g = roadChunk(road, first - 8, first);
+  // A row a station, and more where the pass goes by the earlier one's stations (#484): by the station's own.
+  const rows = roadRows(road, first - 8, first);
+  const y = (s: number) => at(g, 2 * rows.findIndex((r) => r.at === s)).y;
+  expect(rows.length).toBeGreaterThan(9);
+  expect(rows[rows.length - 1].at).toBe(first);
   // On its own it is at the road's height; from a quarter of the way to the line on, 5 cm under.
   expect(road.joined[first - 8]).toBe(0);
-  expect(at(g, 0).y).toBe(road.y[first - 8]);
-  expect(at(g, 2 * 3).y).toBeCloseTo(road.y[first - 5] - RAMP_UNDER, 3);
-  expect(at(g, 2 * 8).y).toBeCloseTo(road.y[first] - RAMP_UNDER, 3);
-  expect(at(g, 2 * 1).y).toBeLessThan(road.y[first - 7]);
-  expect(at(g, 2 * 1).y).toBeGreaterThan(road.y[first - 7] - RAMP_UNDER);
+  expect(y(first - 8)).toBe(road.y[first - 8]);
+  expect(y(first - 5)).toBeCloseTo(road.y[first - 5] - RAMP_UNDER, 3);
+  expect(y(first)).toBeCloseTo(road.y[first] - RAMP_UNDER, 3);
+  expect(y(first - 7)).toBeLessThan(road.y[first - 7]);
+  expect(y(first - 7)).toBeGreaterThan(road.y[first - 7] - RAMP_UNDER);
   expect(RAMP_UNDER).toBe(0.05);
 });
 
@@ -1205,4 +1210,189 @@ it("keeps the verge's edge no higher than its own asphalt under a pass far above
 it("tells the asphalt's height at a station: the road's, down to 5 cm under it where it comes to an earlier pass's line", () => {
   const road = { y: [100, 100, 100, 100], joined: [0, 0.1, 0.25, 1] } as unknown as Road;
   expect([0, 1, 2, 3].map((s) => asphaltY(road, s))).toEqual([100, 100 - 0.4 * RAMP_UNDER, 100 - RAMP_UNDER, 100 - RAMP_UNDER]);
+});
+
+/** A bend of `radius` m, and a second pass along it in the other lane that leaves it a third of the way through
+ * the bend, straight on where the first turns. With the stations of the first pass counted. */
+function leftOnABend(radius: number) {
+  /** The land climbs 6 % away from the bend's middle: the two passes are at one height where they are together. */
+  const high = (x: number, z: number) => 100 + 0.06 * Math.hypot(x - 400, z - radius);
+  /** East `lead` m from (x0, z0), a bend to the south through `angle`, and `out` m on: a point every 5 m. */
+  const path = (lead: number, angle: number, out: number, x0 = 0, z0 = 0): [number, number, number][] => {
+    const pts: [number, number, number][] = [];
+    let [x, z, h] = [x0, z0, 0];
+    for (let d = 0; d <= lead + radius * angle + out; d += 5) {
+      pts.push([x, z, high(x, z)]);
+      if (d >= lead && d < lead + radius * angle) h += 5 / radius;
+      x += Math.cos(h) * 5;
+      z += Math.sin(h) * 5;
+    }
+    return pts;
+  };
+  const first = path(400, 1.6, 400);
+  const [ex, ez] = first[first.length - 1];
+  const round: [number, number, number][] = [];
+  let [px, pz] = [ex, ez];
+  for (const [cx, cz] of [[ex + 300, ez + 100], [ex + 600, -900], [-600, -900], [-300, 2.2]]) {
+    const n = Math.round(Math.hypot(cx - px, cz - pz) / 5);
+    for (let k = 1; k <= n; k++) round.push([px + ((cx - px) * k) / n, pz + ((cz - pz) * k) / n, high(px + ((cx - px) * k) / n, pz + ((cz - pz) * k) / n)]);
+    [px, pz] = [cx, cz];
+  }
+  return { ...worldOf([...first, ...round, ...path(702, 0.48, 300, -302, 2.2)], 100), passed: first.length };
+}
+
+it("gives a pass by an earlier pass's line a row at every station of that pass it goes by, bent as the line is (#484)", () => {
+  const { road, passed } = leftOnABend(20);
+  // Where the second pass leaves the line: its last station all on it, and the stations of its way off.
+  let from = road.n - 1;
+  while (road.joined[from] < 1) from--;
+  let to = from;
+  while (road.joined[to + 1] > 0) to++;
+  expect(to - from).toBe(7);
+  const rows = roadRows(road, from, to);
+  // A row a station, and one more for each of the first pass's stations gone by: in the course's order.
+  const stations = rows.filter((r) => Number.isInteger(r.at));
+  expect(stations.map((r) => r.at)).toEqual(Array.from({ length: 8 }, (_, k) => from + k));
+  for (const r of stations) expect([r.x, r.z, r.nx, r.nz, r.y]).toEqual([road.x[r.at], road.z[r.at], road.nx[r.at], road.nz[r.at], asphaltY(road, r.at)]);
+  const between = rows.filter((r) => !Number.isInteger(r.at));
+  expect(between.length).toBeGreaterThanOrEqual(3);
+  for (let i = 1; i < rows.length; i++) expect(rows[i].at).toBeGreaterThan(rows[i - 1].at);
+  // The first of them is at the first pass's own station, to centimetres: the second pass is all but on the line.
+  let corner = 0;
+  for (let j = 1; j < passed; j++) if (Math.hypot(between[0].x - road.x[j], between[0].z - road.z[j]) < Math.hypot(between[0].x - road.x[corner], between[0].z - road.z[corner])) corner = j;
+  expect(corner).toBeGreaterThan(road.twin[from]);
+  expect(corner).toBeLessThan(road.twin[from] + 2);
+  expect(Math.hypot(between[0].x - road.x[corner], between[0].z - road.z[corner])).toBeLessThan(0.15);
+  expect(Math.hypot(between[0].nx - road.nx[corner], between[0].nz - road.nz[corner])).toBeLessThan(0.05);
+  expect(Math.abs(between[0].y - (road.y[corner] - RAMP_UNDER))).toBeLessThan(0.03);
+  // No row is a sliver away from a station; and each is between its two stations in height, on this even slope,
+  // down to where the pass is all its own.
+  for (const r of between) {
+    const [s, u] = [Math.floor(r.at), r.at - Math.floor(r.at)];
+    expect(u).toBeGreaterThanOrEqual(0.05);
+    expect(u).toBeLessThanOrEqual(0.95);
+    const [lo, hi] = [Math.min(asphaltY(road, s), asphaltY(road, s + 1)), Math.max(asphaltY(road, s), asphaltY(road, s + 1))];
+    expect(r.y).toBeGreaterThan(lo - 0.01);
+    expect(r.y).toBeLessThan(hi + 0.01);
+  }
+  for (const r of between) expect(Math.hypot(r.nx, r.nz)).toBeCloseTo(1, 6);
+  // A road on its own has a row a station and no more; so has one that leaps on the earlier pass.
+  expect(roadRows(road, 10, 14).map((r) => r.at)).toEqual([10, 11, 12, 13, 14]);
+  const leaping = { ...road, twin: road.twin.map((v, s) => (s > from ? v + 10 * (s - from) : v)) } as Road;
+  expect(roadRows(leaping, from, to).map((r) => r.at)).toEqual(stations.map((r) => r.at));
+  expect(roadRows(road, from, from).length).toBe(1);
+  // Back along the earlier pass, all on its line: a row at each of its stations, in the place of each, facing
+  // the way of the pass that is drawn.
+  const line = { x: [0, 5, 10, 14, 17], z: [0, 0, 1, 4, 8], nx: [0, 0, -0.4, -0.7, -0.8], nz: [1, 1, 0.9, 0.7, 0.6] };
+  const on = (v: number[], s: number) => v[Math.floor(s)] + (v[Math.floor(s) + 1] - v[Math.floor(s)]) * (s - Math.floor(s));
+  const twin = [NaN, NaN, NaN, NaN, NaN, 3.5, 2.4, 1.3];
+  const back = {
+    n: 8,
+    x: Float32Array.from([...line.x, ...twin.slice(5).map((s) => on(line.x, s))]),
+    z: Float32Array.from([...line.z, ...twin.slice(5).map((s) => on(line.z, s))]),
+    y: new Float32Array(8).fill(50),
+    nx: Float32Array.from([...line.nx, ...twin.slice(5).map((s) => -on(line.nx, s))]),
+    nz: Float32Array.from([...line.nz, ...twin.slice(5).map((s) => -on(line.nz, s))]),
+    twin: Float32Array.from(twin),
+    joined: Float32Array.from([0, 0, 0, 0, 0, 1, 1, 1]),
+  } as unknown as Road;
+  const turned = roadRows(back, 5, 7);
+  // Hardly on the line, the asphalt is hardly under the earlier one's: by as much as between the two stations.
+  const leaving = roadRows({ ...back, joined: Float32Array.from([0, 0, 0, 0, 0, 0.3, 0.15, 0]) } as Road, 5, 7);
+  expect(leaving[1].at).toBeCloseTo(5 + 0.5 / 1.1, 4);
+  expect(leaving[1].y).toBeCloseTo(50 - RAMP_UNDER * 4 * (0.3 - (0.15 * 0.5) / 1.1), 5);
+  expect(leaving[3].y).toBeCloseTo(50 - RAMP_UNDER * 4 * (0.15 - (0.15 * 0.4) / 1.1), 5);
+  expect(turned.map((r) => Number(r.at.toFixed(3)))).toEqual([5, 5.455, 6, 6.364, 7]);
+  for (const [row, station] of [[turned[1], 3], [turned[3], 2]] as const) {
+    expect([row.x, row.z, row.y]).toEqual([line.x[station], line.z[station], 50 - RAMP_UNDER].map((v, i) => expect.closeTo(v, i < 2 ? 4 : 5)));
+    const long = Math.hypot(line.nx[station], line.nz[station]);
+    expect([row.nx, row.nz]).toEqual([expect.closeTo(-line.nx[station] / long, 4), expect.closeTo(-line.nz[station] / long, 4)]);
+  }
+});
+
+it("keeps a pass's asphalt under the earlier pass's on a bend, and the verge at the asphalt's edge (#484)", () => {
+  for (const radius of [12, 20]) {
+    const { road, ground, passed } = leftOnABend(radius);
+    let from = road.n - 1;
+    while (road.joined[from] < 1) from--;
+    let to = from;
+    while (road.joined[to + 1] >= 0.25) to++;
+    /** How far beyond the first pass's asphalt a place is, metres: below zero, under it. */
+    const beyond = (x: number, z: number) => {
+      let least = Infinity;
+      for (let j = 0; j < passed - 1; j++) {
+        const sx = road.x[j + 1] - road.x[j];
+        const sz = road.z[j + 1] - road.z[j];
+        const u = Math.min(1, Math.max(0, ((x - road.x[j]) * sx + (z - road.z[j]) * sz) / (sx * sx + sz * sz)));
+        least = Math.min(least, Math.hypot(road.x[j] + sx * u - x, road.z[j] + sz * u - z));
+      }
+      return least - HALF_WIDTH;
+    };
+    /** How far beyond it an edge through `points` is, at every quarter of a piece, until it is well under it. */
+    const edge = (points: { x: number; z: number }[]) => {
+      const out: number[] = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        const [a, b] = [points[i], points[i + 1]];
+        for (let k = 0; k < 4; k++) out.push(beyond(a.x + ((b.x - a.x) * k) / 4, a.z + ((b.z - a.z) * k) / 4));
+      }
+      const under = out.findIndex((v) => v < -0.3);
+      return out.slice(0, under);
+    };
+    /** Whether it comes out once and goes back: not out, back and out again. */
+    const once = (out: number[]) => {
+      const peak = out.indexOf(Math.max(...out));
+      return out.every((v, i) => i === 0 || (i <= peak ? v > out[i - 1] - 0.02 : v < out[i - 1] + 0.02));
+    };
+    // The bend's inner side, the way the pass does not leave.
+    const stations = Array.from({ length: to - from + 1 }, (_, k) => from + k);
+    const straight = edge(stations.map((s) => ({ x: road.x[s] - road.nx[s] * HALF_WIDTH, z: road.z[s] - road.nz[s] * HALF_WIDTH })));
+    const g = roadChunk(road, from, to);
+    const rows = g.getAttribute("position").count / 2;
+    expect(rows).toBe(roadRows(road, from, to).length);
+    expect(rows).toBeGreaterThan(stations.length);
+    const drawn = edge(Array.from({ length: rows }, (_, r) => at(g, r * 2)));
+    if (radius === 20) {
+      // Straight from station to station the edge comes out from under the earlier asphalt by 20 cm, goes back
+      // and comes out again: the pieces cut the bend's corners. The asphalt drawn does not come out by 5 cm.
+      expect(Math.max(...straight)).toBeGreaterThan(0.2);
+      expect(once(straight)).toBe(false);
+      expect(Math.max(...drawn)).toBeLessThan(0.05);
+    } else {
+      // On a tighter bend the pass, ridden in the inner lane, does come out there as it leaves the line: once,
+      // and by less than from station to station.
+      expect(Math.max(...drawn)).toBeGreaterThan(0.1);
+      expect(Math.max(...drawn)).toBeLessThan(Math.max(...straight) - 0.1);
+    }
+    expect(once(drawn)).toBe(true);
+    // It is as wide as any asphalt.
+    for (let r = 0; r < rows; r++) expect(Math.hypot(at(g, r * 2 + 1).x - at(g, r * 2).x, at(g, r * 2 + 1).z - at(g, r * 2).z)).toBeCloseTo(2 * HALF_WIDTH, 3);
+    // The verge has the same rows, and meets the asphalt at its edge on both sides: no ground shows between.
+    const verge = vergeChunk(road, ground, from, to);
+    let level = 0;
+    expect(verge.getAttribute("position").count).toBe(rows * 16);
+    for (let r = 0; r < rows; r++) {
+      for (const [ring, edge] of [[6, 0], [9, 1]]) {
+        const [v, a] = [at(verge, r * 16 + ring), at(g, r * 2 + edge)];
+        expect(Math.hypot(v.x - a.x, v.z - a.z)).toBeLessThan(1e-3);
+        // At the asphalt's own height there, to the bit; or sunk under another pass's asphalt.
+        if (v.y !== a.y) expect(v.y).toBeLessThan(a.y - 0.4);
+        else level++;
+      }
+    }
+    expect(level).toBeGreaterThanOrEqual(rows);
+    // The road climbs as it leaves, so a row between two stations is at a height of its own: not its station's.
+    const own = roadRows(road, from, to).filter((r) => !Number.isInteger(r.at));
+    expect(own.some((r) => Math.abs(r.y - asphaltY(road, Math.floor(r.at))) > 0.005)).toBe(true);
+    // The pattern goes on evenly along the rows, and the snow between two stations is between theirs.
+    const uv = g.getAttribute("uv");
+    const along = g.getAttribute("along");
+    for (let r = 1; r < rows; r++) {
+      expect(uv.getY(r * 2)).toBeGreaterThan(uv.getY((r - 1) * 2));
+      expect(along.getX(r * 2)).toBeGreaterThan(along.getX((r - 1) * 2));
+    }
+    expect(uv.getY((rows - 1) * 2) - uv.getY(0)).toBeCloseTo(((to - from) * 5) / 13, 3);
+    const snowed = Float32Array.from({ length: road.n }, (_, s) => (s - from) / (to - from));
+    const snow = roadChunk(road, from, to, snowed).getAttribute("snow");
+    for (let r = 1; r < rows; r++) expect(snow.getX(r * 2)).toBeGreaterThan(snow.getX((r - 1) * 2));
+  }
 });

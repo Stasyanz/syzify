@@ -27,6 +27,7 @@ import { BED, BED_EDGE, BLEND_OUT, Ground, groundColor, type Tree, TREE_CELL, tr
 import { CELLS, FINEST, type Leaf } from "./grid";
 import { HALF_WIDTH, STEP, type Road, type RoadIndex } from "./road";
 import { NATURAL, type Rgb, type Style } from "./style";
+import { LEAP, valueAt } from "./twins";
 
 /** The corridor's half width: ground is drawn this far from the road. */
 export const CORRIDOR = 1500;
@@ -98,19 +99,20 @@ function geometry(pos: Float32Array, normal: Float32Array, index: Uint32Array, e
 /** The verge beside stations `s0`…`s1`: a row a station, the rings to the
  * right from the lip in, then to the left from the asphalt out. */
 export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): BufferGeometry {
-  const rows = s1 - s0 + 1;
+  const across = roadRows(road, s0, s1);
+  const rows = across.length;
   const width = RINGS.length * 2;
   const pos = new Float32Array(rows * width * 3);
   const normal = new Float32Array(rows * width * 3);
   const color = new Float32Array(rows * width * 3);
   let k = 0;
-  for (let s = s0; s <= s1; s++) {
+  for (const row of across) {
     for (let c = 0; c < width; c++) {
       const ring = c < RINGS.length ? RINGS.length - 1 - c : c - RINGS.length;
       const reach = RINGS[ring];
       const off = c < RINGS.length ? -reach : reach;
-      const x = road.x[s] + road.nx[s] * off;
-      const z = road.z[s] + road.nz[s] * off;
+      const x = row.x + row.nx * off;
+      const z = row.z + row.nz * off;
       const spot = ground.spot(x, z, 1.5);
       // And a point by the asphalt that is on another pass's asphalt is that pass's: where the way back comes
       // to the way out's line from another height (#476), or the road crosses itself, the verge of one would
@@ -118,7 +120,7 @@ export function vergeChunk(road: Road, ground: Ground, s0: number, s1: number): 
       const others = spot.road < (reach > 5 ? reach * OTHERS : HALF_WIDTH - BED_EDGE);
       // At the asphalt's edge the verge is the asphalt's own height, to the bit: the station's, not the ground's
       // reading of it, which on the inside of a bend is another place of the road's.
-      const edge = asphaltY(road, s);
+      const edge = row.y;
       // A point nearer another piece of road than its own keeps the bed's depth: that road's edge is not this
       // row's, and a triangle across it at that road's own height would flicker on its asphalt (#476).
       const besides = ring >= 2 && spot.road < reach - 0.5 ? BED : 0;
@@ -253,11 +255,65 @@ export function asphaltY(road: Road, s: number): number {
   return road.y[s] - RAMP_UNDER * Math.min(1, 4 * road.joined[s]);
 }
 
+/** A row across the road: its middle, the way across it, and the asphalt's height there. */
+export interface RoadRow {
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  y: number;
+  /** The station, with the part of the way to the next. */
+  at: number;
+}
+
+/** A row is not laid within this part of a piece from either of its stations. */
+const NEAR_STATION = 0.05;
+
+/** The rows of stations `s0`…`s1`: one a station, and one more wherever a pass by an earlier pass's line goes
+ * by a station of that pass (#484). The pass's stations are on that line between the earlier pass's own, so
+ * on a bend a straight piece from one to the next would cut the corner the line has there, and the asphalt's
+ * edge would come out from under the earlier asphalt on the bend's inner side, go back and come out again.
+ * The row at that corner bends the piece as the line is bent, by as much as the pass is on the line. */
+export function roadRows(road: Road, s0: number, s1: number): RoadRow[] {
+  const rows: RoadRow[] = [];
+  for (let s = s0; s <= s1; s++) {
+    rows.push({ x: road.x[s], z: road.z[s], nx: road.nx[s], nz: road.nz[s], y: asphaltY(road, s), at: s });
+    const a = road.twin[s];
+    const b = s < s1 ? road.twin[s + 1] : NaN;
+    // On its own, or the earlier pass leaps there: no line to follow between the two.
+    if (!(Math.abs(b - a) <= LEAP)) continue;
+    const way = b > a ? 1 : -1;
+    for (let k = way > 0 ? Math.floor(a) + 1 : Math.ceil(a) - 1; way > 0 ? k < b : k > b; k += way) {
+      const u = (k - a) / (b - a);
+      // All but at one of the two stations: the piece is cut by millimetres there, and a row would make a
+      // sliver of a strip.
+      if (u < NEAR_STATION || u > 1 - NEAR_STATION) continue;
+      const joined = road.joined[s] + (road.joined[s + 1] - road.joined[s]) * u;
+      const straight = (v: ArrayLike<number>) => v[s] + (v[s + 1] - v[s]) * u;
+      /** How far the line's corner is from the straight piece between the two places on it. */
+      const bent = (v: ArrayLike<number>) => joined * (v[k] - (valueAt(v, a) + (valueAt(v, b) - valueAt(v, a)) * u));
+      const nx = straight(road.nx) + way * bent(road.nx);
+      const nz = straight(road.nz) + way * bent(road.nz);
+      const long = Math.hypot(nx, nz);
+      rows.push({
+        x: straight(road.x) + bent(road.x),
+        z: straight(road.z) + bent(road.z),
+        nx: nx / long,
+        nz: nz / long,
+        y: straight(road.y) + bent(road.y) - RAMP_UNDER * Math.min(1, 4 * joined),
+        at: s + u,
+      });
+    }
+  }
+  return rows;
+}
+
 /** The asphalt of stations `s0`…`s1`: a ribbon `2 × HALF_WIDTH` wide.
  * `snowed`: how much snow lies at every station of the road, 0…1 (#478);
  * none if left out. */
 export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike<number>): BufferGeometry {
-  const rows = s1 - s0 + 1;
+  const across = roadRows(road, s0, s1);
+  const rows = across.length;
   const snow = new Float32Array(rows * 2);
   const pos = new Float32Array(rows * 2 * 3);
   const normal = new Float32Array(rows * 2 * 3);
@@ -266,17 +322,20 @@ export function roadChunk(road: Road, s0: number, s1: number, snowed?: ArrayLike
   // the pattern as `uv` has, in numbers small enough to tell a stone from the next (#512).
   const along = new Float32Array(rows * 2);
   const before = Math.floor((s0 * STEP) / ROAD_TILE) * ROAD_TILE;
-  for (let s = s0, k = 0, u = 0; s <= s1; s++) {
+  let k = 0;
+  let u = 0;
+  for (const row of across) {
+    const lain = snowed ? valueAt(snowed, row.at) : 0;
     for (const side of [-1, 1]) {
-      pos[k] = road.x[s] + road.nx[s] * HALF_WIDTH * side;
-      pos[k + 1] = asphaltY(road, s);
-      pos[k + 2] = road.z[s] + road.nz[s] * HALF_WIDTH * side;
+      pos[k] = row.x + row.nx * HALF_WIDTH * side;
+      pos[k + 1] = row.y;
+      pos[k + 2] = row.z + row.nz * HALF_WIDTH * side;
       normal[k + 1] = 1;
       k += 3;
-      snow[u / 2] = snowed?.[s] ?? 0;
-      along[u / 2] = (s * STEP - before) / ROAD_TILE;
+      snow[u / 2] = lain;
+      along[u / 2] = (row.at * STEP - before) / ROAD_TILE;
       uv[u++] = side < 0 ? 0 : 1;
-      uv[u++] = (s * STEP) / ROAD_TILE;
+      uv[u++] = (row.at * STEP) / ROAD_TILE;
     }
   }
   return geometry(pos, normal, stripIndices(pos, rows, 2), { uv: new BufferAttribute(uv, 2), snow: new BufferAttribute(snow, 1), along: new BufferAttribute(along, 1) });
