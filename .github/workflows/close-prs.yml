@@ -3,37 +3,53 @@ name: Close pull requests
 # Syzify is open source, but not open contribution (see CONTRIBUTING.md).
 # GitHub offers no setting to disable pull requests, so we close them
 # automatically.
+#
+# On a schedule, not on `pull_request_target`: GitHub blocks that event in
+# public repositories by default (#524), and a `pull_request` run from a fork
+# has a read-only token. A run here starts from the default branch with its
+# own token and reads nothing of a pull request but who opened it.
 
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  schedule:
+    # Every hour, off the top of it, when the queue is shorter.
+    - cron: "17 * * * *"
+  workflow_dispatch:
 
 permissions:
   pull-requests: write
 
+concurrency:
+  group: close-prs
+  cancel-in-progress: false
+
 jobs:
   close:
-    # The owner's own PRs are how changes land on main (issue → branch → PR),
-    # so only external PRs get auto-closed.
-    if: github.event.pull_request.user.login != github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
-            const number = context.payload.pull_request.number;
-            await github.rest.issues.createComment({
-              owner, repo, issue_number: number,
-              body: [
-                'Thanks for your interest in Syzify! This project is',
-                '*open source, but not open contribution* — pull requests are',
-                'not accepted, so this PR has been closed automatically (see',
-                '[CONTRIBUTING.md](../blob/main/CONTRIBUTING.md)).',
-                '',
-                'Bug reports and ideas are always welcome in the issues. And if',
-                'you want to write code, the Plugin API lets you build your own',
-                'plugins under any license you choose.',
-              ].join('\n'),
-            });
-            await github.rest.pulls.update({ owner, repo, pull_number: number, state: 'closed' });
+            const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+            // The owner's own PRs are how changes land on main (issue → branch → PR),
+            // so only external PRs get auto-closed.
+            const outside = open.filter((pr) => pr.user?.login !== owner);
+            core.info(`${open.length} open, ${outside.length} from outside`);
+            for (const pr of outside) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: pr.number,
+                body: [
+                  'Thanks for your interest in Syzify! This project is',
+                  '*open source, but not open contribution* — pull requests are',
+                  'not accepted, so this PR has been closed automatically (see',
+                  '[CONTRIBUTING.md](../blob/main/CONTRIBUTING.md)).',
+                  '',
+                  'Bug reports and ideas are always welcome in the issues. And if',
+                  'you want to write code, the Plugin API lets you build your own',
+                  'plugins under any license you choose.',
+                ].join('\n'),
+              });
+              await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+              core.info(`closed #${pr.number}`);
+            }
