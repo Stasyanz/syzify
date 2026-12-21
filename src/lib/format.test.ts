@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
+  avgMaxPaceOrSpeedLabel,
+  avgWithMax,
+  formatAvgWithMax,
+  maxBeside,
+  maxPaceOrSpeedLabel,
+  splitValueUnit,
   formatDistance,
   formatDuration,
   formatPace,
@@ -350,5 +356,38 @@ describe("rounding (#232)", () => {
     // 1005 m is 1.005 km: toFixed(2) read the binary 1.00499… as "1.00".
     expect(formatDistance(1005)).toBe("1.01 km");
     expect(formatSpeed(1.25 / 3.6)).toBe("1.3 km/h");
+  });
+});
+
+describe("an average with its maximum (#538)", () => {
+  afterEach(() => useLanguageStore.getState().setPref("system"));
+
+  it("splits a formatted value at its unit, a pace's unit being all after the time", () => {
+    expect(splitValueUnit("27.4 km/h")).toEqual({ value: "27.4", unit: "km/h" });
+    expect(splitValueUnit("1:45 /100 м")).toEqual({ value: "1:45", unit: "/100 м" });
+    expect(splitValueUnit("1:14:00")).toEqual({ value: "1:14:00" });
+  });
+
+  it("puts the maximum after the average under one unit, and leaves the average alone with none", () => {
+    expect(avgWithMax("27.4 km/h", "52.1 km/h")).toEqual({ value: "27.4 / 52.1", unit: "km/h" });
+    expect(avgWithMax("5:12 /km", "4:05 /km")).toEqual({ value: "5:12 / 4:05", unit: "/km" });
+    expect(avgWithMax("142 bpm", null)).toEqual({ value: "142", unit: "bpm" });
+    expect(formatAvgWithMax("142 bpm", "171 bpm")).toBe("142 / 171 bpm");
+    expect(formatAvgWithMax("142 bpm", null)).toBe("142 bpm");
+    expect(formatAvgWithMax("96", "120")).toBe("96 / 120");
+  });
+
+  it("takes a maximum to show beside an average only if it is one: recorded, not below the average, and the average something", () => {
+    expect([maxBeside(7.5, 14.5), maxBeside(150, 150)]).toEqual([14.5, 150]);
+    expect([maxBeside(7.5, null), maxBeside(7.5, 0), maxBeside(7.5, 6), maxBeside(null, 14.5), maxBeside(0, 14.5)]).toEqual([null, null, null, null, null]);
+  });
+
+  it("names the pair and the maximum by the sport: speed for a ride, pace for a run and a swim", () => {
+    expect([avgMaxPaceOrSpeedLabel("ride"), avgMaxPaceOrSpeedLabel("run"), avgMaxPaceOrSpeedLabel("swim")]).toEqual(["Avg / Max Speed", "Avg / Best Pace", "Avg / Best Pace"]);
+    expect([maxPaceOrSpeedLabel("ride"), maxPaceOrSpeedLabel("run"), maxPaceOrSpeedLabel("swim")]).toEqual(["Max Speed", "Best Pace", "Best Pace"]);
+    useLanguageStore.getState().setPref("ru");
+    expect([avgMaxPaceOrSpeedLabel("ride"), maxPaceOrSpeedLabel("run")]).toEqual(["Ср. / макс. скорость", "Лучший темп"]);
+    useLanguageStore.getState().setPref("it");
+    expect([avgMaxPaceOrSpeedLabel("run"), maxPaceOrSpeedLabel("ride")]).toEqual(["Passo medio / migliore", "Velocità max"]);
   });
 });

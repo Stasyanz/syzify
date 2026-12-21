@@ -11,6 +11,8 @@ import {
   formatPaceOrSpeed,
   formatElevation,
   formatHR,
+  formatAvgWithMax,
+  maxBeside,
 } from "../../lib/format";
 import { useUnits } from "../../lib/units";
 import { useT, type Translator } from "../../lib/i18n";
@@ -70,7 +72,7 @@ export function legRows(legs: MultisportLeg[], translate: Translator): LegRow[] 
         leg.avg_speed_mps != null
           ? formatPaceOrSpeed(leg.sport_type, leg.avg_speed_mps)
           : "—",
-      hr: leg.avg_hr != null ? formatHR(leg.avg_hr) : "—",
+      hr: leg.avg_hr != null ? formatAvgWithMax(formatHR(leg.avg_hr), maxBeside(leg.avg_hr, leg.max_hr) != null ? formatHR(leg.max_hr) : null) : "—",
       ascent: leg.total_ascent_m != null ? formatElevation(leg.total_ascent_m) : "—",
     };
   });
@@ -111,7 +113,7 @@ export function MultisportLegs({
               <th className="font-semibold pb-2 text-right">{t("common.time")}</th>
               <th className="font-semibold pb-2 text-right">{t("common.distance")}</th>
               <th className="font-semibold pb-2 text-right">{t("activity.legs.paceSpeed")}</th>
-              <th className="font-semibold pb-2 text-right">{t("common.avgHr")}</th>
+              <th className="font-semibold pb-2 text-right">{t("common.avgMaxHr")}</th>
               <th className="font-semibold pb-2 text-right">{t("activity.legs.elev")}</th>
               {anyAction && <th className="pb-2 w-4" />}
             </tr>

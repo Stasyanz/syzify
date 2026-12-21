@@ -6,6 +6,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Added
+- An activity's tiles show the maximum beside the average (#538): speed (or
+  the best pace), heart rate and power, as "27.0 / 52.2 km/h". Power has a
+  tile of its own now. A multisport activity's legs show the heart rate the
+  same way, and the share card can carry the maximum speed. The tiles wrap
+  to a second row in a narrow window, and the elevation gain is the last.
+
 ### Changed
 - Virtual gears have small steps at the top (#527). The 24 gears were spread
   evenly, each 9 % faster than the last: on a flat road that is a quarter

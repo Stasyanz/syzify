@@ -497,3 +497,18 @@ describe("ShareModal in the interface language (#234)", () => {
     await findByText("К тренировке не прикреплено фото. Сначала добавьте фото.");
   });
 });
+
+describe("buildFields: the maximum speed (#538)", () => {
+  const ride = { sport_type: "ride", distance_m: 40000, duration_s: 5400, avg_speed_mps: 7.5, max_speed_mps: 14.5, elev_gain_m: 300 } as unknown as Activity;
+  const field = (a: Activity) => buildFields(a, t).find((f) => f.key === "max_speed");
+
+  it("offers a ride's maximum speed and a run's best pace, among the advanced stats", () => {
+    expect(field(ride)).toEqual({ key: "max_speed", label: "Max Speed", value: "52.2 km/h", group: "advanced" });
+    expect(field({ ...ride, sport_type: "run", avg_speed_mps: 3.2, max_speed_mps: 4.1 } as Activity)).toMatchObject({ label: "Best Pace", value: "4:04 /km" });
+    expect(field({ ...ride, sport_type: "swim", avg_speed_mps: 1, max_speed_mps: 1.25 } as Activity)).toMatchObject({ label: "Best Pace", value: "1:20 /100m" });
+  });
+
+  it("offers none where none was recorded, or no average is there to go with it", () => {
+    for (const a of [{ max_speed_mps: null }, { max_speed_mps: 0 }, { max_speed_mps: 6 }, { avg_speed_mps: null }, { avg_speed_mps: 0 }]) expect(field({ ...ride, ...a } as Activity)).toBeUndefined();
+  });
+});

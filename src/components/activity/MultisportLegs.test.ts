@@ -135,7 +135,7 @@ describe("MultisportLegs (#234)", () => {
     const onFocusLeg = vi.fn();
     mount(onFocusLeg);
     screen.getByText("Этапы");
-    expect(headers()).toEqual(["Этап", "Время", "Дистанция", "Темп / скорость", "Ср. пульс", "Набор"]);
+    expect(headers()).toEqual(["Этап", "Время", "Дистанция", "Темп / скорость", "Ср. / макс. пульс", "Набор"]);
     const rows = document.querySelectorAll("tbody tr");
     // The FIT-native swim focuses in place and says so; the merged run
     // opens its own page, the transition does nothing.
@@ -149,6 +149,13 @@ describe("MultisportLegs (#234)", () => {
   it("heads the table in English", () => {
     mount();
     screen.getByText("Legs");
-    expect(headers()).toEqual(["Leg", "Time", "Distance", "Pace / Speed", "Avg HR", "Elev"]);
+    expect(headers()).toEqual(["Leg", "Time", "Distance", "Pace / Speed", "Avg / Max HR", "Elev"]);
+  });
+});
+
+describe("legRows: the maximum heart rate beside the average (#538)", () => {
+  it("writes both under one unit, and the average alone where no maximum was recorded", () => {
+    const rows = legRows([leg(1, "swim"), leg(2, "ride", { max_hr: null }), leg(3, "run", { max_hr: 0 }), leg(4, "run", { max_hr: 140 })], t);
+    expect(rows.map((r) => r.hr)).toEqual(["155 / 175 bpm", "155 bpm", "155 bpm", "155 bpm"]);
   });
 });

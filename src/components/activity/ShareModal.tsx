@@ -11,6 +11,8 @@ import {
   formatDistance,
   formatDuration,
   formatPaceOrSpeed,
+  maxPaceOrSpeedLabel,
+  maxBeside,
   avgPaceOrSpeedLabel,
   formatElevation,
   formatHR,
@@ -77,6 +79,15 @@ export function buildFields(activity: Activity, translate: Translator): Field[] 
     },
   ];
 
+  const fastest = maxBeside(activity.avg_speed_mps, activity.max_speed_mps);
+  if (fastest != null) {
+    fields.push({
+      key: "max_speed",
+      label: maxPaceOrSpeedLabel(activity.sport_type, translate),
+      value: formatPaceOrSpeed(activity.sport_type, fastest),
+      group: "advanced",
+    });
+  }
   if (activity.avg_hr != null) {
     fields.push({ key: "avg_hr", label: translate("common.avgHr"), value: formatHR(activity.avg_hr), group: "advanced" });
   }

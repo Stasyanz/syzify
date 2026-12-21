@@ -112,6 +112,13 @@ export const en = {
   // A summary tile and a share card's metric; the sport picks pace or speed.
   "common.avgPace": "Avg Pace",
   "common.avgSpeed": "Avg Speed",
+  "common.avgMaxSpeed": "Avg / Max Speed",
+  "common.avgBestPace": "Avg / Best Pace",
+  "common.avgMaxHr": "Avg / Max HR",
+  "common.avgPower": "Avg Power",
+  "common.avgMaxPower": "Avg / Max Power",
+  "common.maxSpeed": "Max Speed",
+  "common.bestPace": "Best Pace",
   "common.elevGain": "Elev Gain",
   "common.calories": "Calories",
   // The maps of the Library and of an activity.

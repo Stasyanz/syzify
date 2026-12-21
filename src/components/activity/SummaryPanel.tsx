@@ -4,6 +4,12 @@ import {
   formatDuration,
   formatPaceOrSpeed,
   avgPaceOrSpeedLabel,
+  avgMaxPaceOrSpeedLabel,
+  avgWithMax,
+  maxBeside,
+  paceOrSpeedLabel,
+  formatPower,
+  splitValueUnit,
   formatElevation,
   formatHR,
   formatWhole,
@@ -22,10 +28,12 @@ interface Props {
 /** Below a minute without GPS the hole in the map is too short to mention. */
 const NO_GPS_NOTE_MIN_S = 60;
 
-/** Split a "5.0 km" formatted string into value + small unit suffix. */
-function splitValueUnit(s: string): { value: string; unit?: string } {
-  const i = s.indexOf(" ");
-  return i === -1 ? { value: s } : { value: s.slice(0, i), unit: s.slice(i + 1) };
+/** A tile: its name, the value and its unit, and the full name where the tile's own is short. */
+interface Tile {
+  label: string;
+  value: string;
+  unit?: string;
+  tip?: string;
 }
 
 export function SummaryPanel({ activity, noGpsSeconds = 0 }: Props) {
@@ -33,39 +41,55 @@ export function SummaryPanel({ activity, noGpsSeconds = 0 }: Props) {
   const t = useT();
 
   // Order + labels mirror the design's activity summary (Distance, Duration,
-  // Pace/Speed, Elev Gain, Avg/Max HR, Cadence, Calories). HR / cadence /
-  // calories tiles are dropped when the activity has no such data.
-  const metrics: { label: string; value: string }[] = [
-    { label: t("common.distance"), value: formatDistance(activity.distance_m) },
-    { label: t("common.duration"), value: formatDuration(activity.duration_s) },
-    {
-      label: avgPaceOrSpeedLabel(activity.sport_type, t),
-      value: formatPaceOrSpeed(activity.sport_type, activity.avg_speed_mps),
-    },
+  // Pace/Speed, Avg/Max HR, Power, Calories, Elev Gain). HR / power /
+  // calories tiles are dropped when the activity has no such data. Speed,
+  // heart rate and power show the maximum after the average (#538): the
+  // tile is then named shortly ("Speed"), a pair's full name being wider
+  // than a tile, and says the full one as its tip. With no maximum, the
+  // average alone under its old name.
+  const sport = activity.sport_type;
+  /** A tile of an average, with the maximum after it if one is to show. */
+  const pair = (avg: number | null, max: number | null, format: (v: number | null) => string, alone: string, short: string, full: string): Tile => {
+    const top = maxBeside(avg, max);
+    return top == null
+      ? { label: alone, ...splitValueUnit(format(avg)) }
+      : { label: short, tip: full, ...avgWithMax(format(avg), format(top)) };
+  };
+  const metrics: Tile[] = [
+    { label: t("common.distance"), ...splitValueUnit(formatDistance(activity.distance_m)) },
+    { label: t("common.duration"), ...splitValueUnit(formatDuration(activity.duration_s)) },
+    pair(activity.avg_speed_mps, activity.max_speed_mps, (v) => formatPaceOrSpeed(sport, v), avgPaceOrSpeedLabel(sport, t), paceOrSpeedLabel(sport, t), avgMaxPaceOrSpeedLabel(sport, t)),
   ];
-  // Swim "elevation gain" is GPS/pressure noise, a trainer's is barometer
-  // drift — no tile for either.
-  if (!elevationIsNoise(activity.sport_type)) {
-    metrics.push({ label: t("common.elevGain"), value: formatElevation(activity.elev_gain_m) });
-  }
   if (activity.avg_hr != null) {
-    metrics.push({ label: t("common.avgHr"), value: formatHR(activity.avg_hr) });
+    metrics.push(pair(activity.avg_hr, activity.max_hr, formatHR, t("common.avgHr"), t("common.heartRate"), t("common.avgMaxHr")));
+  }
+  if (activity.avg_power_w != null) {
+    metrics.push(pair(activity.avg_power_w, activity.max_power_w, formatPower, t("common.avgPower"), t("common.power"), t("common.avgMaxPower")));
   }
   if (activity.calories != null) {
-    metrics.push({ label: t("common.calories"), value: formatWhole(activity.calories, "kcal") });
+    metrics.push({ label: t("common.calories"), ...splitValueUnit(formatWhole(activity.calories, "kcal")) });
+  }
+  // Swim "elevation gain" is GPS/pressure noise, a trainer's is barometer
+  // drift — no tile for either. The last tile (#538).
+  if (!elevationIsNoise(activity.sport_type)) {
+    metrics.push({ label: t("common.elevGain"), ...splitValueUnit(formatElevation(activity.elev_gain_m)) });
   }
 
   const tiles = (
-    <div className="grid grid-flow-col auto-cols-fr gap-3">
-      {metrics.map((m) => {
-        const { value, unit } = splitValueUnit(m.value);
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(9.25rem,1fr))] gap-3">
+      {metrics.map(({ label, value, unit, tip }, i) => {
+        // The tip hangs below the tile, so the tile cuts nothing off: the rings are cut by a box of their
+        // own. The last tile's tip keeps to the window's edge.
         return (
           <div
-            key={m.label}
-            className="relative overflow-hidden bg-card border border-border rounded-xl p-4"
+            key={label}
+            data-tip={tip}
+            className={`relative bg-card border border-border rounded-xl px-3 py-4${i === metrics.length - 1 ? " tip-left" : ""}`}
           >
-            <CornerRings />
-            <div className="relative text-xs text-faint uppercase tracking-wide whitespace-nowrap">{m.label}</div>
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
+              <CornerRings />
+            </div>
+            <div className="relative text-xs text-faint uppercase tracking-wide truncate">{label}</div>
             <div className="relative mt-1.5 text-lg font-num font-semibold text-ink leading-none whitespace-nowrap">
               {value}
               {unit && <span className="ml-1 text-sm font-normal text-muted">{unit}</span>}

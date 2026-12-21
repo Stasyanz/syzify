@@ -73,14 +73,51 @@ export function formatPaceOrSpeed(sport: string, speedMps: number | null): strin
 
 /** Metric name matching formatPaceOrSpeed's choice for the sport, in the
  * interface language. */
-export function paceOrSpeedLabel(sport: string): string {
-  return showsPace(sport) ? t("format.pace") : t("format.speed");
+export function paceOrSpeedLabel(sport: string, translate: Translator = t): string {
+  return showsPace(sport) ? translate("format.pace") : translate("format.speed");
 }
 
 /** "Avg Pace" or "Avg Speed", by the same choice — one message each, so
  * a language words it its own way ("Passo medio"). */
 export function avgPaceOrSpeedLabel(sport: string, translate: Translator = t): string {
   return showsPace(sport) ? translate("common.avgPace") : translate("common.avgSpeed");
+}
+
+/** "Avg / Max Speed" or "Avg / Best Pace", by the same choice. */
+export function avgMaxPaceOrSpeedLabel(sport: string, translate: Translator = t): string {
+  return showsPace(sport) ? translate("common.avgBestPace") : translate("common.avgMaxSpeed");
+}
+
+/** "Max Speed" or "Best Pace", by the same choice. */
+export function maxPaceOrSpeedLabel(sport: string, translate: Translator = t): string {
+  return showsPace(sport) ? translate("common.bestPace") : translate("common.maxSpeed");
+}
+
+/** The maximum to show beside an average: recorded, and not below it. One
+ * below its own average is a broken record, and there is none to go with
+ * an average of nothing. */
+export function maxBeside(avg: number | null, max: number | null): number | null {
+  return avg != null && avg > 0 && max != null && max >= avg ? max : null;
+}
+
+/** A formatted "5.0 km" as its number and its unit; a pace's unit is all after the time ("/100 m"). */
+export function splitValueUnit(s: string): { value: string; unit?: string } {
+  const i = s.indexOf(" ");
+  return i === -1 ? { value: s } : { value: s.slice(0, i), unit: s.slice(i + 1) };
+}
+
+/** An average and the maximum beside it under one unit: "27.4 / 52.1" and
+ * "km/h". Both come formatted the same way; with no maximum, the average
+ * alone. */
+export function avgWithMax(avg: string, max: string | null): { value: string; unit?: string } {
+  const a = splitValueUnit(avg);
+  return max == null ? a : { value: `${a.value} / ${splitValueUnit(max).value}`, unit: a.unit };
+}
+
+/** The same as one string: "142 / 171 bpm". */
+export function formatAvgWithMax(avg: string, max: string | null): string {
+  const { value, unit } = avgWithMax(avg, max);
+  return unit ? `${value} ${unit}` : value;
 }
 
 /** Whether the sport's speed is shown as a pace (foot and swim sports). */
