@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { AdditiveBlending, Color, Matrix4, Vector3, type InstancedMesh, type MeshBasicMaterial } from "three";
+import { AdditiveBlending, Color, Matrix4, Vector3, type InstancedMesh, type Mesh, type MeshBasicMaterial } from "three";
 import { expect, it, vi } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, toLat, toLon } from "./geo";
-import { LAMP_GAP, LAMP_HIGH, lampsAlong } from "./lamps";
-import { HALF_WIDTH, RoadIndex, layRoad, type Road } from "./road";
+import { LAMP_GAP, LAMP_HIGH, POOL_COUNT, lampsAlong } from "./lamps";
+import { HALF_WIDTH, RoadIndex, layRoad, placeAt, type Road } from "./road";
 
 const f = frameAt(45, 7);
 /** A road through (x, z, height) points of the frame, metres. */
@@ -19,7 +19,16 @@ function roadOf(points: [number, number, number][]) {
 /** The lamps of a road 45 m apart: what these roads are measured for. */
 const GAP = 45;
 const along = (road: Road, light: string) => lampsAlong(road, new RoadIndex(road), light, GAP);
-const parts = (lamps: ReturnType<typeof lampsAlong>) => lamps.group.children as InstancedMesh[];
+/** The posts and the heads, a mesh of each for all the lamps; and the pools, one mesh of them all. */
+const parts = (lamps: ReturnType<typeof lampsAlong>) => lamps.group.children.slice(0, 2) as InstancedMesh[];
+const poolsOf = (lamps: ReturnType<typeof lampsAlong>) => lamps.group.children[2] as Mesh;
+/** The spots of a lamp's pool, as they lie in the world: rows across the road, from behind the lamp on. */
+function spotsOf(lamps: ReturnType<typeof lampsAlong>, i: number) {
+  const at = poolsOf(lamps).geometry.getAttribute("position");
+  return Array.from({ length: POOL_COUNT }, (_, k) => new Vector3().fromBufferAttribute(at, i * POOL_COUNT + k));
+}
+/** The middle of a lamp's pool. */
+const poolAt = (lamps: ReturnType<typeof lampsAlong>, i: number) => spotsOf(lamps, i)[(POOL_COUNT - 1) / 2].toArray().map((n) => Math.round(n * 100) / 100 + 0);
 const placed = (mesh: InstancedMesh, i: number) => {
   const m = new Matrix4();
   mesh.getMatrixAt(i, m);
@@ -32,15 +41,17 @@ it("stands lamps along the road, left and right in turn, their heads over it and
   const lamps = along(roadOf([[0, 0, 100], [300, 0, 100]]), "#ffd9a0");
   expect(LAMP_HIGH).toBe(6.5);
   expect(lamps.count).toBe(6);
-  const [posts, heads, pools] = parts(lamps);
+  const [posts, heads] = parts(lamps);
+  const pools = poolsOf(lamps);
   for (const mesh of parts(lamps)) expect(mesh.count).toBe(6);
+  expect(pools.geometry.getAttribute("position").count).toBe(6 * POOL_COUNT);
   // The post 4.4 m from the road's middle; the head from it 1.8 m toward the road; the pool in the middle of the road, just over the asphalt.
   expect(placed(posts, 0).at).toEqual([22.5, 100, -4.4]);
   expect(placed(heads, 0).at).toEqual([22.5, 106.5, -3.5]);
-  expect(placed(pools, 0).at).toEqual([22.5, 100.02, 0]);
+  expect(poolAt(lamps, 0)).toEqual([22.5, 100.02, 0]);
   expect(placed(posts, 1).at).toEqual([67.5, 100, 4.4]);
   expect(placed(heads, 1).at).toEqual([67.5, 106.5, 3.5]);
-  expect(placed(pools, 1).at).toEqual([67.5, 100.02, 0]);
+  expect(poolAt(lamps, 1)).toEqual([67.5, 100.02, 0]);
   expect(placed(posts, 5).at).toEqual([247.5, 100, 4.4]);
   // A lamp on the right is turned about, not mirrored: a mirrored one shows its inside.
   for (const mesh of parts(lamps)) for (let i = 0; i < 6; i++) expect(placed(mesh, i).m.determinant()).toBeCloseTo(1, 5);
@@ -50,34 +61,37 @@ it("stands lamps along the road, left and right in turn, their heads over it and
   posts.geometry.computeBoundingBox();
   // It goes under the road's height: the ground beside a bank is lower.
   expect([posts.geometry.boundingBox!.min.y, posts.geometry.boundingBox!.max.y]).toEqual([-1.5, 6.5]);
-  // The pool lies flat on the asphalt and nowhere else: 3 m across the road from its middle, 12 m along it.
-  // Scattered light, bright in the middle, nothing at its rim, and falling off as a bell between (#530).
-  pools.geometry.computeBoundingBox();
-  const box = pools.geometry.boundingBox!;
-  expect([box.max.x, box.max.z, box.max.y - box.min.y].map((n) => Math.round(n * 1000) / 1000)).toEqual([3, 12, 0]);
+  // The pool lies on the asphalt and nowhere else: 3 m to each side of the road's middle (z = 0), 12.5 m along
+  // the road each way, 2 cm over it. Eleven rows of seven spots.
+  expect(POOL_COUNT).toBe(11 * 7);
   const shade = pools.geometry.getAttribute("color");
-  const spot = pools.geometry.getAttribute("position");
-  // Along the road's line (x = 0) and across it (z = 0), each on its own: six rings, 2 m apart along the road
-  // and 0.5 m across it, (1 - r^2)^2 of the way out.
-  const alongIt = new Map<number, number>();
-  const acrossIt = new Map<number, number>();
-  for (let i = 0; i < shade.count; i++) {
-    expect([shade.getY(i), shade.getZ(i)]).toEqual([shade.getX(i), shade.getX(i)]);
-    const lit = Math.round(shade.getX(i) * 1e4) / 1e4;
-    if (Math.abs(spot.getX(i)) < 1e-6) alongIt.set(Math.round(Math.abs(spot.getZ(i)) * 100) / 100, lit);
-    if (Math.abs(spot.getZ(i)) < 1e-6) acrossIt.set(Math.round(Math.abs(spot.getX(i)) * 100) / 100, lit);
-  }
-  expect([...alongIt].sort((a, b) => a[0] - b[0])).toEqual([[0, 1], [2, 0.9452], [4, 0.7901], [6, 0.5625], [8, 0.3086], [10, 0.0934], [12, 0]]);
-  expect([...acrossIt].sort((a, b) => a[0] - b[0])).toEqual([[0, 1], [0.5, 0.9452], [1, 0.7901], [1.5, 0.5625], [2, 0.3086], [2.5, 0.0934], [3, 0]]);
-  expect(spot.count).toBe(17 * 7);
-  // As it lies in the world, by either side's lamp: on the asphalt and nowhere else, 3 m to each side of the
-  // road's middle (z = 0), and 12 m along the road each way.
   for (const i of [0, 1]) {
-    const { m } = placed(pools, i);
-    const lain = Array.from({ length: spot.count }, (_, k) => new Vector3().fromBufferAttribute(spot, k).applyMatrix4(m));
     const mid = 22.5 + 45 * i;
-    expect(Math.max(...lain.map((p) => Math.abs(p.z)))).toBeCloseTo(3, 6);
-    expect([Math.min(...lain.map((p) => p.x - mid)), Math.max(...lain.map((p) => p.x - mid))].map((n) => Math.round(n * 1e4) / 1e4)).toEqual([-12, 12]);
+    const lain = spotsOf(lamps, i);
+    expect([...new Set(lain.map((p) => Math.round((p.x - mid) * 100) / 100))]).toEqual([-12.5, -10, -7.5, -5, -2.5, 0, 2.5, 5, 7.5, 10, 12.5]);
+    expect([...new Set(lain.map((p) => Math.round(p.z * 100) / 100 + 0))].sort((a, b) => a - b)).toEqual([-3, -2, -1, 0, 1, 2, 3]);
+    expect([...new Set(lain.map((p) => Math.round(p.y * 100) / 100))]).toEqual([100.02]);
+    // Scattered light, bright in the middle, nothing at its rim, and falling off as a bell between (#530):
+    // (1 - r^2)^2 of the way out, along the road's line and across it each on its own.
+    const litAt = (x: number, z: number) => {
+      const k = lain.findIndex((p) => Math.abs(p.x - mid - x) < 1e-3 && Math.abs(p.z - z) < 1e-3);
+      const at = i * POOL_COUNT + k;
+      expect([shade.getY(at), shade.getZ(at)]).toEqual([shade.getX(at), shade.getX(at)]);
+      return Math.round(shade.getX(at) * 1e4) / 1e4;
+    };
+    expect([0, 2.5, 5, 7.5, 10, 12.5].map((x) => litAt(x, 0))).toEqual([1, 0.9216, 0.7056, 0.4096, 0.1296, 0]);
+    expect([0, -2.5, -5, -7.5, -10, -12.5].map((x) => litAt(x, 0))).toEqual([1, 0.9216, 0.7056, 0.4096, 0.1296, 0]);
+    expect([0, 1, 2, 3].map((z) => litAt(0, z))).toEqual([1, 0.7901, 0.3086, 0]);
+    expect([0, -1, -2, -3].map((z) => litAt(0, z))).toEqual([1, 0.7901, 0.3086, 0]);
+    expect([litAt(12.5, 3), litAt(-12.5, -3), litAt(10, 2)]).toEqual([0, 0, 0]);
+  }
+  // Its faces look up: every triangle of the mesh.
+  const index = pools.geometry.getIndex()!;
+  const spot = pools.geometry.getAttribute("position");
+  expect(index.count).toBe(6 * 10 * 6 * 6);
+  for (let f = 0; f < index.count; f += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => new Vector3().fromBufferAttribute(spot, index.getX(f + k)));
+    expect(b.sub(a).cross(c.sub(a)).y).toBeGreaterThan(0);
   }
   const light = pools.material as MeshBasicMaterial;
   expect([light.blending, light.transparent, light.depthWrite, light.vertexColors, light.polygonOffset]).toEqual([AdditiveBlending, true, false, true, true]);
@@ -86,25 +100,80 @@ it("stands lamps along the road, left and right in turn, their heads over it and
   lamps.dispose();
 });
 
-it("lays a pool on a climbing road as the road climbs", () => {
-  // East, climbing 10 m in 100: the pool's face leans back, west, and is square to the road.
+it("lays a pool on the road as the road climbs, dips and bends: no part of it is under the asphalt (#530)", () => {
+  // East, climbing 10 m in 100: every spot of the pool is 2 cm over the road where it is.
   const lamps = along(roadOf([[0, 0, 100], [300, 0, 130]]), "#ffffff");
-  const pools = parts(lamps)[2];
-  for (const i of [2, 3]) {
-    const face = new Vector3(0, 1, 0).transformDirection(placed(pools, i).m);
-    expect(face.y).toBeGreaterThan(0.99);
-    expect(face.x).toBeCloseTo(-Math.sin(Math.atan(0.1)), 2);
-    expect(Math.abs(face.z)).toBeLessThan(1e-6);
+  for (const i of [2, 3]) for (const p of spotsOf(lamps, i)) expect(p.y).toBeCloseTo(100 + p.x / 10 + 0.02, 3);
+  // Over a crest, up 10 in 100 and down again: a flat pool would be under the road at one end or over it at
+  // the other. Each row is on the road, at its own height, and the middle row is the highest.
+  const crest = roadOf([[0, 0, 100], [135, 0, 113.5], [300, 0, 97]]);
+  const over = lampsAlong(crest, new RoadIndex(crest), "#ffffff");
+  const top = spotsOf(over, 1);
+  for (const p of top) expect(p.y).toBeCloseTo(placeAt(crest, p.x).y + 0.02, 2);
+  expect(top[0].y).toBeLessThan(top[38].y - 0.5);
+  expect(top[76].y).toBeLessThan(top[38].y - 0.5);
+  // Round a bend, east then south: the rows turn with the road, each across it where it is, 3 m to each side.
+  const bend = roadOf([[0, 0, 100], [135, 0, 100], [135, 200, 100]]);
+  const round = lampsAlong(bend, new RoadIndex(bend), "#ffffff");
+  const turned = spotsOf(round, 1);
+  for (let r = 0; r < 11; r++) {
+    const row = turned.slice(r * 7, r * 7 + 7);
+    const on = placeAt(bend, 135 + (r - 5) * 2.5);
+    expect([row[3].x, row[3].z]).toEqual([on.x, on.z].map((n) => expect.closeTo(n, 3)));
+    expect(row[0].distanceTo(row[6])).toBeCloseTo(6, 3);
+    expect((row[6].x - row[0].x) * on.fx + (row[6].z - row[0].z) * on.fz).toBeCloseTo(0, 3);
   }
+  over.dispose();
+  round.dispose();
   // The posts stand upright all the same.
   const upright = new Vector3(0, 1, 0).transformDirection(placed(parts(lamps)[0], 2).m);
   expect(upright.toArray()).toEqual([0, 1, 0]);
   lamps.dispose();
 });
 
+it("lays every pool whole where the road turns back on its own line, and where lamps are left out (#530)", () => {
+  // Out 310 m and back along the same line: between the two stations at the turn the road has no way, forward
+  // or back. The pool by the turn is whole all the same: every spot is a place, and the rows are 6 m wide.
+  const turn = roadOf([[0, 0, 100], [310, 0, 100], [0, 0, 100]]);
+  const turned = lampsAlong(turn, new RoadIndex(turn), "#ffffff");
+  const all = poolsOf(turned).geometry.getAttribute("position");
+  expect(Array.from(all.array as Float32Array).every(Number.isFinite)).toBe(true);
+  expect(Number.isFinite(poolsOf(turned).geometry.boundingSphere!.radius)).toBe(true);
+  for (let i = 0; i < turned.count; i++) {
+    const lain = spotsOf(turned, i);
+    for (let r = 0; r < 11; r++) expect(lain[r * 7].distanceTo(lain[r * 7 + 6])).toBeCloseTo(6, 3);
+  }
+  turned.dispose();
+  // Out, part of the way back beside itself, and off to the side: lamps of the way back are left out, and the
+  // ones after them stand. Every face is of one pool's own spots, and of spots that are there.
+  const road = roadOf([[0, 0, 100], [400, 0, 100], [400, 3, 100], [150, 3, 100], [150, 400, 100]]);
+  const lamps = lampsAlong(road, new RoadIndex(road), "#ffffff");
+  expect(lamps.count).toBeLessThan(Math.floor(((road.n - 1) * 5) / LAMP_GAP));
+  const spot = poolsOf(lamps).geometry.getAttribute("position");
+  const index = poolsOf(lamps).geometry.getIndex()!;
+  expect(spot.count).toBe(lamps.count * POOL_COUNT);
+  expect(index.count).toBe(lamps.count * 360);
+  for (let f = 0; f < index.count; f += 3) {
+    const of = [0, 1, 2].map((k) => Math.floor(index.getX(f + k) / POOL_COUNT));
+    expect(of).toEqual([Math.floor(f / 360), Math.floor(f / 360), Math.floor(f / 360)]);
+  }
+  lamps.dispose();
+});
+
+it("lays a pool's rows on the road's stations whatever the gap between lamps (#530)", () => {
+  // Lamps 33 m apart: the first at 16.5 m, which is no half-station. Its pool's middle is at 17.5 m, and its
+  // rows are on 5, 7.5, 10 … 30 m: on the stations and half-way between them, where the asphalt's own lines are.
+  const road = roadOf([[0, 0, 100], [300, 0, 100]]);
+  const lamps = lampsAlong(road, new RoadIndex(road), "#ffffff", 33);
+  expect(placed(parts(lamps)[0], 0).at[0]).toBe(16.5);
+  expect([...new Set(spotsOf(lamps, 0).map((p) => Math.round(p.x * 100) / 100))]).toEqual([5, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 30]);
+  lamps.dispose();
+});
+
 it("lights the lamps by how much of the night there is, and draws none by day", () => {
   const lamps = along(roadOf([[0, 0, 100], [300, 0, 100]]), "#ffd9a0");
-  const [, heads, pools] = parts(lamps);
+  const [, heads] = parts(lamps);
+  const pools = poolsOf(lamps);
   const glow = () => (heads.material as MeshBasicMaterial).color;
   const pool = () => (pools.material as MeshBasicMaterial).opacity;
   expect(lamps.group.visible).toBe(false);
@@ -138,8 +207,11 @@ it("stands none on a road too short for one, and frees what it made", () => {
     mesh.geometry.addEventListener("dispose", gone);
     (mesh.material as MeshBasicMaterial).addEventListener("dispose", gone);
   }
+  // The pools are one mesh of the scene, with nothing of its own to free but its shape and its light.
+  poolsOf(lamps).geometry.addEventListener("dispose", gone);
+  (poolsOf(lamps).material as MeshBasicMaterial).addEventListener("dispose", gone);
   lamps.dispose();
-  expect(gone).toHaveBeenCalledTimes(9);
+  expect(gone).toHaveBeenCalledTimes(8);
 });
 
 /** How near the posts come to the road's middle, any pass of it, metres. */
@@ -174,7 +246,7 @@ it("lights a lap ridden five times once", () => {
   expect(lamps.count).toBeLessThanOrEqual(34);
   expect(nearestPost(road, lamps)).toBeGreaterThan(HALF_WIDTH);
   // No two light the same place.
-  const at = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at);
+  const at = Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i));
   for (let a = 0; a < at.length; a++) for (let b = a + 1; b < at.length; b++) expect(Math.hypot(at[a][0] - at[b][0], at[a][2] - at[b][2])).toBeGreaterThan(18);
   lamps.dispose();
 });
@@ -202,7 +274,7 @@ it("lights every leg of a hairpin road: the next leg, 10 m to the side, is anoth
   });
   const road = roadOf(legs);
   const lamps = along(road, "#ffd9a0");
-  const pools = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at);
+  const pools = Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i));
   for (const k of [0, 1, 2, 3]) {
     const on = pools.filter(([x, , z]) => Math.abs(z - 10 * k) < 2 && x > 10 && x < 290);
     expect([k, on.length >= 5 && on.length <= 7]).toEqual([k, true]);
@@ -216,7 +288,7 @@ it("counts as the same road one beside it at the same height only", () => {
   // The way back 3 m to the side, but 10 m higher: a bridge over the road, lit by its own lamps.
   const over = roadOf([[0, 0, 100], [600, 0, 100], [600, 3, 110], [0, 3, 110]]);
   const lamps = along(over, "#ffd9a0");
-  const high = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at).filter(([x, y]) => y > 109 && x > 50 && x < 550);
+  const high = Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i)).filter(([x, y]) => y > 109 && x > 50 && x < 550);
   expect(high.length).toBeGreaterThanOrEqual(9);
   lamps.dispose();
 });
@@ -239,7 +311,7 @@ it("keeps a post off another pass's shoulder, and no farther from it than that",
 it("tells the same road from one over it by a floor's height: 2 m up is the same, 5 m up is another", () => {
   const lit = (higher: number) => {
     const lamps = along(roadOf([[0, 0, 100], [600, 0, 100], [600, 3, 100 + higher], [0, 3, 100 + higher]]), "#ffd9a0");
-    const high = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at).filter(([x, y]) => y > 100 + higher / 2 && x > 50 && x < 550);
+    const high = Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i)).filter(([x, y]) => y > 100 + higher / 2 && x > 50 && x < 550);
     lamps.dispose();
     return high.length;
   };
@@ -251,7 +323,7 @@ it("lights a road ridden there and back once wherever the way back's lamps would
   // The turn at every 1.5 m of a lamp's gap: at one of them a lamp of the way back falls midway between two.
   for (let long = 590; long < 613; long += 1.5) {
     const lamps = along(roadOf([[0, 0, 100], [long, 0, 100], [long, 3, 100], [0, 3, 100]]), "#ffd9a0");
-    const at = Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at).filter(([x]) => x > 60 && x < 540);
+    const at = Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i)).filter(([x]) => x > 60 && x < 540);
     let least = Infinity;
     for (let a = 0; a < at.length; a++) for (let b = a + 1; b < at.length; b++) least = Math.min(least, Math.hypot(at[a][0] - at[b][0], at[a][2] - at[b][2]));
     expect([long, least > 30]).toEqual([long, true]);
@@ -273,12 +345,12 @@ it("stands the lamps 90 m apart unless told otherwise: the road between them is 
   // of the gap (54 m), so neither is stood. (Within 27 m, as when lamps were 45 m apart, both would be.)
   const back = roadOf([[0, 0, 100], [300, 0, 100], [278.6, 80, 100], [10.1, -75, 100]]);
   const backed = lampsAlong(back, new RoadIndex(back), "#ffd9a0");
-  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at.map(Math.round));
+  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i).map(Math.round));
   expect(lit(backed)).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [296, 100, 15], [259, 100, 69]]);
 });
 
 it("counts as the same road one that runs along it, whichever way the two lie on the map (#533)", () => {
-  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => placed(parts(lamps)[2], i).at.map(Math.round));
+  const lit = (lamps: ReturnType<typeof lampsAlong>) => Array.from({ length: lamps.count }, (_, i) => poolAt(lamps, i).map(Math.round));
   const lampsOf = (points: [number, number, number][]) => {
     const road = roadOf(points);
     return lit(lampsAlong(road, new RoadIndex(road), "#ffd9a0"));
@@ -298,6 +370,6 @@ it("keeps the lamps of a road that crosses itself: the other pass's lamp by the 
   // near enough to be lit by it, were it this road's. It is not: both stand.
   const cross = roadOf([[0, 0, 100], [300, 0, 100], [220, 138.6, 100], [65, -129.9, 100]]);
   const crossed = lampsAlong(cross, new RoadIndex(cross), "#ffd9a0");
-  const lit = Array.from({ length: crossed.count }, (_, i) => placed(parts(crossed)[2], i).at.map(Math.round));
+  const lit = Array.from({ length: crossed.count }, (_, i) => poolAt(crossed, i).map(Math.round));
   expect(lit).toEqual([[45, 100, 0], [135, 100, 0], [225, 100, 0], [292, 100, 13], [248, 100, 91], [203, 100, 108], [158, 100, 30], [113, 100, -48]]);
 });
