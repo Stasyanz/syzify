@@ -23,6 +23,18 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   and the easiest is 11 km/h, not 8, so a steep climb asks more in it.
   A gear's number means another ratio than before.
 
+### Fixed
+
+- **Watch folders: auto-import takes the files that are already waiting.**
+  Turning "Auto-import new files" on now imports what the watch folders hold
+  and the vault does not, as "Import Now" does. A watch folder that is not
+  there when Syzify starts (on a watch or a drive plugged in later) is looked
+  for while the app runs: when it appears, it is watched, and its new files
+  are imported in auto mode or offered in the banner. Before, only a file
+  that arrived while the folder was being watched was noticed (#542).
+  As with "Import Now", an activity you deleted comes back if its file is
+  still in the folder.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added

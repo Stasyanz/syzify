@@ -87,7 +87,11 @@ export function WatchFolders() {
       queryClient.invalidateQueries({ queryKey: ["setting", "watch_auto_import"] });
     } catch (e) {
       addToast("error", t("settings.watch.autoImportFailed", { error: errorText(e) }));
+      return;
     }
+    // Turned on, it takes what is already waiting (#542): the watcher only
+    // reports a file that arrives while it watches.
+    if (next === "auto" && folders.length > 0 && !busy) await handleScan({ auto: true });
   }
 
   async function handlePreview() {
@@ -103,17 +107,18 @@ export function WatchFolders() {
     }
   }
 
-  async function handleScan() {
+  /** `auto`: started by the switch, not the button — quiet when nothing waits. */
+  async function handleScan({ auto = false } = {}) {
     const ops = useBusyStore.getState();
     ops.start("watchScan");
     setPreview(null);
     try {
       const result = await api.scanWatchFolders();
       if (result.import_result) {
-        const summary = formatImportSummary(result.import_result, {}, t);
+        const summary = formatImportSummary(result.import_result, { auto }, t);
         addToast(summary.level, summary.text);
         invalidateActivityData(queryClient);
-      } else {
+      } else if (!auto) {
         addToast("info", t("settings.watch.noNewFiles"));
       }
     } catch (e) {
@@ -147,7 +152,7 @@ export function WatchFolders() {
             {previewing ? t("settings.watch.scanning") : t("settings.watch.preview")}
           </button>
           <button
-            onClick={handleScan}
+            onClick={() => handleScan()}
             disabled={busy || nothingToScan}
             className="btn primary"
           >
@@ -194,7 +199,7 @@ export function WatchFolders() {
                 <div className="flex items-center gap-2">
                   {preview.new_files > 0 && (
                     <button
-                      onClick={handleScan}
+                      onClick={() => handleScan()}
                       disabled={busy}
                       className="btn primary !px-2.5 !py-1 !text-xs"
                     >

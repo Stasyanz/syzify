@@ -53,6 +53,7 @@ describe("WatchFolders", () => {
     vi.mocked(api.getWatchFolders).mockResolvedValue([garmin]);
     vi.mocked(api.getSetting).mockResolvedValue("ask");
     vi.mocked(api.restartWatcher).mockResolvedValue(undefined);
+    vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: [], import_result: null });
   });
   afterEach(() => {
     cleanup();
@@ -104,6 +105,9 @@ describe("WatchFolders", () => {
     await waitFor(() =>
       expect(useToastStore.getState().addToast).toHaveBeenCalledWith("error", expect.stringMatching(/auto-import.*db closed/)),
     );
+    // The switch did not turn on, so nothing is imported for it (#542).
+    await act(async () => {});
+    expect(api.scanWatchFolders).not.toHaveBeenCalled();
   });
 
   it("flips auto-import and re-reads the setting, ignoring a click before the value is known", async () => {
@@ -123,6 +127,71 @@ describe("WatchFolders", () => {
     // The invalidation refetches; the row follows the stored value.
     await waitFor(() => expect(screen.getByText(/imported right away/)).toBeTruthy());
     expect(screen.getByLabelText("Auto-import new files").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("takes what is already waiting when auto-import is turned on, and says nothing when nothing waits (#542)", async () => {
+    vi.mocked(api.setSetting).mockResolvedValue(undefined);
+    const imported = { imported: 2, skipped: 0, failed: [], monitoring_files: 0, monitoring_days: 0 } as unknown as ImportResult;
+    vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: ["/a/1.fit", "/a/2.fit"], import_result: imported });
+    renderIt();
+    qc.setQueryData(["activities"], []);
+    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Auto-import new files"));
+    await waitFor(() =>
+      expect(useToastStore.getState().addToast).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/^Auto-imported 2/)),
+    );
+    expect(api.scanWatchFolders).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryState(["activities"])?.isInvalidated).toBe(true);
+
+    // Turned off, nothing is scanned.
+    vi.mocked(api.getSetting).mockResolvedValue("auto");
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["setting", "watch_auto_import"] });
+    });
+    await waitFor(() => expect(screen.getByText(/imported right away/)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Auto-import new files"));
+    await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "ask"));
+    await act(async () => {});
+    expect(api.scanWatchFolders).toHaveBeenCalledTimes(1);
+
+    // Turned on with nothing waiting: a scan, and no "no new files" toast.
+    vi.mocked(api.getSetting).mockResolvedValue("ask");
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["setting", "watch_auto_import"] });
+    });
+    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: [], import_result: null });
+    vi.mocked(useToastStore.getState().addToast).mockClear();
+    fireEvent.click(screen.getByLabelText("Auto-import new files"));
+    await waitFor(() => expect(api.scanWatchFolders).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(useToastStore.getState().addToast).not.toHaveBeenCalled();
+  });
+
+  it("turns auto-import on without a scan when there is no folder, or a scan already runs (#542)", async () => {
+    vi.mocked(api.setSetting).mockResolvedValue(undefined);
+    vi.mocked(api.getWatchFolders).mockResolvedValue([]);
+    renderIt();
+    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Auto-import new files"));
+    await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "auto"));
+    await act(async () => {});
+    expect(api.scanWatchFolders).not.toHaveBeenCalled();
+    cleanup();
+
+    vi.mocked(api.getWatchFolders).mockResolvedValue([garmin]);
+    vi.mocked(api.scanWatchFolders).mockReturnValue(new Promise(() => {}));
+    renderIt();
+    await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Import Now/ }));
+    await waitFor(() => expect(api.scanWatchFolders).toHaveBeenCalledTimes(1));
+    vi.mocked(api.setSetting).mockClear();
+    fireEvent.click(screen.getByLabelText("Auto-import new files"));
+    await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "auto"));
+    await act(async () => {});
+    expect(api.scanWatchFolders).toHaveBeenCalledTimes(1);
   });
 
   it("previews what is new and imports it all through the scan", async () => {
