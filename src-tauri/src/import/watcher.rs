@@ -18,10 +18,11 @@ fn roots_there(paths: &[String]) -> HashSet<String> {
     paths.iter().filter(|p| Path::new(p).is_dir()).cloned().collect()
 }
 
-/// A path as the file system spells it, so that two spellings of one file
-/// compare equal (a volume's name in another case, a `..` on the way).
-fn real(path: &str) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+/// What a file is, however its path is spelled: the volume monitor and the
+/// folder dialog spell a device's folders in different case, and on Linux
+/// a canonical path keeps the spelling it was given.
+fn same_file(path: &str) -> String {
+    crate::import::volume_monitor::identity(Path::new(path))
 }
 
 /// One look at the watch folders (#542). A folder that was not there at
@@ -68,11 +69,11 @@ fn look_for_roots<R: tauri::Runtime, T>(
     if came.is_empty() {
         return;
     }
-    let theirs: HashSet<PathBuf> = monitored().iter().map(|f| real(f)).collect();
+    let theirs: HashSet<String> = monitored().iter().map(|f| same_file(f)).collect();
     for root in came {
         let walked = crate::import::pipeline::folder_files(Path::new(&root));
         let found = walked.unwrap_or_else(|e| (eprintln!("Cannot read watch folder {root}: {e}"), Vec::new()).1);
-        let ours: Vec<String> = found.into_iter().filter(|f| !theirs.contains(&real(f))).collect();
+        let ours: Vec<String> = found.into_iter().filter(|f| !theirs.contains(&same_file(f))).collect();
         let files = crate::import::catch_up::device_files_not_in_vault(&state, ours);
         if !files.is_empty() {
             let _ = app.emit("watch:files-detected", serde_json::json!({ "files": files }));
@@ -340,6 +341,14 @@ mod tests {
         std::fs::write(device.join("ride.gpx"), "ride").unwrap();
         std::fs::write(device.join("run.gpx"), "run").unwrap();
 
+        // A hard link stands in for a FAT folder's other spelling, which
+        // only Linux's vfat shows: one file, and no canonical path in common.
+        #[cfg(unix)]
+        let other_spelling = {
+            std::fs::hard_link(device.join("ride.gpx"), vault.join("linked.gpx")).unwrap();
+            vault.join("linked.gpx").to_str().unwrap().to_string()
+        };
+        #[cfg(not(unix))]
         let other_spelling = device.join("..").join("device").join("ride.gpx").to_str().unwrap().to_string();
         let monitored = move || vec![other_spelling.clone()];
         look_for_roots(app.handle(), &paths, &mut HashSet::new(), &weak, &monitored);

@@ -468,7 +468,7 @@ pub(crate) fn start_background_services(handle: &tauri::AppHandle) {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     import::volume_monitor::start_volume_monitor(handle.clone());
 
     let geo_handle = handle.clone();

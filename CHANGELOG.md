@@ -12,6 +12,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   tile of its own now. A multisport activity's legs show the heart rate the
   same way, and the share card can carry the maximum speed. The tiles wrap
   to a second row in a narrow window, and the elevation gain is the last.
+- **Linux: a watch or bike computer is noticed when it is plugged in**, as on
+  macOS (#542). Syzify looks at the volumes mounted for you under `/run/media`
+  and `/media`: a device that shows up there as a USB drive and is one Syzify
+  knows (a Garmin watch or Edge, for one) offers the workouts the vault does
+  not hold, with no watch folder to set up. A device that was plugged in
+  before Syzify started is offered at launch. A device that connects over
+  MTP and not as a drive, as many newer watches do, is not seen.
 
 ### Changed
 - Virtual gears have small steps at the top (#527). The 24 gears were spread
