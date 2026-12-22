@@ -40,7 +40,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   are imported in auto mode or offered in the banner. Before, only a file
   that arrived while the folder was being watched was noticed (#542).
   As with "Import Now", an activity you deleted comes back if its file is
-  still in the folder.
+  still in the folder. Turning the switch on says nothing when every file
+  there is already in the vault.
 
 ## [0.17.0] - 2026-12-17
 

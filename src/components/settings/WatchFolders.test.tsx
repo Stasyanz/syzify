@@ -169,6 +169,34 @@ describe("WatchFolders", () => {
     expect(useToastStore.getState().addToast).not.toHaveBeenCalled();
   });
 
+  it("says nothing when the switch finds only files the vault holds, and says so when one fails or is a monitoring file (#542)", async () => {
+    vi.mocked(api.setSetting).mockResolvedValue(undefined);
+    const result = (over: Partial<ImportResult>) =>
+      ({ imported: 0, skipped: 2, failed: [], monitoring_files: 0, monitoring_days: 0, ...over }) as unknown as ImportResult;
+    const turnOn = async (import_result: ImportResult) => {
+      cleanup();
+      vi.mocked(useToastStore.getState().addToast).mockClear();
+      vi.mocked(api.scanWatchFolders).mockClear();
+      vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: ["/a/1.fit", "/a/2.fit"], import_result });
+      renderIt();
+      await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+      await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
+      fireEvent.click(screen.getByLabelText("Auto-import new files"));
+      await waitFor(() => expect(api.scanWatchFolders).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      return vi.mocked(useToastStore.getState().addToast).mock.calls.length;
+    };
+    expect(await turnOn(result({}))).toBe(0);
+    expect(await turnOn(result({ failed: [{ path: "/a/1.fit", reason: "bad" }] }))).toBe(1);
+    expect(await turnOn(result({ monitoring_files: 1, monitoring_days: 1 }))).toBe(1);
+    expect(await turnOn(result({ imported: 1 }))).toBe(1);
+    // The button still says what it found.
+    vi.mocked(useToastStore.getState().addToast).mockClear();
+    vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: ["/a/1.fit"], import_result: result({}) });
+    fireEvent.click(screen.getByRole("button", { name: /Import Now/ }));
+    await waitFor(() => expect(useToastStore.getState().addToast).toHaveBeenCalledTimes(1));
+  });
+
   it("turns auto-import on without a scan when there is no folder, or a scan already runs (#542)", async () => {
     vi.mocked(api.setSetting).mockResolvedValue(undefined);
     vi.mocked(api.getWatchFolders).mockResolvedValue([]);

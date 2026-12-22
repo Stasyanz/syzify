@@ -107,18 +107,22 @@ export function WatchFolders() {
     }
   }
 
-  /** `auto`: started by the switch, not the button — quiet when nothing waits. */
+  /** `auto`: started by the switch, not the button — quiet when it took
+   * nothing and nothing failed: files the vault already holds are no news
+   * to somebody who only turned auto-import on. */
   async function handleScan({ auto = false } = {}) {
     const ops = useBusyStore.getState();
     ops.start("watchScan");
     setPreview(null);
     try {
       const result = await api.scanWatchFolders();
-      if (result.import_result) {
-        const summary = formatImportSummary(result.import_result, { auto }, t);
+      const took = result.import_result;
+      if (auto && !(took && (took.imported > 0 || took.monitoring_files > 0 || took.failed.length > 0))) return;
+      if (took) {
+        const summary = formatImportSummary(took, { auto }, t);
         addToast(summary.level, summary.text);
         invalidateActivityData(queryClient);
-      } else if (!auto) {
+      } else {
         addToast("info", t("settings.watch.noNewFiles"));
       }
     } catch (e) {
