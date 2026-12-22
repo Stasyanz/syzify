@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 
@@ -12,7 +12,14 @@ import { AppShell, railFor } from "./AppShell";
 import { useLanguageStore } from "../../lib/i18n";
 import { useThemeStore } from "../../lib/theme";
 
+// The rail without the indoor ride, whatever system runs the suite: the
+// test environment's own user agent names that system (Linux on CI).
+beforeEach(() => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+});
+
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   act(() => {
     useLanguageStore.getState().setPref("system");
