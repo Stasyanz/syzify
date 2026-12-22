@@ -2252,9 +2252,9 @@ mod tests {
         assert_eq!(connect("", None).unwrap_err().code, Some("training.noTrainer"));
         // A device on the stick, and no key for its network in this build
         // or the settings.
-        if ant_key(&app.state::<AppState>()).unwrap().is_none() {
-            assert_eq!(connect("ant:11:1", None).unwrap_err().code, Some("training.noAntKey"));
-            assert_eq!(connect("AA", Some("ant:120:2")).unwrap_err().code, Some("training.noAntKey"));
+        let keyless = ant_key(&app.state::<AppState>()).unwrap().is_none();
+        for (trainer, strap) in keyless.then_some([("ant:11:1", None), ("AA", Some("ant:120:2"))]).into_iter().flatten() {
+            assert_eq!(connect(trainer, strap).unwrap_err().code, Some("training.noAntKey"));
         }
         assert!(app.state::<TrainingState>().orders.lock().unwrap().is_none(), "no session was started");
     }
