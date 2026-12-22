@@ -177,12 +177,10 @@ pub(crate) fn hold_exit<R: Runtime>(app: &AppHandle<R>, code: Option<i32>, then:
 pub(crate) fn let_go_of_devices() {
     // Only where there is something to let go of: nothing is waited for
     // in the event loop elsewhere.
-    #[cfg(radios)]
-    if cfg!(target_os = "linux") {
-        tauri::async_runtime::block_on(async {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(6), crate::trainer::ble::driver::let_go()).await;
-        });
-    }
+    #[cfg(all(radios, target_os = "linux"))]
+    tauri::async_runtime::block_on(async {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(6), crate::trainer::ble::driver::let_go()).await;
+    });
 }
 
 /// `let_go_of_devices` when `exiting`: the event loop's one line, so that
