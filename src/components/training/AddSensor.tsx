@@ -6,6 +6,7 @@ import { errorText } from "../../lib/errors";
 import { useT, type Translator } from "../../lib/i18n";
 import { pedalAddresses } from "../../lib/training";
 import type { FoundDevice, SensorRole, TrainingLive } from "../../lib/types";
+import { stickText } from "./rideText";
 
 const ICONS: Record<SensorRole, LucideIcon> = { trainer: Bluetooth, pedals: Zap, strap: HeartPulse };
 
@@ -99,7 +100,7 @@ export function AddSensor({ live }: { live: TrainingLive }) {
       {(scan.data?.stick_in_session || onStick) && <p className="text-xs text-muted">{t("training.add.stickInSession")}</p>}
       {stick && (
         <p className="text-xs px-3 py-2 rounded-field bg-warn-soft">
-          {stick.kind === "in_use" ? t("training.setup.stickInUse") : t("training.setup.stickOther", { detail: stick.detail })}
+          {stickText(stick, t)}
         </p>
       )}
       <div>

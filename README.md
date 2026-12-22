@@ -162,6 +162,7 @@ xcode-select --install
 ```bash
 sudo apt update
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  pkg-config libdbus-1-dev \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 

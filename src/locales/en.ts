@@ -1118,6 +1118,8 @@ export const en = {
   "training.setup.stickInUse": "The ANT+ stick did not search: another app is using it (Zwift, Garmin Express). Close it and search again.",
   // {detail}: the stick's own words, English.
   "training.setup.stickOther": "The ANT+ stick did not search: {detail}",
+  "training.setup.stickNoAccess":
+    "The ANT+ stick did not search: Syzify may not use it. Install the udev rule (README, “ANT+ stick on Linux”), then unplug the stick and plug it in again.",
   "training.setup.noTrainer": "No trainer found: wake it by pedalling and search again.",
   "training.setup.none": "None",
   "training.setup.unnamed": "Unnamed device",
@@ -1156,6 +1158,8 @@ export const en = {
   "training.problem.adapterGone": "no Bluetooth adapter",
   "training.problem.stickGone": "no ANT+ stick, or it was unplugged",
   "training.problem.stickBusy": "another app is using the ANT+ stick",
+  "training.problem.stickDenied":
+    "Syzify may not use the ANT+ stick: install the udev rule and plug it in again",
   // {detail} is the Bluetooth library's own words.
   "training.problem.other": "not available: {detail}",
   "training.profile": "Profile:",
@@ -1510,6 +1514,8 @@ export const en = {
   "error.training.noBluetooth": "No Bluetooth adapter",
   "error.training.noStick": "No ANT+ stick is plugged in",
   "error.training.stickBusy": "Another app is using the ANT+ stick",
+  "error.training.stickDenied":
+    "Syzify may not use the ANT+ stick: install the udev rule and plug the stick in again",
   "error.training.noAntKey": "No ANT+ network key yet: enter it on the training screen",
   "error.training.badAntKey": "That is not the ANT+ network key",
   "error.training.journalLocked": "The ride is encrypted: unlock the vault first",

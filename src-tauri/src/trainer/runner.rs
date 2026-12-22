@@ -222,6 +222,7 @@ fn problem_of(reason: &LinkFailure) -> (LinkProblem, Option<String>) {
         LinkFailure::AdapterGone => (LinkProblem::AdapterGone, None),
         LinkFailure::StickGone => (LinkProblem::StickGone, None),
         LinkFailure::StickBusy => (LinkProblem::StickBusy, None),
+        LinkFailure::StickDenied => (LinkProblem::StickDenied, None),
         LinkFailure::Other(why) => (LinkProblem::Other, Some(why.clone())),
     }
 }
@@ -1736,6 +1737,7 @@ mod tests {
         assert_eq!(problem_of(&LinkFailure::AdapterGone), (LinkProblem::AdapterGone, None));
         assert_eq!(problem_of(&LinkFailure::StickGone), (LinkProblem::StickGone, None));
         assert_eq!(problem_of(&LinkFailure::StickBusy), (LinkProblem::StickBusy, None));
+        assert_eq!(problem_of(&LinkFailure::StickDenied), (LinkProblem::StickDenied, None));
         assert_eq!(problem_of(&LinkFailure::Other("boom".into())), (LinkProblem::Other, Some("boom".into())));
         let clock = SystemClock::new(Instant::now());
         clock.sleep(Duration::from_millis(1));

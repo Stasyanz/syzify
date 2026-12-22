@@ -66,7 +66,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libwebkit2gtk-4.1-dev build-essential curl wget file pkg-config libdbus-1-dev \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -118,6 +118,14 @@ jobs:
         run: |
           # Fail here rather than test in UTC, should the zone not apply.
           test "$(date +%z)" = "+0545"
+          # Indoor training's radios are on macOS and Linux; the branch of
+          # the systems without them (Windows) is built and tested here
+          # too, or it would first be compiled when a release is. First,
+          # and through llvm-cov only to share the dependencies it built:
+          # the run below starts clean and its report is this build's own
+          # (two builds of the crate do not add up to one report).
+          SYZIFY_RADIOS=0 cargo llvm-cov --manifest-path src-tauri/Cargo.toml \
+            --no-report -- commands::training
           cargo llvm-cov --manifest-path src-tauri/Cargo.toml \
             --lcov --output-path lcov.info
       - name: Upload coverage to Codecov

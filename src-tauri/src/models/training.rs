@@ -32,6 +32,8 @@ pub struct AntKeyStatus {
 pub enum StickProblem {
     /// Another app holds it (Zwift, Garmin Express).
     InUse,
+    /// The system keeps it from the user (Linux without the udev rule).
+    NoAccess,
     /// Anything else, in the stick's own words.
     Other { detail: String },
 }
@@ -117,6 +119,7 @@ pub enum LinkProblem {
     AdapterGone,
     StickGone,
     StickBusy,
+    StickDenied,
     Other,
 }
 

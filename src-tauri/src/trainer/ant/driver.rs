@@ -1,5 +1,5 @@
-//! Runs the ANT [`Machine`] against a USB stick (nusb, macOS only like the
-//! feature) and serves each channel as a [`TrainerLink`].
+//! Runs the ANT [`Machine`] against a USB stick (nusb, on the systems the
+//! feature has its radios on) and serves each channel as a [`TrainerLink`].
 //!
 //! One stick for the whole session: the devices picked over ANT+ get a
 //! channel each on it, and their links share one task. Thin on purpose: it
@@ -19,8 +19,8 @@ use crate::trainer::ble::inbox::{Command, Inbox};
 use crate::trainer::link::{Control, ControlId, ControlOutcome, Identity, LinkEvent, LinkFailure, SensorLink, TrainerLink};
 use crate::trainer::profile::TrainerProfile;
 
-const VENDOR: u16 = 0x0FCF;
-const PRODUCTS: [u16; 2] = [0x1008, 0x1009];
+use super::{STICK_PRODUCTS as PRODUCTS, STICK_VENDOR as VENDOR};
+
 const EP_OUT: u8 = 0x01;
 const EP_IN: u8 = 0x81;
 /// How often the machine is told that time passed (setup, answers).
@@ -35,9 +35,14 @@ fn open() -> Result<Option<nusb::Interface>, StickProblem> {
     else {
         return Ok(None);
     };
-    let device = info.open().map_err(other)?;
-    // Claimed by another process: an app that rides with it.
-    let iface = device.claim_interface(0).map_err(|_| StickProblem::InUse)?;
+    let device = info.open().map_err(|e| super::open_problem(&e, cfg!(target_os = "linux")))?;
+    // Linux's serial driver takes the stick as a ttyUSB the moment it is
+    // plugged in, and a plain claim would answer "busy" with no other app
+    // in sight (#359): there the kernel's driver is detached first, and
+    // nusb hands the stick back to it when the interface is let go, after
+    // every search and every ride. Elsewhere this is the plain claim.
+    // Refused all the same: another process rides with it.
+    let iface = device.detach_and_claim_interface(0).map_err(|_| StickProblem::InUse)?;
     Ok(Some(iface))
 }
 
@@ -150,8 +155,7 @@ async fn run(
     let reason = match open() {
         Ok(Some(iface)) => return ride(wanted, key, epoch, commands, events, iface).await,
         Ok(None) => LinkFailure::StickGone,
-        Err(StickProblem::InUse) => LinkFailure::StickBusy,
-        Err(StickProblem::Other { detail }) => LinkFailure::Other(detail),
+        Err(problem) => super::link_failure(problem),
     };
     for tx in &events {
         let _ = tx.send(LinkEvent::Failed { at: at(), reason: reason.clone() });

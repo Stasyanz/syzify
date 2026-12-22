@@ -38,6 +38,18 @@
       "../LICENSE-PLUGIN-EXCEPTION.md": "LICENSE-PLUGIN-EXCEPTION.md",
       "../LICENSE-ANT-KEY.md": "LICENSE-ANT-KEY.md"
     },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/udev/rules.d/70-syzify-ant.rules": "linux/70-syzify-ant.rules"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/udev/rules.d/70-syzify-ant.rules": "linux/70-syzify-ant.rules"
+        }
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

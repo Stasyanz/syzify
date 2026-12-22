@@ -177,6 +177,9 @@ pub enum LinkFailure {
     StickGone,
     /// Another app holds the ANT+ stick.
     StickBusy,
+    /// The system keeps the ANT+ stick from the user (Linux without the
+    /// udev rule).
+    StickDenied,
     /// Anything else, in the library's own words.
     Other(String),
 }

@@ -177,6 +177,11 @@ describe("AddSensor", () => {
     search();
     expect(await screen.findByText(/another app is using it/)).toBeTruthy();
     second.unmount();
+    scanned([strap], { stick: { kind: "no_access" } });
+    const third = renderIt(session("riding"));
+    search();
+    expect(await screen.findByText(/Syzify may not use it\. Install the udev rule/)).toBeTruthy();
+    third.unmount();
     scanned([strap], { stick: { kind: "other", detail: "no answer" } });
     renderIt(session("riding"));
     search();

@@ -6,6 +6,7 @@ import { errorText } from "../../lib/errors";
 import { useT } from "../../lib/i18n";
 import { ROLES, devicesFor, pedalAddresses } from "../../lib/training";
 import type { FoundDevice, SensorRole, StickProblem } from "../../lib/types";
+import { stickText } from "./rideText";
 
 type Picks = Record<SensorRole, string | null>;
 
@@ -97,7 +98,7 @@ export function DevicePicker() {
       {error != null && <p className="mt-2 text-sm text-danger">{errorText(error)}</p>}
       {stick && (
         <p className="mt-2 text-sm px-3 py-2 rounded-field bg-warn-soft">
-          {stick.kind === "in_use" ? t("training.setup.stickInUse") : t("training.setup.stickOther", { detail: stick.detail })}
+          {stickText(stick, t)}
         </p>
       )}
 

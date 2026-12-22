@@ -1,11 +1,23 @@
 import type { Translator } from "../../lib/i18n";
-import type { LinkStatus, SimLive } from "../../lib/types";
+import type { LinkStatus, SimLive, StickProblem } from "../../lib/types";
 import type { SatelliteRefusal } from "../../stores/rideViewStore";
 
 /** What the ride panel and the full-screen view (#408) both say of the ride. */
 
 export function roleText(role: LinkStatus["role"], t: Translator): string {
   return { trainer: t("training.role.trainer"), pedals: t("training.role.pedals"), strap: t("training.role.strap") }[role];
+}
+
+/** Why a stick that is plugged in did not search along. */
+export function stickText(stick: StickProblem, t: Translator): string {
+  switch (stick.kind) {
+    case "in_use":
+      return t("training.setup.stickInUse");
+    case "no_access":
+      return t("training.setup.stickNoAccess");
+    case "other":
+      return t("training.setup.stickOther", { detail: stick.detail });
+  }
 }
 
 export function linkText(link: LinkStatus, t: Translator): string {
@@ -28,6 +40,8 @@ export function linkText(link: LinkStatus, t: Translator): string {
           return t("training.problem.stickGone");
         case "stick_busy":
           return t("training.problem.stickBusy");
+        case "stick_denied":
+          return t("training.problem.stickDenied");
         default:
           return t("training.problem.other", { detail: link.detail ?? "" });
       }

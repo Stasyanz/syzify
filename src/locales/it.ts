@@ -1095,6 +1095,8 @@ export const it: Messages = {
   "training.setup.nothing": "Nessun dispositivo trovato. Pedala per svegliare i rulli, controlla che il Bluetooth sia attivo (o la chiavetta ANT+ inserita) e cerca di nuovo.",
   "training.setup.stickInUse": "La chiavetta ANT+ non ha cercato: la sta usando un'altra app (Zwift, Garmin Express). Chiudila e cerca di nuovo.",
   "training.setup.stickOther": "La chiavetta ANT+ non ha cercato: {detail}",
+  "training.setup.stickNoAccess":
+    "La chiavetta ANT+ non ha cercato: Syzify non può usarla. Installa la regola udev (README, «ANT+ stick on Linux»), poi scollega la chiavetta e ricollegala.",
   "training.setup.noTrainer": "Nessun rullo trovato: pedala per svegliarlo e cerca di nuovo.",
   "training.setup.none": "Nessuno",
   "training.setup.unnamed": "Dispositivo senza nome",
@@ -1132,6 +1134,8 @@ export const it: Messages = {
   "training.problem.adapterGone": "nessun adattatore Bluetooth",
   "training.problem.stickGone": "nessuna chiavetta ANT+, o è stata tolta",
   "training.problem.stickBusy": "la chiavetta ANT+ è usata da un'altra app",
+  "training.problem.stickDenied":
+    "Syzify non può usare la chiavetta ANT+: installa la regola udev e ricollega la chiavetta",
   "training.problem.other": "non disponibile: {detail}",
   "training.profile": "Profilo:",
   "training.corner.none": "Non collegato",
@@ -1352,6 +1356,8 @@ export const it: Messages = {
   "error.training.noBluetooth": "Nessun adattatore Bluetooth",
   "error.training.noStick": "Nessuna chiavetta ANT+ inserita",
   "error.training.stickBusy": "Un'altra app sta usando la chiavetta ANT+",
+  "error.training.stickDenied":
+    "Syzify non può usare la chiavetta ANT+: installa la regola udev e ricollega la chiavetta",
   "error.training.noAntKey": "Manca ancora la chiave di rete ANT+: inseriscila nella schermata dell'allenamento",
   "error.training.badAntKey": "Questa non è la chiave di rete ANT+",
   "error.training.journalLocked": "L'uscita è crittografata: prima sblocca l'archivio",

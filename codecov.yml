@@ -1,0 +1,9 @@
+# The drivers of the real radios: they run a state machine against a
+# Bluetooth adapter or an ANT+ stick, and nothing can test them without the
+# hardware. What they decide is in the machines and in pure functions
+# beside them, which are tested. (Until #359 the CI, which runs on Linux,
+# did not compile these files at all.)
+ignore:
+  - "src-tauri/src/trainer/ble/driver.rs"
+  - "src-tauri/src/trainer/ble/device_driver.rs"
+  - "src-tauri/src/trainer/ant/driver.rs"

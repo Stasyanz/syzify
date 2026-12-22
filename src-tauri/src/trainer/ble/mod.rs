@@ -20,7 +20,7 @@ pub mod inbox;
 pub mod machine;
 pub mod scan;
 
-#[cfg(target_os = "macos")]
+#[cfg(radios)]
 pub mod driver;
-#[cfg(target_os = "macos")]
+#[cfg(radios)]
 pub mod device_driver;

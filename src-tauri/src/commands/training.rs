@@ -66,7 +66,7 @@ struct Opened {
     stick: Vec<SensorRole>,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(radios, allow(dead_code))]
 fn unsupported() -> CommandError {
     CommandError::coded("training.unsupported", "Indoor training needs macOS")
 }
@@ -80,7 +80,7 @@ fn busy() -> CommandError {
 }
 
 /// Why Bluetooth could not be used, in words the user can act on.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 fn link_failure(failure: LinkFailure) -> CommandError {
     match failure {
         LinkFailure::PermissionDenied => CommandError::coded(
@@ -91,13 +91,14 @@ fn link_failure(failure: LinkFailure) -> CommandError {
         LinkFailure::AdapterGone => CommandError::coded("training.noBluetooth", "No Bluetooth adapter"),
         LinkFailure::StickGone => CommandError::coded("training.noStick", "No ANT+ stick is plugged in"),
         LinkFailure::StickBusy => CommandError::coded("training.stickBusy", "Another app is using the ANT+ stick"),
+        LinkFailure::StickDenied => CommandError::coded("training.stickDenied", "Syzify may not use the ANT+ stick: install the udev rule and plug the stick in again"),
         LinkFailure::Other(why) => why.into(),
     }
 }
 
 /// The devices to link: a trainer always (an empty address would search
 /// for ever), pedals and a strap when named.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 fn targets(trainer: String, pedals: Vec<String>, strap: Option<String>) -> Result<(String, Vec<String>, Option<String>), CommandError> {
     if trainer.trim().is_empty() {
         return Err(CommandError::coded("training.noTrainer", "Pick a trainer to ride with"));
@@ -314,7 +315,7 @@ async fn ask<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, order: impl FnOn
 /// What both radios found, by role (Bluetooth first within one), and why
 /// the stick did not search along. Bluetooth's failure stands only when
 /// ANT+ found nothing either.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 /// `held`: the open session holds the stick, which did not search (#430).
 fn merge_found(
     ble: Result<Vec<FoundDevice>, CommandError>,
@@ -346,7 +347,7 @@ type AntPlan = (Vec<Option<usize>>, Vec<crate::trainer::ant::machine::Wanted>);
 
 /// Which picked devices go over ANT+ (their addresses say so). A build
 /// without the network key has none to offer.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 fn ant_plan(picked: &[(SensorRole, &str)], has_key: bool) -> Result<AntPlan, CommandError> {
     use crate::trainer::ant::{discover::parse_address, machine::Wanted};
     let mut wanted = Vec::new();
@@ -375,7 +376,7 @@ fn ant_key(state: &AppState) -> Result<Option<[u8; 8]>, CommandError> {
 /// over Bluetooth and an ANT+ stick at once.
 #[tauri::command]
 pub async fn training_scan<R: Runtime>(seconds: Option<u32>, app: AppHandle<R>) -> Result<Found, CommandError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(radios)]
     {
         let window = std::time::Duration::from_secs(u64::from(seconds.unwrap_or(6).clamp(2, 20)));
         // A key that cannot be read is none: Bluetooth searches anyway. A
@@ -388,7 +389,7 @@ pub async fn training_scan<R: Runtime>(seconds: Option<u32>, app: AppHandle<R>) 
         );
         merge_found(ble.map_err(link_failure), ant, held)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(radios))]
     {
         let _ = (seconds, app);
         Err(unsupported())
@@ -411,7 +412,7 @@ pub async fn training_scan_plugin_devices<R: Runtime>(seconds: Option<u32>, app:
     if plugins.is_empty() {
         return Ok(Vec::new());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(radios)]
     {
         use crate::trainer::ble::device_machine::PluginFinder;
         let window = std::time::Duration::from_secs(u64::from(seconds.unwrap_or(6).clamp(2, 20)));
@@ -423,7 +424,7 @@ pub async fn training_scan_plugin_devices<R: Runtime>(seconds: Option<u32>, app:
             .map(|d| FoundPluginDevice { plugin_name: name_of(&d.plugin_id), plugin_id: d.plugin_id, address: d.address, name: d.name })
             .collect())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(radios))]
     {
         let _ = seconds;
         Err(unsupported())
@@ -446,14 +447,14 @@ pub fn training_add_plugin_device<R: Runtime>(plugin_id: String, address: String
     if address.is_empty() || address.len() > 128 {
         return Err(CommandError::coded("training.badDevice", "That is not a device address"));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(radios)]
     {
         add_device(&app, &plugin, &address)?;
         let state = app.state::<AppState>();
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         Ok(crate::plugins::devices::remember(&conn, &plugin.id, Some(&address))?)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(radios))]
     {
         let _ = plugin;
         Err(unsupported())
@@ -461,7 +462,7 @@ pub fn training_add_plugin_device<R: Runtime>(plugin_id: String, address: String
 }
 
 /// Starts the device's link and its plugin, and hands them to the ride.
-#[cfg(target_os = "macos")]
+#[cfg(radios)]
 fn add_device<R: Runtime>(app: &AppHandle<R>, plugin: &crate::plugins::devices::DevicePlugin, address: &str) -> Result<(), CommandError> {
     use crate::trainer::ble::device_driver::DeviceLink;
     use crate::trainer::plugin_device::PluginDevice;
@@ -472,7 +473,7 @@ fn add_device<R: Runtime>(app: &AppHandle<R>, plugin: &crate::plugins::devices::
 }
 
 /// The devices the device plugins were last given join a ride as it pairs.
-#[cfg(target_os = "macos")]
+#[cfg(radios)]
 fn add_remembered_devices<R: Runtime>(app: &AppHandle<R>) {
     let Ok(plugins) = device_plugins(app) else { return };
     for plugin in plugins {
@@ -545,7 +546,7 @@ pub fn training_connect<R: Runtime>(
     strap: Option<String>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(radios)]
     {
         use crate::trainer::ant::driver::{self as ant, AntLink};
         use crate::trainer::ble::driver::BleLink;
@@ -592,7 +593,7 @@ pub fn training_connect<R: Runtime>(
         add_remembered_devices(&app);
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(radios))]
     {
         targets(trainer, pedals, strap)?;
         ensure_free(&app)?;
@@ -647,7 +648,7 @@ fn release_stick(training: &TrainingState, role: SensorRole, epoch: Option<std::
 /// One link for a device joining the session: each address on the stick
 /// where the plan puts it, else over Bluetooth; a pair's two pedals summed
 /// into one power source.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 fn sensor_link(
     addresses: Vec<String>,
     (channels, wanted): AntPlan,
@@ -672,12 +673,12 @@ fn sensor_link(
 
 /// The links of a device joining the session: `(role, addresses, plan, key,
 /// epoch)`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 type Radios = fn(SensorRole, Vec<String>, AntPlan, Option<[u8; 8]>, std::time::Instant) -> Box<dyn SensorLink>;
 
 /// The radios: the stick's driver and Bluetooth, counting from the session's
 /// epoch.
-#[cfg(target_os = "macos")]
+#[cfg(radios)]
 fn radios(role: SensorRole, addresses: Vec<String>, plan: AntPlan, key: Option<[u8; 8]>, epoch: std::time::Instant) -> Box<dyn SensorLink> {
     use crate::trainer::ant::driver as ant;
     use crate::trainer::ble::driver::BleLink;
@@ -690,7 +691,7 @@ fn radios(role: SensorRole, addresses: Vec<String>, plan: AntPlan, key: Option<[
 
 /// Hands a device joining the session to it, its links started by `radios`
 /// (over ANT+ with `key`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(radios), allow(dead_code))]
 async fn add_sensor<R: Runtime>(
     app: &AppHandle<R>,
     role: SensorRole,
@@ -726,12 +727,12 @@ pub async fn training_remove_sensor<R: Runtime>(role: SensorRole, app: AppHandle
 #[tauri::command]
 pub async fn training_add_sensor<R: Runtime>(role: SensorRole, addresses: Vec<String>, app: AppHandle<R>) -> Result<(), CommandError> {
     let addresses = joining(role, addresses)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(radios)]
     {
         let key = ant_key(&app.state::<AppState>())?;
         add_sensor(&app, role, addresses, key, radios).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(radios))]
     {
         let _ = (addresses, app);
         Err(unsupported())
@@ -1376,6 +1377,7 @@ mod tests {
         assert_eq!(code(LinkFailure::AdapterGone), Some("training.noBluetooth"));
         assert_eq!(code(LinkFailure::StickGone), Some("training.noStick"));
         assert_eq!(code(LinkFailure::StickBusy), Some("training.stickBusy"));
+        assert_eq!(code(LinkFailure::StickDenied), Some("training.stickDenied"));
         assert_eq!(link_failure(LinkFailure::Other("boom".into())), CommandError::from("boom"));
         assert_eq!(unsupported().code, Some("training.unsupported"));
     }
@@ -1685,11 +1687,11 @@ mod tests {
             assert_eq!(training_add_plugin_device("com.dev".into(), bad, handle.clone()).unwrap_err().code, Some("training.badDevice"));
         }
         let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), handle.clone()).unwrap_err();
-        #[cfg(target_os = "macos")]
+        #[cfg(radios)]
         assert_eq!(no_ride.code, Some("training.none"), "no ride, no link started");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(radios))]
         assert_eq!(no_ride.code, Some("training.unsupported"));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(radios))]
         assert_eq!(block_on(training_scan_plugin_devices(Some(3), handle.clone())).unwrap_err().code, Some("training.unsupported"));
         let remembered = || {
             let state = app.state::<AppState>();
@@ -2054,7 +2056,7 @@ mod tests {
         let trainer = block_on(training_add_sensor(SensorRole::Trainer, strap(), handle.clone())).unwrap_err();
         assert_eq!(trainer.code, Some("training.trainerFixed"));
         // Off macOS a device that may join finds no radio to join by.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(radios))]
         assert_eq!(block_on(training_add_sensor(SensorRole::Strap, strap(), handle.clone())).unwrap_err().code, Some("training.unsupported"));
         assert!(stick_held(&app.state::<TrainingState>()), "a trainer refused leaves the stick as it was");
         let held = block_on(add_sensor(&handle, SensorRole::Strap, ant(), Some([1; 8]), fake_radios)).unwrap_err();
@@ -2237,8 +2239,28 @@ mod tests {
         assert!(locked.locked && !locked.sealed_elsewhere, "the vault is locked");
     }
 
-    /// Elsewhere than macOS there is nothing to scan or connect.
-    #[cfg(not(target_os = "macos"))]
+    /// What a connect refuses, it refuses before any radio is started.
+    #[cfg(radios)]
+    #[test]
+    fn a_connect_is_refused_before_any_radio_starts() {
+        // The CI's run without the radios must not be this build: were
+        // build.rs deaf to the switch, that run would pass on these tests.
+        assert_ne!(std::env::var("SYZIFY_RADIOS").as_deref(), Ok("0"), "build.rs did not hear SYZIFY_RADIOS");
+        let vault = ScratchDir::new("training_refused_early");
+        let app = app_at(&vault);
+        let connect = |trainer: &str, strap: Option<&str>| training_connect(trainer.into(), vec![], strap.map(Into::into), app.handle().clone());
+        assert_eq!(connect("", None).unwrap_err().code, Some("training.noTrainer"));
+        // A device on the stick, and no key for its network in this build
+        // or the settings.
+        if ant_key(&app.state::<AppState>()).unwrap().is_none() {
+            assert_eq!(connect("ant:11:1", None).unwrap_err().code, Some("training.noAntKey"));
+            assert_eq!(connect("AA", Some("ant:120:2")).unwrap_err().code, Some("training.noAntKey"));
+        }
+        assert!(app.state::<TrainingState>().orders.lock().unwrap().is_none(), "no session was started");
+    }
+
+    /// Where the radios are not (Windows) there is nothing to scan or connect.
+    #[cfg(not(radios))]
     #[test]
     fn other_systems_have_no_training() {
         let vault = ScratchDir::new("training_elsewhere");

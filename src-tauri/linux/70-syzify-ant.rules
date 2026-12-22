@@ -1,0 +1,16 @@
+# ANT+ USB sticks (Garmin/Dynastream ANTUSB2 and ANTUSB-m) for the user at
+# the seat: logind gives the active session access, no root and no group.
+#
+# The file's name must sort before 73-seat-late.rules, where udev turns the
+# uaccess tag into an access list: one named 99-… sets the tag too late and
+# nothing is granted.
+#
+# ID_MM_DEVICE_IGNORE keeps ModemManager from probing the serial port the
+# kernel makes of the stick each time the app lets it go.
+#
+# The .deb package installs it. By hand (the AppImage):
+#   sudo cp 70-syzify-ant.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+# then unplug the stick and plug it in again.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0fcf", ATTR{idProduct}=="1008", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0fcf", ATTR{idProduct}=="1009", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"

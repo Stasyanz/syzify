@@ -421,6 +421,10 @@ describe("Training before a session", () => {
     scanned([], { kind: "in_use" });
     fireEvent.click(screen.getByText("Search again"));
     expect(await screen.findByText(/another app is using it \(Zwift, Garmin Express\)/)).toBeTruthy();
+    // Linux without the udev rule: what to do, not the system's "permission denied".
+    scanned([], { kind: "no_access" });
+    fireEvent.click(screen.getByText("Search again"));
+    expect(await screen.findByText(/Syzify may not use it\. Install the udev rule/)).toBeTruthy();
     scanned([], { kind: "other", detail: "the ANT stick refused message 0x46 (code 0x28)" });
     fireEvent.click(screen.getByText("Search again"));
     expect(await screen.findByText("The ANT+ stick did not search: the ANT stick refused message 0x46 (code 0x28)")).toBeTruthy();
@@ -752,6 +756,10 @@ describe("Training while pairing", () => {
     renderPage();
     expect(screen.getByText("no ANT+ stick, or it was unplugged")).toBeTruthy();
     expect(screen.getByText("another app is using the ANT+ stick")).toBeTruthy();
+    cleanup();
+    hook.live = live({ phase: "pairing", links: [link({ state: "failed", problem: "stick_denied" })] });
+    renderPage();
+    expect(screen.getByText("Syzify may not use the ANT+ stick: install the udev rule and plug it in again")).toBeTruthy();
     cleanup();
     hook.live = live({ phase: "pairing", links: [link({ state: "failed", problem: "other", detail: "boom" })] });
     renderPage();

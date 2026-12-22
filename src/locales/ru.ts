@@ -1192,6 +1192,8 @@ export const ru: Messages = {
   "training.setup.nothing": "Ничего не найдено. Покрутите педали, чтобы разбудить станок, проверьте, что Bluetooth включён (или вставлен стик ANT+), и повторите поиск.",
   "training.setup.stickInUse": "Стик ANT+ не участвовал в поиске: им пользуется другая программа (Zwift, Garmin Express). Закройте её и повторите поиск.",
   "training.setup.stickOther": "Стик ANT+ не участвовал в поиске: {detail}",
+  "training.setup.stickNoAccess":
+    "Стик ANT+ не участвовал в поиске: у Syzify нет к нему доступа. Установите правило udev (README, «ANT+ stick on Linux»), затем выньте стик и вставьте снова.",
   "training.setup.noTrainer": "Станок не найден: покрутите педали и повторите поиск.",
   "training.setup.none": "Нет",
   "training.setup.unnamed": "Устройство без имени",
@@ -1229,6 +1231,8 @@ export const ru: Messages = {
   "training.problem.adapterGone": "нет адаптера Bluetooth",
   "training.problem.stickGone": "нет стика ANT+, или его вынули",
   "training.problem.stickBusy": "стиком ANT+ пользуется другая программа",
+  "training.problem.stickDenied":
+    "у Syzify нет доступа к стику ANT+: установите правило udev и вставьте стик заново",
   "training.problem.other": "недоступно: {detail}",
   "training.profile": "Профиль:",
   "training.corner.none": "Не подключено",
@@ -1449,6 +1453,8 @@ export const ru: Messages = {
   "error.training.noBluetooth": "Нет адаптера Bluetooth",
   "error.training.noStick": "Стик ANT+ не вставлен",
   "error.training.stickBusy": "Стиком ANT+ пользуется другая программа",
+  "error.training.stickDenied":
+    "У Syzify нет доступа к стику ANT+: установите правило udev и вставьте стик заново",
   "error.training.noAntKey": "Сетевой ключ ANT+ ещё не введён: укажите его на экране тренировки",
   "error.training.badAntKey": "Это не сетевой ключ ANT+",
   "error.training.journalLocked": "Заезд зашифрован: сначала разблокируйте хранилище",

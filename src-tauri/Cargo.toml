@@ -71,14 +71,16 @@ extism = "1"
 ed25519-dalek = "2"
 
 # Smart trainers, power pedals and heart rate straps over Bluetooth LE
-# (indoor training, #269). The feature is macOS only, and so are these:
-# Linux would need D-Bus and Windows its own WinRT stack for nothing.
-[target.'cfg(target_os = "macos")'.dependencies]
+# (indoor training, #269; Linux #359). The feature is on macOS and Linux,
+# and so are these (keep the list in step with build.rs's RADIO_SYSTEMS):
+# Windows would need its own WinRT stack for nothing. On Linux btleplug
+# speaks to BlueZ over D-Bus: libdbus-1-dev to build, libdbus-1 to run.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # Pinned: the driver steers around this version's traps (see
 # trainer/ble/machine.rs); a new one must be checked against them.
 btleplug = "=0.11.8"
 futures = "0.3"
-# ANT+ sticks over USB (IOKit, no libusb); the version the spike rode with.
+# ANT+ sticks over USB (IOKit or usbfs, no libusb); the version the spike rode with.
 nusb = "=0.1.14"
 
 # The SHA256 core stays optimized even in dev builds — password checks run

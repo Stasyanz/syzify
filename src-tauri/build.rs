@@ -12,7 +12,22 @@ fn stop(problem: &str) -> ! {
     std::process::exit(1);
 }
 
+/// The systems indoor training has its radios on (#269, #359): Bluetooth
+/// through CoreBluetooth or BlueZ, an ANT+ stick through IOKit or usbfs.
+/// The code asks `cfg(radios)`, so that a system more is one line here.
+const RADIO_SYSTEMS: [&str; 2] = ["macos", "linux"];
+
+/// Set to `0`, a build is made as on a system without them (Windows): the
+/// CI, which runs on Linux alone, tests that branch so.
+const RADIOS_VAR: &str = "SYZIFY_RADIOS";
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(radios)");
+    println!("cargo:rerun-if-env-changed={RADIOS_VAR}");
+    let off = std::env::var(RADIOS_VAR).is_ok_and(|v| v == "0");
+    if !off && RADIO_SYSTEMS.contains(&std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default().as_str()) {
+        println!("cargo:rustc-cfg=radios");
+    }
     // The ANT+ network key is given at build time, never kept in the
     // sources (only its hash, trainer/ant/key_rules.rs): a change of it is
     // a rebuild. A key that is not the key, or none in a release, stops the

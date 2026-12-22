@@ -19,6 +19,14 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   not hold, with no watch folder to set up. A device that was plugged in
   before Syzify started is offered at launch. A device that connects over
   MTP and not as a drive, as many newer watches do, is not seen.
+- Indoor training builds for Linux (#359): the Bluetooth and ANT+ radios are
+  compiled in there as on macOS (the Training section itself stays hidden on
+  Linux until the Bluetooth driver is fitted to it). An ANT+ stick is taken
+  from the kernel's serial driver, which otherwise holds it; the `.deb`
+  package installs a udev rule that gives the stick to the user at the
+  seat, and without it the app says to install the rule instead of
+  "permission denied". A ride keeps the machine from suspending
+  (`systemd-inhibit`). Building on Linux now needs `libdbus-1-dev`.
 
 ### Changed
 - Virtual gears have small steps at the top (#527). The 24 gears were spread

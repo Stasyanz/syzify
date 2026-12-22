@@ -1030,7 +1030,7 @@ export type SensorRole = "trainer" | "pedals" | "strap";
 
 /** A device that advertised during `training_scan`. */
 /** Why an ANT+ stick did not search along. */
-export type StickProblem = { kind: "in_use" } | { kind: "other"; detail: string };
+export type StickProblem = { kind: "in_use" } | { kind: "no_access" } | { kind: "other"; detail: string };
 
 /** What a search found, and why the stick did not search along. */
 export interface Found {
@@ -1069,7 +1069,7 @@ export interface FoundDevice {
 
 export type TrainingPhase = "pairing" | "riding" | "paused" | "finishing";
 export type LinkState = "searching" | "connected" | "lost" | "failed";
-export type LinkProblem = "permission_denied" | "radio_off" | "adapter_gone" | "stick_gone" | "stick_busy" | "other";
+export type LinkProblem = "permission_denied" | "radio_off" | "adapter_gone" | "stick_gone" | "stick_busy" | "stick_denied" | "other";
 
 export interface LinkStatus {
   role: SensorRole;
