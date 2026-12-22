@@ -170,11 +170,11 @@ describe("PluginDevices", () => {
   });
 
   it("says the last error, not an older one", async () => {
-    mocked.trainingScanPluginDevices.mockRejectedValue(commandError("training.unsupported", "Indoor training needs macOS"));
+    mocked.trainingScanPluginDevices.mockRejectedValue(commandError("training.unsupported", "Indoor training needs macOS or Linux"));
     mocked.trainingForgetPluginDevice.mockRejectedValue(commandError("training.noSession", "No training session"));
     renderIt([device()]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Indoor training needs macOS");
+    expect((await screen.findByRole("alert")).textContent).toBe("Indoor training needs macOS or Linux");
     fireEvent.click(screen.getByRole("button", { name: "Forget" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("No training session"));
     // And a scan again clears the forget's.
@@ -184,9 +184,9 @@ describe("PluginDevices", () => {
   });
 
   it("says a refusal", async () => {
-    mocked.trainingScanPluginDevices.mockRejectedValue(commandError("training.unsupported", "Indoor training needs macOS"));
+    mocked.trainingScanPluginDevices.mockRejectedValue(commandError("training.unsupported", "Indoor training needs macOS or Linux"));
     renderIt([]);
     fireEvent.click(await screen.findByRole("button", { name: "Find devices" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Indoor training needs macOS");
+    expect((await screen.findByRole("alert")).textContent).toBe("Indoor training needs macOS or Linux");
   });
 });

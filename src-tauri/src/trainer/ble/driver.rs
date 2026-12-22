@@ -1,5 +1,5 @@
 //! Runs a [`Machine`] against btleplug and serves it as a
-//! [`TrainerLink`] (macOS only, like the feature).
+//! [`TrainerLink`] (where the feature has its radios: macOS, Linux).
 //!
 //! Thin on purpose: it turns radio events into [`Input`]s and carries out
 //! [`Action`]s, and decides nothing; what the session sees goes through
@@ -12,7 +12,7 @@
 //!
 //! All links share one adapter. So **one device, one link**: two links
 //! that could pick the same device (two `Target::any(Trainer)`) would
-//! connect it twice in the same CoreBluetooth manager — trap 2 — and one's
+//! connect it twice in the same system manager — trap 2 — and one's
 //! disconnect would cut the other. The session engine names each device
 //! once.
 
@@ -98,12 +98,12 @@ fn radio_state(state: CentralState) -> RadioState {
     }
 }
 
-/// One adapter for the process: each one is a CoreBluetooth manager with a
-/// thread of its own that never ends.
+/// One adapter for the process: on macOS each one is a CoreBluetooth
+/// manager with a thread of its own that never ends.
 static ADAPTER: OnceCell<Adapter> = OnceCell::const_new();
 
 /// The adapter's single scan, shared by every link. Held until the order
-/// reached CoreBluetooth, so one link's stop cannot land after another's
+/// reached the system, so one link's stop cannot land after another's
 /// start.
 static SCANS: Mutex<Scans> = Mutex::const_new(Scans::new());
 
@@ -135,6 +135,7 @@ async fn run(
     events: mpsc::UnboundedSender<LinkEvent>,
 ) {
     let at = || epoch.elapsed();
+    let address = target.address.clone();
     let mut machine = Machine::new(target, at());
     let central = match adapter().await {
         Ok(c) => c,
@@ -159,11 +160,23 @@ async fn run(
     let first = machine.handle(at(), Input::Radio(state));
     radio.run(first).await;
     let mut tick = tokio::time::interval(TICK);
+    let mut ask_held = tokio::time::interval(HELD_EVERY);
+    ask_held.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         if !forward(&mut machine, &events) {
             break;
         }
         let actions = tokio::select! {
+            // Only while the link has no connection: the asking is the
+            // system's time, and a link that rides must not wait on it.
+            _ = ask_held.tick(), if !machine.is_connected() => {
+                let mut actions = Vec::new();
+                for (id, ad) in held(&radio.central, address.as_deref()).await {
+                    radio.ids.insert(ad.address.clone(), id);
+                    actions.extend(machine.handle(at(), Input::Advertised(ad)));
+                }
+                actions
+            },
             Some(event) = central_events.next() => match radio.input_from(event).await {
                 Some(input) => machine.handle(at(), input),
                 None => Vec::new(),
@@ -218,8 +231,89 @@ pub(super) fn advertiser(event: &CentralEvent) -> Option<&PeripheralId> {
 async fn advert(central: &Adapter, id: &PeripheralId) -> Option<Advert> {
     let p = central.peripheral(id).await.ok()?;
     let props = p.properties().await.ok().flatten()?;
-    let services = props.services.into_iter().filter_map(short).collect();
+    let services = super::discover::advertised(props.services.into_iter().filter_map(short).collect(), cfg!(target_os = "linux"));
     Some(Advert { address: id.to_string(), name: props.local_name, services })
+}
+
+/// The devices the links hold, to let go of when the app quits.
+static OURS: std::sync::Mutex<Vec<Peripheral>> = std::sync::Mutex::new(Vec::new());
+
+fn ours() -> std::sync::MutexGuard<'static, Vec<Peripheral>> {
+    OURS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Set once the app quits: no link connects any more. A link whose device
+/// was just let go of would otherwise find it again and connect, in the
+/// moment the app has left.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn quitting() -> bool {
+    QUITTING.load(Ordering::SeqCst)
+}
+
+/// A link connects `p`: it is one of ours, once however often it is
+/// connected again.
+pub(super) fn hold(p: &Peripheral) {
+    let mut ours = ours();
+    ours.retain(|held| held.id() != p.id());
+    ours.push(p.clone());
+}
+
+/// A link let go of `p` itself.
+pub(super) fn release(p: &Peripheral) {
+    ours().retain(|held| held.id() != p.id());
+}
+
+/// The app quits: every device a link still holds is let go of. BlueZ
+/// would keep the connections of an app that is gone, and a trainer held
+/// so is found by nothing else, another computer included, until the
+/// Bluetooth service lets it go (#359). CoreBluetooth drops them with the
+/// app. All at once: one that does not answer does not keep the others.
+pub async fn let_go() {
+    if cfg!(target_os = "linux") {
+        QUITTING.store(true, Ordering::SeqCst);
+        let held: Vec<Peripheral> = std::mem::take(&mut *ours());
+        futures::future::join_all(held.iter().map(|p| tokio::time::timeout(BOUNDED, p.disconnect()))).await;
+    }
+}
+
+/// How often a link that is looking asks for the devices the system
+/// already holds (see `held`).
+pub(super) const HELD_EVERY: Duration = Duration::from_secs(2);
+
+/// The devices the system holds connected, as if they advertised. BlueZ
+/// keeps a connection after the app that made it is gone (a quit while
+/// pairing, a crash), and a connected device advertises no more: without
+/// this the next session would look for it for ever (#359). CoreBluetooth
+/// drops an app's connections with the app, so elsewhere there is none.
+async fn held(central: &Adapter, only: Option<&str>) -> Vec<(PeripheralId, Advert)> {
+    let mut held = Vec::new();
+    for id in connected(central, only).await {
+        if let Ok(Some(ad)) = tokio::time::timeout(BOUNDED, advert(central, &id)).await {
+            held.push((id, ad));
+        }
+    }
+    held
+}
+
+/// The devices the system holds connected (Linux only), `only` the one at
+/// that address when given: a link asks about its own device and no
+/// other. Bounded like everything asked of the system.
+pub(super) async fn connected(central: &Adapter, only: Option<&str>) -> Vec<PeripheralId> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let ask = async {
+        let mut ids = Vec::new();
+        for p in central.peripherals().await.unwrap_or_default() {
+            let asked = only.is_none_or(|address| p.id().to_string() == address);
+            if asked && p.is_connected().await.unwrap_or(false) {
+                ids.push(p.id());
+            }
+        }
+        ids
+    };
+    tokio::time::timeout(BOUNDED, ask).await.unwrap_or_default()
 }
 
 /// Changes what one link looks for and tells the radio, all under the
@@ -228,9 +322,17 @@ pub(super) async fn scan_for(central: &Adapter, change: impl FnOnce(&mut Scans) 
     let mut scans = SCANS.lock().await;
     match change(&mut scans) {
         ScanOrder::Scan(services) => {
-            let services = services.into_iter().map(Uuid::from_u128).collect();
-            if let Err(e) = central.start_scan(ScanFilter { services }).await {
-                eprintln!("[ble] scan failed: {e}");
+            let filter = ScanFilter { services: services.into_iter().map(Uuid::from_u128).collect() };
+            // CoreBluetooth takes a new scan over the running one. BlueZ
+            // refuses it ("Operation already in progress") and goes on
+            // looking for the old services only, so a link that joined
+            // would never hear its device (#359): there the running scan
+            // is stopped and the new one started.
+            if central.start_scan(filter.clone()).await.is_err() {
+                let _ = central.stop_scan().await;
+                if let Err(e) = central.start_scan(filter).await {
+                    eprintln!("[ble] scan failed: {e}");
+                }
             }
         }
         ScanOrder::Stop => {
@@ -242,7 +344,8 @@ pub(super) async fn scan_for(central: &Adapter, change: impl FnOnce(&mut Scans) 
 
 /// Scans for trainers, power meters and straps for `window` and lists what
 /// advertised. Shares the scan with any running link. A device already
-/// linked does not advertise and is not listed.
+/// linked does not advertise and is not listed, unless the system holds it
+/// (see `held`).
 pub async fn find_devices(window: Duration) -> Result<Vec<Found>, LinkFailure> {
     let central = adapter().await?;
     let mut events = central.events().await.map_err(failure)?;
@@ -252,6 +355,9 @@ pub async fn find_devices(window: Duration) -> Result<Vec<Found>, LinkFailure> {
         scan_for(&central, |s| s.start(link, vec![gatt::full_uuid(service)])).await;
     }
     let mut found = Discovery::default();
+    for (_, ad) in held(&central, None).await {
+        found.saw(&ad);
+    }
     let deadline = tokio::time::Instant::now() + window;
     while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
         if let Some(id) = advertiser(&event) {
@@ -359,12 +465,14 @@ impl Radio {
     async fn connect(&mut self, address: String, conn: Conn) {
         self.conn = conn;
         let peripheral = match self.ids.get(&address) {
+            _ if quitting() => Err("the app is quitting".to_string()),
             Some(id) => self.central.peripheral(id).await.map_err(|e| e.to_string()),
             None => Err("never advertised".to_string()),
         };
         match peripheral {
             Ok(p) => {
                 self.peripheral = Some(p.clone());
+                hold(&p);
                 let inputs = self.inputs.clone();
                 tokio::spawn(async move {
                     let input = match p.connect().await {
@@ -389,6 +497,7 @@ impl Radio {
     /// returns.
     async fn disconnect(&mut self) {
         if let Some(p) = self.peripheral.take() {
+            release(&p);
             let _ = tokio::time::timeout(BOUNDED, p.disconnect()).await;
         }
     }

@@ -27,6 +27,19 @@ pub fn roles_of(ad: &Advert) -> Vec<Source> {
     roles
 }
 
+/// The services a device is taken to advertise, of those the system
+/// lists for it. BlueZ lists every service it ever found on a device it
+/// connected to, not only the advertised ones (`remembered`): a trainer
+/// that carries a heart rate service it has nothing to say on would be
+/// offered as a strap from its second search on (#359). There a trainer is
+/// a trainer only.
+pub fn advertised(mut services: Vec<u16>, remembered: bool) -> Vec<u16> {
+    if remembered && services.contains(&gatt::FITNESS_MACHINE) {
+        services.retain(|&s| s != gatt::HEART_RATE);
+    }
+    services
+}
+
 /// The services a discovery scans for.
 pub const SERVICES: [u16; 3] = [gatt::FITNESS_MACHINE, gatt::CYCLING_POWER, gatt::HEART_RATE];
 
@@ -118,6 +131,15 @@ mod tests {
 
     fn ad(address: &str, name: Option<&str>, services: &[u16]) -> Advert {
         Advert { address: address.into(), name: name.map(str::to_string), services: services.to_vec() }
+    }
+
+    #[test]
+    fn a_trainer_is_no_strap_where_the_system_remembers_its_services() {
+        let trainer = vec![gatt::FITNESS_MACHINE, gatt::CYCLING_POWER, gatt::HEART_RATE];
+        assert_eq!(advertised(trainer.clone(), true), vec![gatt::FITNESS_MACHINE, gatt::CYCLING_POWER]);
+        assert_eq!(advertised(trainer.clone(), false), trainer, "what it advertises itself is believed");
+        assert_eq!(advertised(vec![gatt::HEART_RATE], true), vec![gatt::HEART_RATE], "a strap stays one");
+        assert_eq!(advertised(vec![gatt::CYCLING_POWER, gatt::HEART_RATE], true), vec![gatt::CYCLING_POWER, gatt::HEART_RATE]);
     }
 
     #[test]

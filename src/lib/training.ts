@@ -10,9 +10,9 @@ export function powerZone(watts: number | null, ftp: number | null): number | nu
   return i < 0 ? 7 : i + 1;
 }
 
-/** Riding a trainer needs macOS (its Bluetooth link is macOS only). */
+/** Riding a trainer needs the radios, which are on macOS and Linux (#359). */
 export function trainingSupported(userAgent: string = navigator.userAgent): boolean {
-  return userAgent.includes("Mac");
+  return userAgent.includes("Mac") || userAgent.includes("Linux");
 }
 
 /** The highest ERG target (the backend's `MAX_TARGET`). */

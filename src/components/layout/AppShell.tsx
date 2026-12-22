@@ -44,7 +44,7 @@ const RAIL: RailItem[] = [
   { key: "training", icon: Bike, path: "/training" },
 ];
 
-/** Indoor training runs on macOS only (#273): the rail hides it elsewhere. */
+/** Indoor training runs on macOS and Linux (#273, #359): the rail hides it elsewhere. */
 export function railFor(mac: boolean): RailItem[] {
   return mac ? RAIL : RAIL.filter((item) => item.key !== "training");
 }

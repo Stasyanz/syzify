@@ -51,7 +51,7 @@ No account, no server, no telemetry.
   with five map styles and a local tile cache.
 - **Records and trends.** Personal bests per sport and distance, a training
   calendar and weekly volume, all computed locally.
-- **Indoor rides on a smart trainer** (macOS). Connect the trainer, power
+- **Indoor rides on a smart trainer** (macOS, Linux). Connect the trainer, power
   pedals and a heart rate strap over Bluetooth or an ANT+ USB stick, then ride
   free or in ERG mode: the trainer holds the watts you set, whatever your
   cadence, and with power pedals it holds them by the pedals' own watts. Zwift
@@ -128,6 +128,24 @@ and run it:
 sudo apt install ./Syzify-linux-x64.deb
 chmod +x Syzify-linux-x64.AppImage && ./Syzify-linux-x64.AppImage
 ```
+
+#### ANT+ stick on Linux
+
+Riding a trainer over Bluetooth needs nothing more. An ANT+ USB stick is
+root's on Linux until a udev rule gives it to you. The `.deb` installs the
+rule; unplug the stick and plug it in again after installing. With the
+AppImage, install the rule yourself: save
+[`70-syzify-ant.rules`](src-tauri/linux/70-syzify-ant.rules), then
+
+```bash
+sudo cp 70-syzify-ant.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+and plug the stick in again. Keep the file's name: a rule that sorts after
+`73-seat-late.rules` grants nothing. The rule relies on systemd's `uaccess`;
+on a system without it, give your user the device another way (a group and
+`MODE` in a rule of your own).
 
 ### First steps
 

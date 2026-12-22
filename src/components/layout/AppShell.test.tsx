@@ -34,7 +34,7 @@ const railTitles = (container: HTMLElement) =>
   Array.from(container.querySelectorAll(".rail .ri"), (el) => el.getAttribute("title"));
 
 describe("the rail", () => {
-  it("offers the indoor ride on macOS only (#273)", () => {
+  it("offers the indoor ride only where a trainer can be ridden (#273)", () => {
     expect(railFor(true).map((i) => i.key)).toContain("training");
     expect(railFor(false).map((i) => i.key)).not.toContain("training");
   });

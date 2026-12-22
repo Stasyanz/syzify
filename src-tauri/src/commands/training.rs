@@ -5,7 +5,7 @@
 //! hands it an order; one that has an answer waits for it off the async
 //! runtime. The thread holds `vault_flight` from the start of the ride to
 //! its end, so encryption, restore and relocation cannot change the vault
-//! under an open journal, and keeps the Mac awake. Live values reach the
+//! under an open journal, and keeps the computer awake. Live values reach the
 //! screen as `training:live` events (null once the session is over).
 
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ struct Opened {
 
 #[cfg_attr(radios, allow(dead_code))]
 fn unsupported() -> CommandError {
-    CommandError::coded("training.unsupported", "Indoor training needs macOS")
+    CommandError::coded("training.unsupported", "Indoor training needs macOS or Linux")
 }
 
 fn no_session() -> CommandError {
@@ -85,7 +85,7 @@ fn link_failure(failure: LinkFailure) -> CommandError {
     match failure {
         LinkFailure::PermissionDenied => CommandError::coded(
             "training.bluetoothDenied",
-            "Syzify may not use Bluetooth: allow it in System Settings → Privacy & Security → Bluetooth",
+            "Syzify may not use Bluetooth: allow it in the system's settings (on macOS: System Settings → Privacy & Security → Bluetooth)",
         ),
         LinkFailure::RadioOff => CommandError::coded("training.bluetoothOff", "Bluetooth is off"),
         LinkFailure::AdapterGone => CommandError::coded("training.noBluetooth", "No Bluetooth adapter"),
@@ -169,6 +169,28 @@ pub(crate) fn finish_before_exit<R: Runtime>(app: &AppHandle<R>, then: impl FnOn
 /// `prevent_exit` for it — and `restart_app` refuses under a ride anyway.
 pub(crate) fn hold_exit<R: Runtime>(app: &AppHandle<R>, code: Option<i32>, then: impl FnOnce() + Send + 'static) -> bool {
     code != Some(tauri::RESTART_EXIT_CODE) && finish_before_exit(app, then)
+}
+
+/// The app is about to exit: the devices its links still hold are let go
+/// of, where the system would keep them (see the driver's `let_go`). Not
+/// for long: a device that does not answer is left to the system.
+pub(crate) fn let_go_of_devices() {
+    // Only where there is something to let go of: nothing is waited for
+    // in the event loop elsewhere.
+    #[cfg(radios)]
+    if cfg!(target_os = "linux") {
+        tauri::async_runtime::block_on(async {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(6), crate::trainer::ble::driver::let_go()).await;
+        });
+    }
+}
+
+/// `let_go_of_devices` when `exiting`: the event loop's one line, so that
+/// what it decides is here.
+pub(crate) fn let_go_of_devices_at(exiting: bool) {
+    if exiting {
+        let_go_of_devices();
+    }
 }
 
 /// The app's side of a ride.
@@ -2055,7 +2077,7 @@ mod tests {
         assert_eq!(row.name.as_deref(), Some("Pedals ant:11:5+BLE-R 1"), "the left on the stick");
         let trainer = block_on(training_add_sensor(SensorRole::Trainer, strap(), handle.clone())).unwrap_err();
         assert_eq!(trainer.code, Some("training.trainerFixed"));
-        // Off macOS a device that may join finds no radio to join by.
+        // Where the radios are not, a device that may join finds none to join by.
         #[cfg(not(radios))]
         assert_eq!(block_on(training_add_sensor(SensorRole::Strap, strap(), handle.clone())).unwrap_err().code, Some("training.unsupported"));
         assert!(stick_held(&app.state::<TrainingState>()), "a trainer refused leaves the stick as it was");
@@ -2237,6 +2259,21 @@ mod tests {
         crate::crypto::write_vault_lock(&vault, &lock(true)).unwrap();
         let locked = one();
         assert!(locked.locked && !locked.sealed_elsewhere, "the vault is locked");
+    }
+
+    /// Devices are let go of at the exit and at no other event, and with
+    /// none held there is nothing to wait for. (On Linux the links connect
+    /// no more from here on in this process: no test connects a radio.)
+    #[test]
+    fn devices_are_let_go_of_at_the_exit_only() {
+        let started = Instant::now();
+        let_go_of_devices_at(false);
+        #[cfg(radios)]
+        assert!(!crate::trainer::ble::driver::quitting(), "another event lets go of nothing");
+        let_go_of_devices_at(true);
+        #[cfg(radios)]
+        assert_eq!(crate::trainer::ble::driver::quitting(), cfg!(target_os = "linux"));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     /// What a connect refuses, it refuses before any radio is started.

@@ -1,5 +1,20 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { en } from "../locales/en";
+import { ru } from "../locales/ru";
+import { it as it_ } from "../locales/it";
 import { describe, it, expect } from "vitest";
 import { canBegin, devicesFor, firstTarget, MAX_TARGET, pedalAddresses, powerZone, splitUnit, stepTarget, trainingSupported } from "./training";
+
+describe("the ANT+ stick's refusal on Linux", () => {
+  it("sends the user to a README section that is there, in every language", () => {
+    const readme = readFileSync(resolve(__dirname, "../../README.md"), "utf8");
+    expect(readme).toContain("#### ANT+ stick on Linux");
+    for (const dict of [en, ru, it_]) {
+      expect(dict["training.setup.stickNoAccess"]).toContain("ANT+ stick on Linux");
+    }
+  });
+});
 
 describe("ERG targets", () => {
   it("start at an easy effort and step within the range", () => {
@@ -39,8 +54,9 @@ describe("devices and the start", () => {
     { role: "strap", radio: "ble", address: "H", name: "HRM-Pro", other_side: null, lone_side: false },
   ];
 
-  it("rides on macOS only", () => {
+  it("rides on macOS and Linux", () => {
     expect(trainingSupported("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(true);
+    expect(trainingSupported("Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")).toBe(true);
     expect(trainingSupported("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(false);
     expect(typeof trainingSupported()).toBe("boolean");
   });

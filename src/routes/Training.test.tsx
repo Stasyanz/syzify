@@ -390,8 +390,8 @@ describe("Training before a session", () => {
     await waitFor(() => expect(mocked.trainingConnect).toHaveBeenCalledWith("T1", [], null));
   });
 
-  it("only finishes left-over rides elsewhere than macOS", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+  it("only finishes left-over rides where a trainer cannot be ridden", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
     mocked.trainingPending.mockResolvedValue([pending()]);
     renderPage();
     expect(await screen.findByText("Unfinished rides")).toBeTruthy();
@@ -646,7 +646,7 @@ describe("The devices in the corner", () => {
   });
 
   it("has no corner and no route where a trainer cannot be ridden", () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
     const { again } = renderPage();
     expect(screen.queryByRole("button", { name: /^Devices\./ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
@@ -813,7 +813,7 @@ describe("Training during the ride", () => {
     hook.live = live({ slept_s: 65, warnings: ["No space left on device"] });
     renderPage();
     expect(await screen.findByText(/Zones show once/)).toBeTruthy();
-    expect(screen.getByText(/The Mac slept for 1:05/)).toBeTruthy();
+    expect(screen.getByText(/The computer slept for 1:05/)).toBeTruthy();
     expect(screen.getByText(/No space left on device/)).toBeTruthy();
     cleanup();
     mocked.trainingFtp.mockResolvedValue(244);

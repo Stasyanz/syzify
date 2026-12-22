@@ -1153,7 +1153,7 @@ export const en = {
   "training.link.connected": "connected",
   // A drop is routine for some trainers: a quiet word, not an alarm.
   "training.link.lost": "reconnecting…",
-  "training.problem.permissionDenied": "Bluetooth not allowed: System Settings → Privacy & Security → Bluetooth",
+  "training.problem.permissionDenied": "Bluetooth not allowed: allow it for Syzify in the system's settings (on macOS: System Settings → Privacy & Security → Bluetooth)",
   "training.problem.radioOff": "Bluetooth is off",
   "training.problem.adapterGone": "no Bluetooth adapter",
   "training.problem.stickGone": "no ANT+ stick, or it was unplugged",
@@ -1196,7 +1196,7 @@ export const en = {
   // {watts} with its unit: what the trainer measures beside the pedals.
   "training.trainerWatts": "Trainer: {watts}",
   // {duration} like 1:05.
-  "training.slept": "The Mac slept for {duration}: that time is not in the ride.",
+  "training.slept": "The computer slept for {duration}: that time is not in the ride.",
   // {why} is the system's own words.
   "training.journalWarning": "The ride could not be written to disk ({why}). It goes on; after a crash its last seconds may be missing.",
   "training.finished.saved": "Ride saved.",
@@ -1365,7 +1365,7 @@ export const en = {
   "training.pending.unreadable": "Cannot be read: {why}",
   "training.pending.open": "Open the unfinished rides",
   "training.pending.sealedElsewhere": "Encrypted with another vault's key: it cannot be opened here.",
-  "training.unsupported": "Riding a trainer needs macOS. Rides left unfinished on a Mac can be finished or discarded here.",
+  "training.unsupported": "Riding a trainer needs macOS or Linux. Rides left unfinished there can be finished or discarded here.",
   "training.pending.discardTitle": "Discard this ride?",
   "training.pending.discardMessage": "It will be removed and cannot be brought back.",
   // Backend errors (#236): a command that refuses with a code is said by
@@ -1491,7 +1491,7 @@ export const en = {
   "error.updates.lookupFailed": "Update lookup failed: {detail}",
   "error.updates.installFailed": "Update install failed: {detail}",
   "error.updates.signedVersion": "This update is not the version it claims to be, so it was not installed. Download Syzify from its release page instead.",
-  "error.training.unsupported": "Indoor training needs macOS",
+  "error.training.unsupported": "Indoor training needs macOS or Linux",
   "error.training.none": "No trainer is connected",
   "error.training.busy": "A trainer is connected already",
   "error.training.trainerFixed": "The trainer is not changed in a session: disconnect first",
@@ -1509,7 +1509,7 @@ export const en = {
   "error.training.noSuchWorkout": "That workout is not in the folder",
   "error.training.workoutBroken": "That workout cannot be ridden any more",
   "error.training.noFtpForWorkout": "A workout needs an FTP, and none was found in your rides",
-  "error.training.bluetoothDenied": "Syzify may not use Bluetooth: allow it in System Settings → Privacy & Security → Bluetooth",
+  "error.training.bluetoothDenied": "Syzify may not use Bluetooth: allow it in the system's settings (on macOS: System Settings → Privacy & Security → Bluetooth)",
   "error.training.bluetoothOff": "Bluetooth is off",
   "error.training.noBluetooth": "No Bluetooth adapter",
   "error.training.noStick": "No ANT+ stick is plugged in",

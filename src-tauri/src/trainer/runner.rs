@@ -282,6 +282,14 @@ impl View {
     fn absorb(&mut self, tick: Tick) {
         for (role, event) in tick.events {
             let Some(link) = self.link(role) else { continue };
+            // The comings and goings of each device, for the log.
+            match &event {
+                LinkEvent::Connected { at } => eprintln!("[training] {role:?} connected at {:.1} s", at.as_secs_f32()),
+                LinkEvent::Lost { at } => eprintln!("[training] {role:?} lost at {:.1} s", at.as_secs_f32()),
+                LinkEvent::Back { at, outage } => eprintln!("[training] {role:?} back at {:.1} s, after {:.1} s", at.as_secs_f32(), outage.as_secs_f32()),
+                LinkEvent::Failed { at, reason } => eprintln!("[training] {role:?} failed at {:.1} s: {reason:?}", at.as_secs_f32()),
+                _ => {}
+            }
             match event {
                 LinkEvent::Connected { .. } | LinkEvent::Back { .. } => link.state = LinkState::Connected,
                 LinkEvent::Lost { .. } => link.state = LinkState::Lost,

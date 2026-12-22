@@ -124,7 +124,7 @@ describe("RideCourse", () => {
   });
 
   it("is not there where a trainer cannot be ridden, and does not ask about the session", () => {
-    agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15");
+    agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
     // Asked, it would be found held.
     live.now = session("riding");
     show();

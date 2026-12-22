@@ -805,6 +805,8 @@ pub fn run() {
         .run(|app, event| {
             // Cmd+Q or the last window closed under an indoor ride: finish
             // the ride first (the trainer let go, the ride saved), then quit.
+            // The app exits: the Bluetooth devices still held are let go of (Linux keeps them otherwise, #359).
+            commands::training::let_go_of_devices_at(matches!(event, tauri::RunEvent::Exit));
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 let handle = app.clone();
                 if commands::training::hold_exit(app, code, move || handle.exit(0)) {

@@ -1,5 +1,5 @@
 //! Runs a device plugin's [`DeviceMachine`] against btleplug and serves it
-//! as a [`DeviceRadio`] (macOS only, like the trainers' driver).
+//! as a [`DeviceRadio`] (where the trainers' driver runs: macOS, Linux).
 //!
 //! Thin, as the trainers' driver: radio events become [`Input`]s, the
 //! machine's [`Action`]s are carried out, and nothing is decided here. It
@@ -44,7 +44,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::device_machine::{Action, Conn, DeviceAdvert, DeviceMachine, Found, Input, PluginDevice as FoundDevice, PluginFinder, RadioState, Status};
-use super::driver::{adapter, advertiser, failure, scan_for, BOUNDED, NEXT_LINK, TICK};
+use super::driver::{adapter, advertiser, connected, failure, hold, quitting, release, scan_for, BOUNDED, HELD_EVERY, NEXT_LINK, TICK};
 use crate::trainer::link::LinkFailure;
 use crate::plugins::device::{DeviceEvent, Write};
 use crate::trainer::plugin_device::DeviceRadio;
@@ -67,7 +67,7 @@ impl DeviceLink {
         let (events_tx, events) = mpsc::unbounded_channel();
         let (writes, writes_rx) = mpsc::unbounded_channel();
         let shown: Shown = Arc::new(StdMutex::new((Status::Waiting, None)));
-        tauri::async_runtime::spawn(run(DeviceMachine::new(address, services, epoch.elapsed()), epoch, writes_rx, events_tx, shown.clone()));
+        tauri::async_runtime::spawn(run(DeviceMachine::new(address.clone(), services, epoch.elapsed()), address, epoch, writes_rx, events_tx, shown.clone()));
         DeviceLink { events, writes, shown }
     }
 }
@@ -128,6 +128,7 @@ async fn advert(central: &Adapter, id: &PeripheralId) -> Option<DeviceAdvert> {
 
 async fn run(
     mut machine: DeviceMachine,
+    address: String,
     epoch: Instant,
     mut writes: mpsc::UnboundedReceiver<Write>,
     events: mpsc::UnboundedSender<DeviceEvent>,
@@ -172,8 +173,22 @@ async fn run(
     radio.run(first).await;
     show(&mut machine);
     let mut tick = tokio::time::interval(TICK);
+    let mut ask_held = tokio::time::interval(HELD_EVERY);
+    ask_held.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let actions = tokio::select! {
+            // The device the system still holds connected does not
+            // advertise (see the trainers' driver, `held`).
+            _ = ask_held.tick(), if !machine.needs_disconnect() => {
+                let mut actions = Vec::new();
+                for id in connected(&radio.central, Some(&address)).await {
+                    if let Ok(Some(ad)) = tokio::time::timeout(BOUNDED, advert(&radio.central, &id)).await {
+                        radio.ids.insert(ad.address.clone(), id);
+                        actions.extend(machine.handle(at(), Input::Advertised(ad)));
+                    }
+                }
+                actions
+            },
             Some(event) = central_events.next() => match radio.input_from(event).await {
                 Some(input) => machine.handle(at(), input),
                 None => Vec::new(),
@@ -322,12 +337,15 @@ impl Radio {
         self.end_connection();
         self.conn = conn;
         let peripheral = match self.ids.get(&address) {
+            // The app is quitting: what it let go of is not taken again.
+            _ if quitting() => None,
             Some(id) => self.central.peripheral(id).await.ok(),
             None => None,
         };
         match peripheral {
             Some(p) => {
                 self.peripheral = Some(p.clone());
+                hold(&p);
                 self.queue = Some(queue(p.clone(), conn, self.inputs.clone(), self.subscribed.clone(), self.current.clone()));
                 let inputs = self.inputs.clone();
                 tokio::spawn(async move {
@@ -349,6 +367,7 @@ impl Radio {
         self.current.store(0, Ordering::SeqCst);
         self.end_connection();
         if let Some(p) = self.peripheral.take() {
+            release(&p);
             let _ = tokio::time::timeout(BOUNDED, p.disconnect()).await;
         }
     }
