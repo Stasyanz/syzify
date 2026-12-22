@@ -84,7 +84,7 @@ export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
 
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.devices.title")}>
-      <span className="text-xs uppercase tracking-wide text-faint">{t("training.devices.title")}</span>
+      <span className="text-xs text-faint">{t("training.devices.title")}</span>
       {devices.map((d) => (
         <div key={d.plugin_id} className="flex items-start justify-between gap-3" data-status={d.status}>
           <div className="flex flex-col gap-0.5 min-w-0">

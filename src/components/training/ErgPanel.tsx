@@ -103,7 +103,7 @@ export function ErgPanel({ live, ftp }: { live: TrainingLive; ftp: number | null
     return (
       <section className="dash-card flex flex-col gap-2 text-center" aria-label={t("training.erg.title")}>
         <div className="flex flex-wrap items-center justify-center gap-3">
-          <span className="text-xs uppercase tracking-wide text-faint">{t("training.erg.title")}</span>
+          <span className="text-xs text-faint">{t("training.erg.title")}</span>
           {following && (
             <button className={button} disabled={set.isPending} onClick={off}>
               {t("training.workout.stop")}
@@ -125,7 +125,7 @@ export function ErgPanel({ live, ftp }: { live: TrainingLive; ftp: number | null
   return (
     <section className="dash-card flex flex-col gap-2 text-center" aria-label={t("training.erg.title")}>
       <div className="flex flex-wrap items-center justify-center gap-3">
-        <span className="text-xs uppercase tracking-wide text-faint">{t("training.erg.title")}</span>
+        <span className="text-xs text-faint">{t("training.erg.title")}</span>
         {following ? (
           <>
             <span className="text-2xl font-bold tabular-nums" aria-label={t("training.erg.target")}>

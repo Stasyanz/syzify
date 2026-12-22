@@ -13,7 +13,20 @@ interface HintProps {
  */
 export function Hint({ text }: HintProps) {
   return (
-    <span className="hint" tabIndex={0} role="note" aria-label={text} data-tip={text}>
+    <span
+      className="hint"
+      tabIndex={0}
+      role="note"
+      aria-label={text}
+      data-tip={text}
+      // A click does not leave the focus here: the popup of a focused hint
+      // comes back at the next key pressed, and in a ride the keys shift
+      // gears. Tab still reaches it, and Esc lets it go.
+      onMouseDown={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") e.currentTarget.blur();
+      }}
+    >
       <Info size={13} aria-hidden="true" />
     </span>
   );

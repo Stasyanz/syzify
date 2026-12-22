@@ -13,6 +13,7 @@ import { Select } from "../ui/Select";
 import { Toggle } from "../ui/Toggle";
 import { CourseMap } from "./CourseMap";
 import { CourseProfile } from "./CourseProfile";
+import { Hint } from "../ui/Hint";
 
 /** The shortest ride between start and finish, m (the backend's `MIN_COURSE_M`). */
 export const MIN_RIDE_M = 100;
@@ -171,7 +172,10 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.course.title")}>
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs uppercase tracking-wide text-faint">{t("training.course.title")}</span>
+        <span className="text-xs text-faint">
+          {t("training.course.title")}
+          {source == null && <Hint text={t("training.course.hint")} />}
+        </span>
         {source && (
           <button className={BUTTON} onClick={() => pickSource(null)}>
             {t("training.course.another")}
@@ -181,7 +185,6 @@ export function CoursePicker({ pairing }: { pairing: boolean }) {
 
       {source == null && (
         <>
-          <p className="text-sm text-muted">{t("training.course.hint")}</p>
           <div className="flex flex-wrap gap-2">
             <input
               type="search"

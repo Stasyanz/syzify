@@ -35,7 +35,10 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   goes over the network stay on the page. The popup at "Auto-import new
   files" now also says, while the switch is still off, that turning it on
   imports what the folders already hold and that an activity you deleted
-  comes back if its file is still there.
+  comes back if its file is still there. The same for the explanations in
+  Training: virtual gears and trainer difficulty in the route panel, the
+  route and workout pickers, the unfinished rides. The titles of the blocks
+  in Training are set in ordinary letters, not capitals.
 
 ### Fixed
 

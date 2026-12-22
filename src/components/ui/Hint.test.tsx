@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Hint } from "./Hint";
 
 afterEach(cleanup);
@@ -21,5 +21,18 @@ describe("Hint", () => {
     // Reachable from the keyboard, where the popup opens on focus.
     expect(hint.tabIndex).toBe(0);
     expect(hint.classList.contains("hint")).toBe(true);
+  });
+
+  it("takes no focus from a click, and gives up the one Tab gave it at Esc", () => {
+    render(<Hint text="Shift as on the road" />);
+    const hint = screen.getByRole("note");
+    // fireEvent answers false when the default was prevented.
+    expect(fireEvent.mouseDown(hint)).toBe(false);
+    hint.focus();
+    expect(document.activeElement).toBe(hint);
+    fireEvent.keyDown(hint, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(hint);
+    fireEvent.keyDown(hint, { key: "Escape" });
+    expect(document.activeElement).not.toBe(hint);
   });
 });

@@ -14,6 +14,7 @@ import { RideMap } from "./RideMap";
 import { simStateText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
 import { CourseProfile } from "./CourseProfile";
+import { Hint } from "../ui/Hint";
 
 /** The slider sends the difficulty this long after it stops, ms. */
 const SEND_AFTER_MS = 300;
@@ -120,7 +121,7 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
   }, [refusal, setRefusal]);
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.sim.title")}>
-      <span className="text-xs uppercase tracking-wide text-faint">{t("training.sim.title")}</span>
+      <span className="text-xs text-faint">{t("training.sim.title")}</span>
       {state && (
         <p className={`text-sm ${sim.state === "finished" ? "font-medium" : "text-muted"}`} role="status">
           {state}
@@ -163,7 +164,10 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
       </dl>
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-sm font-medium">{t("training.sim.gears")}</span>
+          <span className="text-sm font-medium">
+            {t("training.sim.gears")}
+            <Hint text={t("training.sim.gearsHint")} />
+          </span>
           <Toggle on={gearsWanted} onToggle={() => setGearsWanted(!gearsWanted)} ariaLabel={t("training.sim.gears")} />
         </div>
         {sim.gears && (
@@ -200,10 +204,14 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
             </button>
           </div>
         )}
-        <span className="text-xs text-muted">{t("training.sim.gearsHint")}</span>
       </div>
-      <label className="flex flex-col gap-1 text-xs text-muted">
-        {t("training.sim.difficulty", { pct: formatPercent(difficulty, 0) })}
+      {/* The slider is named by its aria-label; a <label> here would only
+          make a click on the hint focus the slider. */}
+      <div className="flex flex-col gap-1 text-xs text-muted">
+        <span>
+          {t("training.sim.difficulty", { pct: formatPercent(difficulty, 0) })}
+          <Hint text={t("training.sim.difficultyHint")} />
+        </span>
         <input
           type="range"
           min={0}
@@ -213,8 +221,7 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
           onChange={(e) => setDifficulty(Number(e.target.value))}
           aria-label={t("training.sim.difficultyLabel")}
         />
-        <span>{t("training.sim.difficultyHint")}</span>
-      </label>
+      </div>
       <div className="flex justify-center">
         <button
           className="px-3 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"

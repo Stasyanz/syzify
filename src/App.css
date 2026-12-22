@@ -554,6 +554,10 @@ body {
   padding: 7px 10px;
   white-space: normal;
   text-align: left;
+  /* Its own letters, whatever the title it stands in is set in (small
+     caps, wide spacing). */
+  text-transform: none;
+  letter-spacing: 0.01em;
   font-weight: 500;
   line-height: 1.45;
 }

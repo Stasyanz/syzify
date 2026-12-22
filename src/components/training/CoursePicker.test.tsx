@@ -147,6 +147,9 @@ describe("CoursePicker", () => {
   it("finds a ride, draws it, moves its start and finish and rides it on the chosen bike", async () => {
     renderPicker();
     await screen.findByText("Col du Galibier");
+    // What riding a route is, behind the title's "i" while one is being picked.
+    const about = { name: /Ride one of your rides, or a route you planned as GPX/ };
+    expect(screen.getByRole("note", about).parentElement?.textContent).toBe("Ride a route");
     expect(screen.getByText(/Valloire · 18\.00 km · ↑ 1,?200 m/)).toBeTruthy();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search your rides" }), { target: { value: " galib " } });
     await waitFor(() => expect(mocked.trainingCourseCandidates).toHaveBeenLastCalledWith("galib"));
@@ -174,6 +177,7 @@ describe("CoursePicker", () => {
 
     // Another route: back to the list, and the next one from its start to
     // its end, not this one's window.
+    expect(screen.queryByRole("note", about)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Another route" }));
     expect(await screen.findByRole("searchbox")).toBeTruthy();
     mocked.trainingCourse.mockResolvedValue(preview({ total_m: 3_005 }));

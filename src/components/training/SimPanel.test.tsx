@@ -99,6 +99,13 @@ describe("SimPanel", () => {
     expect(screen.getByText("18.0 km/h")).toBeTruthy();
     expect(screen.getByText("700 m")).toBeTruthy();
     expect(screen.getByText("Trainer difficulty: 50%")).toBeTruthy();
+    // What each is, behind its "i"; the slider and the switch keep their names.
+    expect(screen.getAllByRole("note").map((n) => [n.parentElement?.textContent, n.getAttribute("aria-label")])).toEqual([
+      ["Virtual gears", "For a trainer with a single cog: shift as on the road. ← →, + − or a presentation clicker's Page Up / Page Down shift too."],
+      ["Trainer difficulty: 50%", "The share of each grade the trainer makes you feel; your speed takes it whole."],
+    ]);
+    expect(screen.getByRole("slider", { name: "Trainer difficulty" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Virtual gears" })).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
 

@@ -7,6 +7,7 @@ import { confirmDialog } from "../../stores/confirmStore";
 import { useToastStore } from "../../stores/toastStore";
 import type { PendingRide } from "../../lib/types";
 import { useFinished } from "./useFinished";
+import { Hint } from "../ui/Hint";
 
 /** Rides a crash or a closed app cut short: finish one into the library or
  * throw it away. Shown only when there are any. */
@@ -47,8 +48,11 @@ export function PendingRides() {
   const busy = finish.isPending || discard.isPending;
   return (
     <section className="dash-card" aria-label={t("training.pending.title")}>
-      <h3 className="!mt-0 text-sm font-bold">{t("training.pending.title")}</h3>
-      <p className="text-sm text-muted">{t("training.pending.intro")}</p>
+      {/* Beside the heading, not in it: its words would join the heading's name. */}
+      <div className="flex items-center">
+        <h3 className="!m-0 text-sm font-bold">{t("training.pending.title")}</h3>
+        <Hint text={t("training.pending.intro")} />
+      </div>
       <ul className="mt-2 flex flex-col gap-2">
         {pending.map((ride) => {
           const when = formatDateTime(new Date(ride.start_unix * 1000), { dateStyle: "medium", timeStyle: "short" });

@@ -5,6 +5,7 @@ import { errorText } from "../../lib/errors";
 import { formatDuration } from "../../lib/format";
 import { useT, type Translator } from "../../lib/i18n";
 import type { WorkoutFile, WorkoutNote, WorkoutProblem, WorkoutSegment } from "../../lib/types";
+import { Hint } from "../ui/Hint";
 
 function problemText(problem: WorkoutProblem, t: Translator): string {
   switch (problem.kind) {
@@ -113,7 +114,10 @@ export function WorkoutPicker({ ftp }: { ftp: number | null }) {
   return (
     <section className="dash-card flex flex-col gap-2" aria-label={t("training.workouts.title")}>
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs uppercase tracking-wide text-faint">{t("training.workouts.title")}</span>
+        <span className="text-xs text-faint">
+          {t("training.workouts.title")}
+          <Hint text={t("training.workouts.hint")} />
+        </span>
         {list.dir && (
           <span className="text-xs text-muted truncate" translate="no">
             {list.dir}
@@ -123,7 +127,6 @@ export function WorkoutPicker({ ftp }: { ftp: number | null }) {
           {list.dir ? t("training.workouts.changeFolder") : t("training.workouts.pickFolder")}
         </button>
       </div>
-      {!list.dir && <p className="text-sm text-muted">{t("training.workouts.hint")}</p>}
       {list.missing && <p className="text-sm">{t("training.workouts.missing")}</p>}
       {list.dir && !list.missing && list.workouts.length === 0 && (
         <p className="text-sm text-muted">{t("training.workouts.empty")}</p>

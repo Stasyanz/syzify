@@ -208,6 +208,10 @@ describe("Training before a session", () => {
     ]);
     renderPage();
     expect(await screen.findByText("Unfinished rides")).toBeTruthy();
+    expect(screen.getByRole("note", { name: /A crash or a closed app cut these rides short/ }).parentElement?.textContent).toBe("Unfinished rides");
+    // The heading is called by its own words alone, and they are said once.
+    expect(screen.getByRole("heading", { name: "Unfinished rides" })).toBeTruthy();
+    expect(screen.queryByText(/A crash or a closed app cut these rides short/)).toBeNull();
     expect(screen.getByText(/30:00/)).toBeTruthy();
     expect(screen.getByText("Encrypted: unlock the vault to finish it.")).toBeTruthy();
     expect(screen.getByText("Cannot be read: the journal cannot be read: empty")).toBeTruthy();
@@ -1406,7 +1410,8 @@ describe("Workouts (#276)", () => {
   it("picks a folder, lists what is in it, and starts one", async () => {
     hook.live = live({ phase: "pairing" });
     renderPage();
-    expect(await screen.findByText(/Zwift keeps its own in/)).toBeTruthy();
+    // Where Zwift keeps its own is behind the title's "i".
+    expect((await screen.findByRole("note", { name: /Zwift keeps its own in/ })).parentElement?.textContent).toBe("Workouts");
     // Called off: nothing changes.
     dialog.open.mockResolvedValue(null);
     fireEvent.click(screen.getByText("Choose a workouts folder"));
@@ -1435,6 +1440,8 @@ describe("Workouts (#276)", () => {
     const list = await screen.findByRole("region", { name: "Workouts" });
     expect(list.textContent).toContain("/Users/me/Workouts");
     expect(screen.getByText("Change folder")).toBeTruthy();
+    // Still there with a folder picked: "Change folder" needs it as much.
+    expect(screen.getByRole("note", { name: /Zwift keeps its own in/ })).toBeTruthy();
     expect(
       screen.getByText(
         "1:00:00 · Mystery skipped · MaxEffort ridden free · a Ramp with a wrong value skipped · messages placed by distance skipped · messages past the end of their interval skipped",

@@ -109,7 +109,7 @@ export function DevicePicker() {
             const devices = devicesFor(found, role);
             return (
               <fieldset key={role} className="flex flex-col">
-                <legend className="text-xs uppercase tracking-wide text-faint mb-2">{roleLabel[role]}</legend>
+                <legend className="text-xs text-faint mb-2">{roleLabel[role]}</legend>
                 {devices.length === 0 && role === "trainer" && (
                   <p className="text-sm text-muted">{t("training.setup.noTrainer")}</p>
                 )}

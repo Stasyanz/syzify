@@ -58,7 +58,7 @@ export function AddSensor({ live }: { live: TrainingLive }) {
 
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.add.title")}>
-      <span className="text-xs uppercase tracking-wide text-faint">{t("training.add.title")}</span>
+      <span className="text-xs text-faint">{t("training.add.title")}</span>
       <p className="text-sm text-muted">{intro(live, roles, t)}</p>
       {live.phase !== "pairing" && !live.links.some((l) => l.role === "pedals") && (
         <p className="text-xs text-muted">{t("training.add.pedalsBefore")}</p>
