@@ -65,7 +65,11 @@ describe("WatchFolders", () => {
   it("lists the watched folders and the ask-first switch", async () => {
     renderIt();
     await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
-    expect(screen.getByText(/You are asked before/)).toBeTruthy();
+    expect(screen.getByLabelText(/You are asked before/)).toBeTruthy();
+    // Said while the switch is still off, where it is decided: what turning
+    // it on takes, and that a deleted activity comes back.
+    screen.getByRole("note", { name: /Turning this on imports what the folders already hold; an activity you deleted comes back/ });
+    screen.getByRole("note", { name: "Folders scanned for new workout and monitoring files (GPX, FIT, TCX)" });
     expect(screen.getByLabelText("Auto-import new files").getAttribute("aria-checked")).toBe("false");
   });
 
@@ -117,15 +121,16 @@ describe("WatchFolders", () => {
     renderIt();
     // Still loading: the row says so and a click writes nothing.
     await waitFor(() => expect(screen.getByLabelText("Auto-import new files")).toBeTruthy());
-    expect(screen.getByText("…")).toBeTruthy();
+    // (no hint yet: which of the two it is is not known)
+    expect(screen.queryByRole("note", { name: /asked before|right away|…/ })).toBeNull();
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
     expect(api.setSetting).not.toHaveBeenCalled();
     settle("ask");
-    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
     await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "auto"));
     // The invalidation refetches; the row follows the stored value.
-    await waitFor(() => expect(screen.getByText(/imported right away/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/imported right away/)).toBeTruthy());
     expect(screen.getByLabelText("Auto-import new files").getAttribute("aria-checked")).toBe("true");
   });
 
@@ -135,7 +140,7 @@ describe("WatchFolders", () => {
     vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: ["/a/1.fit", "/a/2.fit"], import_result: imported });
     renderIt();
     qc.setQueryData(["activities"], []);
-    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
     await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
     await waitFor(() =>
@@ -149,7 +154,7 @@ describe("WatchFolders", () => {
     await act(async () => {
       await qc.invalidateQueries({ queryKey: ["setting", "watch_auto_import"] });
     });
-    await waitFor(() => expect(screen.getByText(/imported right away/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/imported right away/)).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
     await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "ask"));
     await act(async () => {});
@@ -160,7 +165,7 @@ describe("WatchFolders", () => {
     await act(async () => {
       await qc.invalidateQueries({ queryKey: ["setting", "watch_auto_import"] });
     });
-    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
     vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: [], import_result: null });
     vi.mocked(useToastStore.getState().addToast).mockClear();
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
@@ -179,7 +184,7 @@ describe("WatchFolders", () => {
       vi.mocked(api.scanWatchFolders).mockClear();
       vi.mocked(api.scanWatchFolders).mockResolvedValue({ new_files: ["/a/1.fit", "/a/2.fit"], import_result });
       renderIt();
-      await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+      await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
       await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
       fireEvent.click(screen.getByLabelText("Auto-import new files"));
       await waitFor(() => expect(api.scanWatchFolders).toHaveBeenCalledTimes(1));
@@ -201,7 +206,7 @@ describe("WatchFolders", () => {
     vi.mocked(api.setSetting).mockResolvedValue(undefined);
     vi.mocked(api.getWatchFolders).mockResolvedValue([]);
     renderIt();
-    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Auto-import new files"));
     await waitFor(() => expect(api.setSetting).toHaveBeenCalledWith("watch_auto_import", "auto"));
     await act(async () => {});
@@ -212,7 +217,7 @@ describe("WatchFolders", () => {
     vi.mocked(api.scanWatchFolders).mockReturnValue(new Promise(() => {}));
     renderIt();
     await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
-    await waitFor(() => expect(screen.getByText(/You are asked before/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/You are asked before/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Import Now/ }));
     await waitFor(() => expect(api.scanWatchFolders).toHaveBeenCalledTimes(1));
     vi.mocked(api.setSetting).mockClear();
@@ -381,7 +386,7 @@ describe("WatchFolders", () => {
     renderIt();
     await waitFor(() => expect(screen.getByText(garmin.path)).toBeTruthy());
     screen.getByText("Папки наблюдения");
-    screen.getByText(/^Перед импортом файлов/);
+    screen.getByLabelText(/^Перед импортом файлов/);
     expect(screen.getByLabelText("Импортировать новые файлы автоматически")).toBeTruthy();
     screen.getByLabelText(`Убрать ${garmin.path}`);
     fireEvent.click(screen.getByRole("button", { name: "Просмотр" }));

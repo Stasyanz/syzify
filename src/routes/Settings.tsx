@@ -58,6 +58,7 @@ import { CONTACT_EMAIL, GITHUB_ISSUES_URL } from "../lib/contact";
 import { errorCode, errorList, errorText } from "../lib/errors";
 import { copyText } from "../lib/clipboard";
 import { unencryptedParts } from "../lib/encryptionScopes";
+import { Hint } from "../components/ui/Hint";
 
 const THEME_MODES = [
   ["light", "settings.general.themeLight"],
@@ -471,8 +472,10 @@ export function SettingsPage() {
           >
             <div className="set-row">
               <div>
-                <div className="sl">{t("settings.general.theme")}</div>
-                <div className="sd">{t("settings.general.themeHint")}</div>
+                <div className="sl">
+                  {t("settings.general.theme")}
+                  <Hint text={t("settings.general.themeHint")} />
+                </div>
               </div>
               <div className="seg">
                 {THEME_MODES.map(([m, label]) => (
@@ -488,8 +491,10 @@ export function SettingsPage() {
             </div>
             <div className="set-row" ref={languageRowRef}>
               <div>
-                <div className="sl">{t("settings.general.language")}</div>
-                <div className="sd">{t("settings.general.languageHint")}</div>
+                <div className="sl">
+                  {t("settings.general.language")}
+                  <Hint text={t("settings.general.languageHint")} />
+                </div>
               </div>
               <Select
                 ariaLabel={t("settings.general.language")}
@@ -508,8 +513,10 @@ export function SettingsPage() {
             </div>
             <div className="set-row">
               <div>
-                <div className="sl">{t("settings.general.units")}</div>
-                <div className="sd">{t("settings.general.unitsHint")}</div>
+                <div className="sl">
+                  {t("settings.general.units")}
+                  <Hint text={t("settings.general.unitsHint")} />
+                </div>
               </div>
               <div className="seg">
                 <button
@@ -528,8 +535,10 @@ export function SettingsPage() {
             </div>
             <div className="set-row">
               <div>
-                <div className="sl">{t("settings.general.pageSize")}</div>
-                <div className="sd">{t("settings.general.pageSizeHint")}</div>
+                <div className="sl">
+                  {t("settings.general.pageSize")}
+                  <Hint text={t("settings.general.pageSizeHint")} />
+                </div>
               </div>
               <Select
                 ariaLabel={t("settings.general.pageSize")}
@@ -557,8 +566,10 @@ export function SettingsPage() {
             </div>
             <div className="set-row">
               <div>
-                <div className="sl">{t("settings.general.import")}</div>
-                <div className="sd">{t("settings.general.importHint")}</div>
+                <div className="sl">
+                  {t("settings.general.import")}
+                  <Hint text={t("settings.general.importHint")} />
+                </div>
               </div>
             </div>
             {importSources.map((ds) => (
@@ -744,8 +755,10 @@ export function SettingsPage() {
 
             <div className="set-row">
               <div>
-                <div className="sl">{t("settings.vault.backupRestore")}</div>
-                <div className="sd">{t("settings.vault.backupRestoreHint")}</div>
+                <div className="sl">
+                  {t("settings.vault.backupRestore")}
+                  <Hint text={t("settings.vault.backupRestoreHint")} />
+                </div>
               </div>
               <div className="flex gap-2">
                 <button

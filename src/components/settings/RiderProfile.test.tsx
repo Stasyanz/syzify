@@ -74,6 +74,15 @@ describe("RiderProfile", () => {
     await waitFor(() => expect(field("Weight").value).toBe("72.5"));
     expect(field("Height").value).toBe("");
     expect(screen.getByText("kg")).toBeTruthy();
+    // What each is for is behind its "i", beside the name and not in it:
+    // the field is still called by its name alone.
+    expect(screen.getAllByRole("note").map((n) => n.getAttribute("aria-label"))).toEqual([
+      "For riding a route on a smart trainer. Kept in your vault, with the rest of your data.",
+      "Makes climbs as hard as they would be, and is sent to the trainer",
+      "Sets the air drag on flats and descents",
+    ]);
+    expect(screen.getByRole("textbox", { name: "Weight" })).toBe(field("Weight"));
+    expect(screen.getByRole("textbox", { name: "Height" })).toBe(field("Height"));
     expect(screen.getByText("cm")).toBeTruthy();
 
     fireEvent.change(field("Height"), { target: { value: "181" } });

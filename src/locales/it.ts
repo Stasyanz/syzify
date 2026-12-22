@@ -784,8 +784,10 @@ export const it: Messages = {
   "settings.watch.badgeNew": "NUOVO",
   "settings.watch.badgeImported": "IMPORTATO",
   "settings.watch.autoImport": "Importa automaticamente i nuovi file",
-  "settings.watch.autoOn": "I file che arrivano nelle cartelle monitorate vengono importati subito",
-  "settings.watch.autoOff": "Prima di importare i file che arrivano nelle cartelle monitorate ti viene chiesto",
+  "settings.watch.autoOn":
+    "I file che arrivano nelle cartelle monitorate vengono importati subito. Un'attività eliminata ritorna se il suo file è ancora in una cartella.",
+  "settings.watch.autoOff":
+    "Prima di importare i file che arrivano nelle cartelle monitorate ti viene chiesto. Attivandolo si importa anche ciò che le cartelle contengono già; un'attività eliminata ritorna se il suo file è ancora lì.",
   "settings.watch.noNewFiles": "Nessun file nuovo nelle cartelle monitorate.",
   "settings.watch.restartFailed": "Elenco delle cartelle salvato, ma il monitoraggio non è ripartito: {error}",
   "settings.watch.addFailed": "Impossibile aggiungere la cartella: {error}",

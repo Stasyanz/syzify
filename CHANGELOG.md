@@ -29,6 +29,13 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   The range is a road bike's: the highest gear is 48 km/h at 85 rpm, not 59,
   and the easiest is 11 km/h, not 8, so a steep climb asks more in it.
   A gear's number means another ratio than before.
+- Settings: the explanations under a setting's name moved into popups. A small
+  "i" beside the name shows them on hover or keyboard focus, and the rows are
+  shorter for it. What a setting's state is, a warning, and a line about what
+  goes over the network stay on the page. The popup at "Auto-import new
+  files" now also says, while the switch is still off, that turning it on
+  imports what the folders already hold and that an activity you deleted
+  comes back if its file is still there.
 
 ### Fixed
 

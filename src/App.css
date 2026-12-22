@@ -532,6 +532,44 @@ body {
   transform: none;
 }
 
+/* An explanation behind an "i" (Hint): several lines, left-aligned, opening
+   to the right of the icon, where a settings row has room. Shown on
+   keyboard focus as well as on hover, and without the long wait: it is
+   asked for, not stumbled upon. */
+.hint {
+  display: inline-flex;
+  vertical-align: -2px;
+  margin-left: 6px;
+  color: var(--muted);
+  cursor: help;
+  border-radius: 50%;
+}
+.hint:hover,
+.hint:focus-visible { color: var(--ink); }
+.hint[data-tip]::after {
+  left: -8px;
+  transform: none;
+  width: max-content;
+  max-width: 300px;
+  padding: 7px 10px;
+  white-space: normal;
+  text-align: left;
+  font-weight: 500;
+  line-height: 1.45;
+}
+/* Not there at all until asked for: a hidden box of several lines still
+   counts for its container's scrolling, and the last row of a tab would
+   leave an empty strip under the card. With `display` no transition runs,
+   so the popup comes in by an animation. */
+.hint[data-tip]:not(:hover):not(:focus-visible)::after { display: none; }
+.hint[data-tip]:hover::after,
+.hint[data-tip]:focus-visible::after {
+  opacity: 1;
+  transition: none;
+  animation: hintIn 0.12s ease-out 0.15s backwards;
+}
+@keyframes hintIn { from { opacity: 0; } to { opacity: 1; } }
+
 /* ── Filter drawer (right slide-in) ── */
 @keyframes filtersSlideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @keyframes filtersSlideOut { from { transform: translateX(0); } to { transform: translateX(100%); } }

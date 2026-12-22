@@ -867,8 +867,10 @@ export const en = {
   "settings.watch.badgeNew": "NEW",
   "settings.watch.badgeImported": "IMPORTED",
   "settings.watch.autoImport": "Auto-import new files",
-  "settings.watch.autoOn": "Files the watch folders receive are imported right away",
-  "settings.watch.autoOff": "You are asked before files the watch folders receive are imported",
+  "settings.watch.autoOn":
+    "Files the watch folders receive are imported right away. An activity you deleted comes back if its file is still in a folder.",
+  "settings.watch.autoOff":
+    "You are asked before files the watch folders receive are imported. Turning this on imports what the folders already hold; an activity you deleted comes back if its file is still there.",
   "settings.watch.noNewFiles": "No new files in the watch folders.",
   "settings.watch.restartFailed": "Folder list saved, but watching could not restart: {error}",
   "settings.watch.addFailed": "Could not add folder: {error}",

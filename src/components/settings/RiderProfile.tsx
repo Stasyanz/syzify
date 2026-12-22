@@ -6,6 +6,7 @@ import { formatNumber, useT } from "../../lib/i18n";
 import { fromHeight, fromWeight, heightUnit, shownRange, toHeight, toWeight, unitLabel, useUnits, weightUnit } from "../../lib/units";
 import { useToastStore } from "../../stores/toastStore";
 import type { RiderProfile as RiderProfileData } from "../../lib/types";
+import { Hint } from "../ui/Hint";
 
 const INPUT =
   "w-24 text-sm text-right bg-card border border-border-2 rounded-[9px] px-2.5 py-1.5 outline-none focus:border-accent";
@@ -101,14 +102,16 @@ export function RiderProfile() {
     <section className="card" role="tabpanel" id="settings-panel-profile" aria-labelledby="settings-tab-profile">
       <div className="set-row">
         <div>
-          <div className="sl">{t("settings.profile.title")}</div>
-          <div className="sd">{t("settings.profile.hint")}</div>
+          <div className="sl">
+            {t("settings.profile.title")}
+            <Hint text={t("settings.profile.hint")} />
+          </div>
         </div>
       </div>
       <div className="set-row">
         <div>
           <label className="sl" htmlFor="rider-weight">{t("settings.profile.weight")}</label>
-          <div className="sd">{t("settings.profile.weightHint")}</div>
+          <Hint text={t("settings.profile.weightHint")} />
         </div>
         <div className="flex items-center gap-2">
           <input
@@ -125,7 +128,7 @@ export function RiderProfile() {
       <div className="set-row">
         <div>
           <label className="sl" htmlFor="rider-height">{t("settings.profile.height")}</label>
-          <div className="sd">{t("settings.profile.heightHint")}</div>
+          <Hint text={t("settings.profile.heightHint")} />
         </div>
         <div className="flex items-center gap-2">
           <input

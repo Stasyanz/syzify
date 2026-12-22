@@ -10,6 +10,7 @@ import { formatImportSummary } from "../../lib/importSummary";
 import { Toggle } from "../ui/Toggle";
 import { errorText } from "../../lib/errors";
 import { useRichT, useT } from "../../lib/i18n";
+import { Hint } from "../ui/Hint";
 
 /**
  * Settings → Vault → Watch folders: the folders scanned for new workout and
@@ -139,8 +140,10 @@ export function WatchFolders() {
     <>
       <div className="set-row">
         <div>
-          <div className="sl">{t("settings.watch.title")}</div>
-          <div className="sd">{t("settings.watch.hint")}</div>
+          <div className="sl">
+            {t("settings.watch.title")}
+            <Hint text={t("settings.watch.hint")} />
+          </div>
         </div>
         <div className="flex gap-2 shrink-0">
           <button onClick={handleAddFolder} className="btn ghost">
@@ -251,13 +254,11 @@ export function WatchFolders() {
 
       <div className="set-row">
         <div>
-          <div className="sl">{t("settings.watch.autoImport")}</div>
-          <div className="sd">
-            {autoImportPending
-              ? "…"
-              : autoImport === "auto"
-                ? t("settings.watch.autoOn")
-                : t("settings.watch.autoOff")}
+          <div className="sl">
+            {t("settings.watch.autoImport")}
+            {!autoImportPending && (
+              <Hint text={autoImport === "auto" ? t("settings.watch.autoOn") : t("settings.watch.autoOff")} />
+            )}
           </div>
         </div>
         <Toggle

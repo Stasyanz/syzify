@@ -156,6 +156,15 @@ describe("SettingsPage tabs", () => {
     ]);
     await waitFor(() => expect(screen.getByText(/Cached map tiles on disk: 2 KB/)).toBeTruthy());
     expect(screen.getByRole("button", { name: /Clear Cache/ })).toBeTruthy();
+    // What a setting is for is behind its "i", each in its own row.
+    const hints = screen.getAllByRole("note").map((n) => [n.closest(".set-row")?.querySelector(".sl")?.textContent, n.getAttribute("aria-label")]);
+    expect(hints).toEqual([
+      ["Theme", "Warm light, warm dark, or follow the system"],
+      ["Language", "The language of the interface, its dates and numbers"],
+      ["Units", "Distance, pace and elevation"],
+      ["Activities per page", "Number of activities loaded at once in the list view"],
+      ["Import Activities", "Drop GPX/FIT/TCX files anywhere in the app to import"],
+    ]);
     // Only the open tab is in the Tab order; the panel is tied to its tab.
     expect(screen.getAllByRole("tab").map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-controls"))).toEqual([
@@ -200,6 +209,7 @@ describe("SettingsPage tabs", () => {
     expect(url()).toBe("/settings?tab=vault");
     expect(selected()).toEqual(["Vault"]);
     expect(rows()).toEqual(["Encryption", "Backup & Restore"]);
+    expect(screen.getByRole("note", { name: "Back up or restore your entire vault" }).closest(".sl")?.textContent).toBe("Backup & Restore");
     expect(screen.getByText("VAULT LOCATION")).toBeTruthy();
     expect(screen.getByText("MONITORING DATA")).toBeTruthy();
     expect(screen.getByText("WATCH FOLDERS")).toBeTruthy();
@@ -471,7 +481,7 @@ describe("SettingsPage tabs", () => {
       ]);
       await waitFor(() => expect(screen.getByText("Тайлы карты на диске: 2 KB")).toBeTruthy());
       // Dates and numbers follow the language too (#232), and the hint says so.
-      expect(screen.getByText("Язык интерфейса, дат и чисел")).toBeTruthy();
+      expect(screen.getByLabelText("Язык интерфейса, дат и чисел")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Язык" }));
       fireEvent.click(screen.getByRole("option", { name: "Italiano" }));
       expect(screen.getByRole("button", { name: "Scuro" })).toBeTruthy();

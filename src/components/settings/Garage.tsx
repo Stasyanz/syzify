@@ -25,6 +25,7 @@ import { DateField } from "../ui/DateField";
 import { GearKindIcon } from "../activity/GearChip";
 import { useToday } from "../../hooks/useToday";
 import { errorText } from "../../lib/errors";
+import { Hint } from "../ui/Hint";
 
 /** How far back the purchase-date picker's year list reaches. */
 export const PURCHASE_YEARS_BACK = 25;
@@ -210,8 +211,10 @@ export function Garage() {
     <section className="card">
       <div className="set-row">
         <div>
-          <div className="sl">{t("settings.garage.title")}</div>
-          <div className="sd">{t("settings.garage.hint")}</div>
+          <div className="sl">
+            {t("settings.garage.title")}
+            <Hint text={t("settings.garage.hint")} />
+          </div>
         </div>
         <div className="flex shrink-0 gap-2">
           {anyRules && (

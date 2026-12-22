@@ -182,6 +182,7 @@ describe("Garage", () => {
   it("lists every item with its odometer, totals, defaults and wear", async () => {
     renderIt();
     await waitFor(() => expect(screen.getAllByTestId("gear-card")).toHaveLength(3));
+    screen.getByRole("note", { name: "Your bikes, shoes and other gear, with the mileage their activities add up to" });
     const [bike, shoes, retired] = screen.getAllByTestId("gear-card");
     expect(bike.textContent).toContain("Road");
     expect(bike.textContent).toContain("Canyon Ultimate");

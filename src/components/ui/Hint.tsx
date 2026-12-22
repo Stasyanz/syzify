@@ -1,0 +1,20 @@
+import { Info } from "lucide-react";
+
+interface HintProps {
+  /** What the popup says. */
+  text: string;
+}
+
+/**
+ * An explanation kept out of the way: a small "i" beside a label, its text
+ * in a popup on hover or keyboard focus. For words that explain a setting;
+ * what a setting's state is, a warning, or a line with a link stays on the
+ * page.
+ */
+export function Hint({ text }: HintProps) {
+  return (
+    <span className="hint" tabIndex={0} role="note" aria-label={text} data-tip={text}>
+      <Info size={13} aria-hidden="true" />
+    </span>
+  );
+}
