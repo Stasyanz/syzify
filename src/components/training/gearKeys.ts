@@ -1,7 +1,7 @@
-/** The keys that shift virtual gears (#384): → / ←, + / −, and Page Up /
- * Page Down — what a Bluetooth presentation clicker or page turner sends, so
- * a remote on the handlebar shifts without reaching for the laptop. ↑ / ↓
- * zoom the 3D route view instead (#408). */
+/** The keys that shift virtual gears (#384): → / ←, ↑ / ↓, + / −, and Page Up
+ * / Page Down. Both pairs of arrows and the page keys, for a Bluetooth
+ * presentation clicker or page turner sends one of them, which one by its
+ * make: a remote on the handlebar shifts without reaching for the laptop. */
 
 /** What a key press asks of the gears. */
 export interface GearKey {
@@ -44,11 +44,13 @@ export function shiftForKey(e: GearKey): number {
   if (e.repeat || !isRideKey(e)) return 0;
   switch (e.key) {
     case "ArrowRight":
+    case "ArrowUp":
     case "PageUp":
     case "+":
     case "=":
       return 1;
     case "ArrowLeft":
+    case "ArrowDown":
     case "PageDown":
     case "-":
     case "_":

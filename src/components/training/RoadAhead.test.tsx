@@ -36,10 +36,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("RoadAhead", () => {
-  it("draws the road about the rider in the grades' colors, with the grade on the mark", () => {
+  it("draws the road about the rider in the grades' colors, with a mark where the rider is", () => {
     render(<RoadAhead sim={sim(500, 2.5)} />);
     expect(screen.getByRole("img", { name: "The road ahead, colored by grade" })).toBeTruthy();
-    expect(screen.getByTestId("mark").textContent).toBe("+2.5%");
+    // The mark says no number (#551): the panel over the strip says the grade.
+    expect(screen.getByTestId("mark").textContent).toBe("");
+    expect(screen.getByTestId("mark").children).toHaveLength(2);
     expect(fills()).toEqual([GRADE_FLAT_COLOR, "var(--grade-3)"]);
   });
 
@@ -77,6 +79,13 @@ describe("RoadAhead", () => {
     expect(container.querySelector("svg")!.getAttribute("preserveAspectRatio")).toBe("none");
     expect(screen.getByTestId("road").style.transition).toBe("transform 1s linear");
     expect(screen.getByTestId("mark").style.transition).toBe("top 1s linear");
+  });
+
+  it("is there on a road of one grade too: the strip is the panel's foot, whatever it shows (#551)", () => {
+    const level = { ...track.profile, grade_pct: distance_m.map(() => 0), elevation_m: distance_m.map(() => 100) };
+    asked.track = { ...track, profile: level };
+    render(<RoadAhead sim={sim(500, 0)} />);
+    expect(fills()).toEqual([GRADE_FLAT_COLOR]);
   });
 
   it("shows nothing before the track has come, or for a course without heights", () => {

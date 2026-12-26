@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import {
   ACESFilmicToneMapping,
   BackSide,
@@ -1869,9 +1869,9 @@ it("draws no line round the rider in a style that has none (#440)", async () => 
   view.unmount();
 });
 
-it("brings the camera nearer with ↑ held, to the near end and no nearer, and on with the key held through a world built anew (#482)", async () => {
+it("brings the camera nearer by the wheel, to the near end and no nearer, and keeps it there through a world built anew (#482, #551)", async () => {
   builds(fakeWorld());
-  const at = (props: Partial<Parameters<typeof World3D>[0]>) => <World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} {...props} />;
+  const at = (props: Partial<Parameters<typeof World3D>[0]>) => <World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} fill {...props} />;
   const view = render(at({}));
   await settle();
   await step(16);
@@ -1888,18 +1888,29 @@ it("brings the camera nearer with ↑ held, to the near end and no nearer, and o
   const lens = () => (camera() as PerspectiveCamera).fov;
   expect(lens()).toBe(FAR.fov);
   const press = (type: string, key: string) => act(() => void globalThis.dispatchEvent(new KeyboardEvent(type, { key, code: key, cancelable: true })));
-  press("keydown", "ArrowUp");
-  for (let i = 0; i < 4; i++) await step(100);
-  // On its way, and seeing wider as it comes.
-  expect(back()).toBeLessThan(FAR.back - 0.5);
-  expect(back()).toBeGreaterThan(NEAR.back + 2);
+  /** The wheel over the picture; whether it was left to the page. */
+  const wheel = (deltaY: number) => fireEvent.wheel(screen.getByTestId("world-3d").firstElementChild!, { deltaY });
+  // Full screen the wheel is the camera's, and nothing scrolls: a notch and a bit, three tenths of the way.
+  expect(wheel(-120)).toBe(false);
+  for (let i = 0; i < 20; i++) await step(100);
+  // Part of the way, and seeing wider as it comes.
+  const part = FAR.back + (NEAR.back - FAR.back) * 0.3;
+  expect(back()).toBeCloseTo(part, 2);
   expect(lens()).toBeGreaterThan(FAR.fov);
   expect(lens()).toBeLessThan(NEAR.fov);
-  // Another style is another world, with the key still held: the camera goes on, for the keys are the view's.
+  // The arrows are the gears' and not the camera's.
+  press("keydown", "ArrowUp");
+  for (let i = 0; i < 10; i++) await step(100);
+  press("keyup", "ArrowUp");
+  expect(back()).toBeCloseTo(part, 2);
+  // Another style is another world: the camera is where it was, for it is the view's.
   view.rerender(at({ look: "cyberpunk" }));
   await settle();
+  await step(16);
+  expect(back()).toBeCloseTo(part, 2);
+  wheel(-1000);
   for (let i = 0; i < 40; i++) await step(100);
-  // Held long enough, the near end, and no nearer; the height comes down with it, and the look is at the road nearer the rider.
+  // Turned far enough, the near end, and no nearer; the height comes down with it, and the look is at the road nearer the rider.
   expect(back()).toBeCloseTo(NEAR.back, 2);
   expect(camera().position.y).toBeCloseTo(100 + NEAR.above, 1);
   expect(fall()).toBeCloseTo((LOOK_OVER - NEAR.above) / (NEAR.ahead + NEAR.back), 2);
@@ -1910,7 +1921,6 @@ it("brings the camera nearer with ↑ held, to the near end and no nearer, and o
   const set = vi.spyOn(camera() as PerspectiveCamera, "updateProjectionMatrix");
   for (let i = 0; i < 5; i++) await step(100);
   expect(set).not.toHaveBeenCalled();
-  press("keyup", "ArrowUp");
   expect(localStorage.getItem("syzify.world.camera")).toBe("1.000");
   // Near, the camera may come nearer the ground under it: a bank behind lifts it 1 m clear, not 1.6 m.
   groundY = 110;
@@ -1921,6 +1931,31 @@ it("brings the camera nearer with ↑ held, to the near end and no nearer, and o
   localStorage.removeItem("syzify.world.camera");
   press("keydown", "z");
   expect(localStorage.getItem("syzify.world.camera")).toBeNull();
+});
+
+it("leaves the wheel to the page in a card, unless Ctrl or Cmd is held (#551)", async () => {
+  builds(fakeWorld());
+  const view = render(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} />);
+  await settle();
+  const el = screen.getByTestId("world-3d").firstElementChild!;
+  expect(fireEvent.wheel(el, { deltaY: -100 })).toBe(true);
+  expect(localStorage.getItem("syzify.world.camera")).toBeNull();
+  // happy-dom's wheel event knows no modifiers: set by hand.
+  for (const [key, kept] of [["ctrlKey", "0.250"], ["metaKey", "0.500"]]) {
+    const held = createEvent.wheel(el, { deltaY: -100 });
+    Object.defineProperty(held, key, { value: true });
+    expect(fireEvent(el, held)).toBe(false);
+    expect(localStorage.getItem("syzify.world.camera")).toBe(kept);
+  }
+  // Full screen now, the wheel is the camera's with no key held.
+  view.rerender(<World3D points={points} window={span} rider={{ distance_m: 100, speed_kmh: 0 }} onFail={() => {}} fill />);
+  expect(fireEvent.wheel(el, { deltaY: 100 })).toBe(false);
+  expect(localStorage.getItem("syzify.world.camera")).toBe("0.250");
+  // Closed, the wheel is the view's no more.
+  view.unmount();
+  expect(fireEvent.wheel(el, { deltaY: 100 })).toBe(true);
+  expect(localStorage.getItem("syzify.world.camera")).toBe("0.250");
+  localStorage.removeItem("syzify.world.camera");
 });
 
 it("sizes what falls by the lens the camera has: near, it sees wider and a flake is smaller on the screen", async () => {

@@ -123,14 +123,14 @@ export function MapContainer({
 
 /** The +/− buttons with titles of the caller's (Leaflet's own say "Zoom
  * in" in every language). Goes with `zoomControl={false}`. */
-export function ZoomControl({ zoomInTitle, zoomOutTitle }: { zoomInTitle: string; zoomOutTitle: string }) {
+export function ZoomControl({ zoomInTitle, zoomOutTitle, position = "topleft" }: { zoomInTitle: string; zoomOutTitle: string; /** The corner it stands in. */ position?: L.ControlPosition }) {
   const map = useMap();
   useEffect(() => {
-    const control = L.control.zoom({ zoomInTitle, zoomOutTitle }).addTo(map);
+    const control = L.control.zoom({ zoomInTitle, zoomOutTitle, position }).addTo(map);
     return () => {
       control.remove();
     };
-  }, [map, zoomInTitle, zoomOutTitle]);
+  }, [map, zoomInTitle, zoomOutTitle, position]);
   return null;
 }
 

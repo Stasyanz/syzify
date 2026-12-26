@@ -1,5 +1,6 @@
-import { Suspense, lazy, useEffect, useState, type ComponentType } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Clock, CloudSun, Leaf, Palette, Video, type LucideIcon } from "lucide-react";
 import { useT } from "../../lib/i18n";
 import { api } from "../../lib/tauri";
 import type { SimLive } from "../../lib/types";
@@ -11,6 +12,9 @@ import { CourseMap } from "./CourseMap";
 import { isLetterKey, isRideKey } from "./gearKeys";
 import { satelliteRefusalText } from "./rideText";
 import { useSimTrack } from "./useSimTrack";
+import { ViewBar, type ViewSetting } from "./ViewBar";
+import { keptNear, placeCamera } from "./world/camera";
+import { WORLD_PLACES_SETTING } from "../settings/WorldPlaces";
 import type { World3DProps } from "./world/World3D";
 import type { SeasonPick } from "./world/seasons";
 import type { Daytime } from "./world/sun";
@@ -19,12 +23,8 @@ import type { Weather } from "./world/weather";
 // MapLibre is big, and most rides never open it.
 const Course3D = lazy((): Promise<{ default: ComponentType<Course3DProps> }> => import("./Course3D").catch(notLoaded));
 
-// The generated world (#434, a spike): three.js, loaded only when asked for,
-// and left out of a release build altogether: there the import is not
-// reached, so its half a megabyte is not bundled.
-const World3D = lazy((): Promise<{ default: ComponentType<World3DProps> }> =>
-  (import.meta.env.DEV ? import("./world/World3D") : Promise.reject(new Error("a development build only"))).catch(notLoaded),
-);
+// The generated world (#434, #551): three.js, loaded only when asked for.
+const World3D = lazy((): Promise<{ default: ComponentType<World3DProps> }> => import("./world/World3D").catch(notLoaded));
 
 /** In place of a 3D view that did not load: it fails as one that cannot draw
  * does. Thrown on, the error would take the whole app down mid-ride. */
@@ -35,29 +35,6 @@ function notLoaded(e: unknown) {
       return null;
     },
   };
-}
-
-const WORLD_KEY = "syzify.spike.world";
-
-/** The spike's generated world in place of the 3D map (#434): W switches it,
- * in a development build only, and the choice is kept across the panel's
- * view and full screen. */
-function useWorldSpike(view3d: boolean): boolean {
-  const [on, setOn] = useState(() => import.meta.env.DEV && localStorage.getItem(WORLD_KEY) === "1");
-  useEffect(() => {
-    if (!import.meta.env.DEV || !view3d) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!isLetterKey(e, "w") || e.repeat || !isRideKey(e)) return;
-      e.preventDefault();
-      setOn((was) => {
-        localStorage.setItem(WORLD_KEY, was ? "0" : "1");
-        return !was;
-      });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [view3d]);
-  return on && view3d;
 }
 
 const DAYTIME_KEY = "syzify.world.daytime";
@@ -78,21 +55,28 @@ const LOOKS: Look[] = ["natural", "cyberpunk", "cartoon"];
 const SAY_PICK_MS = 3000;
 
 /** What a rider picks of the world (#438), and the key and the place it is kept under. */
-const PICKS = {
-  daytime: { letter: "t", key: DAYTIME_KEY, all: DAYTIMES as string[] },
-  season: { letter: "y", key: SEASON_KEY, all: SEASONS as string[] },
-  weather: { letter: "u", key: WEATHER_KEY, all: WEATHERS as string[] },
-  style: { letter: "i", key: STYLE_KEY, all: LOOKS as string[] },
+const PICKS: Record<"daytime" | "season" | "weather" | "style", { letter: string; key: string; all: string[]; icon: LucideIcon }> = {
+  daytime: { letter: "t", key: DAYTIME_KEY, all: DAYTIMES, icon: Clock },
+  season: { letter: "y", key: SEASON_KEY, all: SEASONS, icon: Leaf },
+  weather: { letter: "u", key: WEATHER_KEY, all: WEATHERS, icon: CloudSun },
+  style: { letter: "i", key: STYLE_KEY, all: LOOKS, icon: Palette },
 };
 type Picked = keyof typeof PICKS;
 const PICKED = Object.keys(PICKS) as Picked[];
+/** As the view's settings list them (#551). */
+const LISTED: Picked[] = ["season", "daytime", "weather", "style"];
+/** The camera's places the settings offer, by how near the near end each is. */
+const CAMERAS = { far: 0, middle: 0.5, near: 1 };
+type CameraPlace = keyof typeof CAMERAS;
+const CAMERA_PLACES = Object.keys(CAMERAS) as CameraPlace[];
 
 /** The world's time of day and its season (#438): the real ones unless the
  * rider picked another, with T and with Y; and its weather (#439), clear
  * unless picked, with U; and its style (#440), the natural one unless
- * picked, with I. The picks are kept. `said` names the one picked last,
- * for a moment after the pick. */
-function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; weather: Weather; style: Look; said: Picked | null } {
+ * picked, with I. `pick` takes the next of one, as its key does; `set`
+ * takes the one named, as the view's settings do (#551). The picks are
+ * kept. `said` names the one a key picked last, for a moment after. */
+function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; weather: Weather; style: Look; said: Picked | null; set: (what: Picked, which: string) => void } {
   const [picks, setPicks] = useState(() => {
     const kept = (what: Picked) => {
       const was = localStorage.getItem(PICKS[what].key);
@@ -102,30 +86,55 @@ function useWorldPicks(world: boolean): { daytime: Daytime; season: SeasonPick; 
   });
   // A new object at every pick: the moment is counted from the last one.
   const [said, setSaid] = useState<{ what: Picked } | null>(null);
+  const pick = useCallback((what: Picked) => {
+    setPicks((was) => {
+      const { all, key } = PICKS[what];
+      const next = all[(all.indexOf(was[what]) + 1) % all.length];
+      localStorage.setItem(key, next);
+      return { ...was, [what]: next };
+    });
+    setSaid({ what });
+  }, []);
+  const set = useCallback((what: Picked, which: string) => {
+    localStorage.setItem(PICKS[what].key, which);
+    setPicks((was) => ({ ...was, [what]: which }));
+  }, []);
   useEffect(() => {
     if (!world) return;
     const onKey = (e: KeyboardEvent) => {
       const what = PICKED.find((name) => isLetterKey(e, PICKS[name].letter));
       if (!what || e.repeat || !isRideKey(e)) return;
       e.preventDefault();
-      setPicks((was) => {
-        const { all, key } = PICKS[what];
-        const next = all[(all.indexOf(was[what]) + 1) % all.length];
-        localStorage.setItem(key, next);
-        return { ...was, [what]: next };
-      });
-      setSaid({ what });
+      pick(what);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [world]);
+  }, [world, pick]);
   useEffect(() => {
     if (!said) return;
     const id = setTimeout(() => setSaid(null), SAY_PICK_MS);
     return () => clearTimeout(id);
   }, [said]);
-  return { ...picks, said: world && said ? said.what : null };
+  return { ...picks, said: world && said ? said.what : null, set };
 }
+
+/** Whether the world may ask OpenStreetMap what stands along the course
+ * (#436), and the asking of it: the first time the world is opened it says
+ * what would be sent where and takes a yes or a no, once (#551). `known`
+ * once the setting was read: the world is built after that, and not twice. */
+function useWorldPlaces(world: boolean): { known: boolean; allowed: boolean; unasked: boolean; answer: (yes: boolean) => void; failed: unknown } {
+  const qc = useQueryClient();
+  const { data, isError, error } = useQuery({ queryKey: ["setting", WORLD_PLACES_SETTING], queryFn: () => api.getSetting(WORLD_PLACES_SETTING), enabled: world });
+  const set = useMutation({
+    mutationFn: (yes: boolean) => api.setSetting(WORLD_PLACES_SETTING, yes ? "true" : "false"),
+    // Waited for: the answer is being given until it has been read again, or the question would come back meanwhile.
+    onSettled: () => qc.invalidateQueries({ queryKey: ["setting", WORLD_PLACES_SETTING] }),
+  });
+  // A setting that cannot be read is a no, and is not asked about.
+  return { known: data !== undefined || isError, allowed: data === "true", unasked: data === null && !set.isPending, answer: set.mutate, failed: set.error ?? error };
+}
+
+const ASK_BUTTON = "rounded-field border border-white/40 px-3 py-1 text-sm text-white hover:bg-white/15";
 
 /** How long a satellite key refused is said, ms: long enough to read between
  * two efforts. */
@@ -168,10 +177,47 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const t = useT();
   const { track } = useSimTrack(sim);
   const simulated = (track ?? course.preview).simulated;
-  const view3d = useRideViewStore((s) => s.view3d) && !simulated;
+  const in3d = useRideViewStore((s) => s.view3d);
+  const inWorld = useRideViewStore((s) => s.world);
+  const nextView = useRideViewStore((s) => s.nextView);
+  const view3d = in3d && !simulated;
   const [failed, setFailed] = useState<string | null>(null);
-  const world = useWorldSpike(view3d && failed === null);
-  const { daytime, season, weather, style, said } = useWorldPicks(world);
+  const world = inWorld && view3d && failed === null;
+  const picks = useWorldPicks(world);
+  const { daytime, season, weather, style, said } = picks;
+  const places = useWorldPlaces(world);
+  const names = {
+    daytime: (which: Daytime) => t(`training.world.daytime.${which}`),
+    season: (which: SeasonPick) => t(`training.world.season.${which}`),
+    weather: (which: Weather) => t(`training.world.weather.${which}`),
+    style: (which: Look) => t(`training.world.style.${which}`),
+  };
+  const nameOf = (what: Picked, which: string) => (names[what] as (which: string) => string)(which);
+  const pickText = (what: Picked) => t(`training.world.${what}`, { which: nameOf(what, picks[what]) });
+  // The camera's keys keep its place as they are let go: read as the picture is drawn anew, each second.
+  const near = world ? keptNear() : 0;
+  const camera = CAMERA_PLACES.reduce((best, place) => (Math.abs(CAMERAS[place] - near) < Math.abs(CAMERAS[best] - near) ? place : best));
+  const settings: ViewSetting[] = world
+    ? [
+        ...LISTED.map((what) => ({
+          id: what,
+          icon: PICKS[what].icon,
+          label: pickText(what),
+          options: PICKS[what].all.map((which) => ({ id: which, label: nameOf(what, which), on: picks[what] === which })),
+          set: (which: string) => picks.set(what, which),
+        })),
+        {
+          id: "camera",
+          icon: Video,
+          label: t("training.world.camera", { which: t(`training.world.camera.${camera}`) }),
+          options: CAMERA_PLACES.map((place) => ({ id: place, label: t(`training.world.camera.${place}`), on: place === camera })),
+          set: (place: string) => placeCamera(CAMERAS[place as CameraPlace]),
+        },
+      ]
+    : [];
+  // Full screen covers the route panel and its switch of the view: the bar has one, named by the view it goes to.
+  const nextName = in3d ? (inWorld ? "2D" : t("training.view.world")) : "3D";
+  const bar = <ViewBar settings={settings} next={fill && !simulated ? { label: nextName, go: nextView } : undefined} lifted={fill} />;
   const satellite = useSatellite(view3d && failed === null && !world);
   const refusal = useRideViewStore((s) => s.satelliteRefusal);
   const points = track ? track.points : course.preview.points;
@@ -179,21 +225,49 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
   const height = fill ? "100%" : undefined;
   if (world) {
     return (
-      <div className="relative" style={{ height }}>
+      // Its own layer: the bar over the picture must not come over what opens over the map (the devices).
+      <div className="relative isolate" style={{ height }}>
         <Suspense fallback={<div style={{ height: height ?? 360 }} />}>
-          <World3D points={points} window={window} rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }} fill={fill} onFail={setFailed} daytime={daytime} season={season} weather={weather} look={style} />
+          {/* Built once the answer about the places is known, and again when it changes. */}
+          {places.known && (
+            <World3D
+              key={String(places.allowed)}
+              points={points}
+              window={window}
+              rider={{ distance_m: window.start + sim.distance_m, speed_kmh: sim.speed_kmh, cadence_rpm: cadence }}
+              fill={fill}
+              onFail={setFailed}
+              daytime={daytime}
+              season={season}
+              weather={weather}
+              look={style}
+            />
+          )}
           {said && (
             <p className="pointer-events-none absolute left-1/2 top-3 z-10 m-0 -translate-x-1/2 rounded bg-black/55 px-3 py-1 text-sm text-white" role="status">
-              {said === "season"
-                ? t("training.world.season", { which: t(`training.world.season.${season}`) })
-                : said === "weather"
-                  ? t("training.world.weather", { which: t(`training.world.weather.${weather}`) })
-                  : said === "style"
-                    ? t("training.world.style", { which: t(`training.world.style.${style}`) })
-                    : t("training.world.daytime", { which: t(`training.world.daytime.${daytime}`) })}
+              {pickText(said)}
             </p>
           )}
         </Suspense>
+        {bar}
+        {places.unasked && (
+          <div className="absolute left-1/2 top-1/2 z-10 flex w-[min(26rem,90%)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg bg-black/75 p-4 text-sm text-white" role="group" aria-label={t("settings.world.places")}>
+            <p className="m-0">{t("training.world.placesAsk")}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className={ASK_BUTTON} onClick={() => places.answer(false)}>
+                {t("training.world.placesOff")}
+              </button>
+              <button type="button" className={ASK_BUTTON} onClick={() => places.answer(true)}>
+                {t("training.world.placesOn")}
+              </button>
+            </div>
+          </div>
+        )}
+        {places.failed != null && (
+          <p className="absolute bottom-2 left-2 z-10 m-0 rounded bg-black/55 px-2 py-1 text-xs text-white" role="alert">
+            {errorText(places.failed)}
+          </p>
+        )}
       </div>
     );
   }
@@ -214,12 +288,14 @@ export function RideMap({ sim, course, fill = false, cadence }: { sim: SimLive; 
             {satelliteRefusalText(refusal, t)}
           </p>
         )}
+        {bar}
       </Suspense>
     );
   }
   return (
     <div className="relative isolate" style={{ height }}>
       <CourseMap points={points} window={window} rider={{ lat: sim.lat, lon: sim.lon }} simulated={simulated} fill={fill} />
+      {bar}
       {view3d && (
         <p className="absolute bottom-2 left-2 z-10 rounded bg-bg/80 px-2 py-1 text-xs" role="status">
           {t("training.view.failed", { why: failed ?? "" })}

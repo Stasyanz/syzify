@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SimLive } from "../../lib/types";
 import { useLanguageStore } from "../../lib/i18n";
 import { useRideViewStore } from "../../stores/rideViewStore";
 
-vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null), satelliteKeyKnown: vi.fn().mockResolvedValue(false) } }));
+vi.mock("../../lib/tauri", () => ({ api: { trainingSimTrack: vi.fn().mockResolvedValue(null), satelliteKeyKnown: vi.fn().mockResolvedValue(false), getSetting: vi.fn().mockResolvedValue("false"), setSetting: vi.fn().mockResolvedValue(undefined) } }));
 vi.mock("./CourseMap", () => ({ CourseMap: () => <div data-testid="map" /> }));
 vi.mock("./Course3D", () => ({ default: () => <div data-testid="course-3d" /> }));
 vi.mock("./world/World3D", () => ({
@@ -22,6 +22,7 @@ afterEach(() => {
   cleanup();
   useLanguageStore.setState({ language: "en" });
   localStorage.clear();
+  useRideViewStore.setState({ world: false });
 });
 
 const course = { preview: { name: null, total_m: 1_000, has_elevation: true, simulated: false, points: [] }, start: 200, finish: 1_000 };
@@ -31,62 +32,50 @@ const show = (fill = false) =>
       <RideMap sim={{ course_id: 1, distance_m: 50, speed_kmh: 20, lat: 45, lon: 7 } as SimLive} course={course} fill={fill} />
     </QueryClientProvider>,
   );
+/** The world, as M and the view's button bring it (the panel's own tests have those). */
+const openWorld = () => act(() => useRideViewStore.setState({ world: true }));
 const press = (key: string, init: KeyboardEventInit = {}) => act(() => void fireEvent.keyDown(window, { key, ...init }));
 
-it("W swaps the 3D map for the generated world and back, in a development build (#434)", async () => {
+it("shows the generated world in place of the 3D map once it is chosen, in any build (#551)", async () => {
+  vi.stubEnv("DEV", false);
   useRideViewStore.setState({ view3d: true });
   show();
   expect(await screen.findByTestId("course-3d")).toBeTruthy();
-  // A held key, or one with Cmd, is not the switch.
-  press("w", { repeat: true });
-  press("w", { metaKey: true });
+  // W was the spike's switch: no key of the map's own opens the world.
+  openWorld();
   expect(screen.queryByTestId("world")).toBeNull();
-  press("w");
+  openWorld();
   const world = await screen.findByTestId("world");
   // The rider's place on the course, as the 3D map is given it.
   expect(world.dataset.at).toBe("250");
   expect(world.dataset.fill).toBe("false");
   expect(screen.queryByTestId("course-3d")).toBeNull();
-  press("W");
+  act(() => useRideViewStore.setState({ world: false }));
   expect(await screen.findByTestId("course-3d")).toBeTruthy();
+  vi.unstubAllEnvs();
 });
 
 it("keeps the choice for the full screen's own map", async () => {
   useRideViewStore.setState({ view3d: true });
   const panel = show();
-  press("w");
+  openWorld();
   await screen.findByTestId("world");
   panel.unmount();
   show(true);
   expect((await screen.findByTestId("world")).dataset.fill).toBe("true");
 });
 
-it("leaves W alone on the flat map, and falls back to it when the world cannot be drawn", async () => {
-  useRideViewStore.setState({ view3d: false });
+it("is the flat map while the flat map is chosen, and falls back to it when the world cannot be drawn", async () => {
+  useRideViewStore.setState({ view3d: false, world: true });
   const flat = show();
-  press("w");
+  expect(await screen.findByTestId("map")).toBeTruthy();
   expect(screen.queryByTestId("world")).toBeNull();
-  expect(localStorage.getItem("syzify.spike.world")).toBeNull();
   flat.unmount();
   useRideViewStore.setState({ view3d: true });
   show();
-  press("w");
   fireEvent.click(await screen.findByTestId("world"));
   expect(await screen.findByTestId("map")).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain("no WebGL");
-});
-
-it("has no way into the world in a release build, whatever was chosen before", async () => {
-  vi.stubEnv("DEV", false);
-  localStorage.setItem("syzify.spike.world", "1");
-  useRideViewStore.setState({ view3d: true });
-  show();
-  expect(await screen.findByTestId("course-3d")).toBeTruthy();
-  press("w");
-  expect(await screen.findByTestId("course-3d")).toBeTruthy();
-  expect(screen.queryByTestId("world")).toBeNull();
-  expect(localStorage.getItem("syzify.spike.world")).toBe("1");
-  vi.unstubAllEnvs();
 });
 
 it("leaves the satellite's key alone while the world is shown: the world has no imagery", async () => {
@@ -100,7 +89,7 @@ it("leaves the satellite's key alone while the world is shown: the world has no 
     press("s");
     expect(useRideViewStore.getState().satellite).toBe(true);
   });
-  press("w");
+  openWorld();
   await screen.findByTestId("world");
   press("s");
   expect(useRideViewStore.getState().satellite).toBe(true);
@@ -114,7 +103,7 @@ it("T picks the world's time of day, round and round, names the pick for a momen
   // Without the world T is nobody's key.
   press("t");
   expect(localStorage.getItem("syzify.world.daytime")).toBeNull();
-  press("w");
+  openWorld();
   const daytime = async () => (await screen.findByTestId("world")).dataset.daytime;
   // The real time unless picked, and nothing said of it.
   expect(await daytime()).toBe("now");
@@ -151,7 +140,7 @@ it("T picks the world's time of day, round and round, names the pick for a momen
 
 it("opens the world at the time of day picked before, and at the real time when what was kept is no time of day", async () => {
   useRideViewStore.setState({ view3d: true });
-  localStorage.setItem("syzify.spike.world", "1");
+  useRideViewStore.setState({ world: true });
   localStorage.setItem("syzify.world.daytime", "sunset");
   const first = show();
   expect((await screen.findByTestId("world")).dataset.daytime).toBe("sunset");
@@ -167,7 +156,7 @@ it("Y picks the world's season, round and round, names the pick and keeps it; th
   show();
   press("y");
   expect(localStorage.getItem("syzify.world.season")).toBeNull();
-  press("w");
+  openWorld();
   const world = await screen.findByTestId("world");
   // The season of the date unless picked.
   expect(world.dataset.season).toBe("now");
@@ -203,7 +192,7 @@ it("U picks the world's weather, round and round, names the pick and keeps it (#
   show();
   press("u");
   expect(localStorage.getItem("syzify.world.weather")).toBeNull();
-  press("w");
+  openWorld();
   // Clear unless picked.
   expect((await screen.findByTestId("world")).dataset.weather).toBe("clear");
   vi.useFakeTimers();
@@ -235,7 +224,7 @@ it("opens the world in the weather picked before, and clear when what was kept i
   useRideViewStore.setState({ view3d: true });
   localStorage.setItem("syzify.world.weather", "snow");
   const view = show();
-  press("w");
+  openWorld();
   expect((await screen.findByTestId("world")).dataset.weather).toBe("snow");
   view.unmount();
   localStorage.setItem("syzify.world.weather", "hail");
@@ -245,7 +234,7 @@ it("opens the world in the weather picked before, and clear when what was kept i
 
 it("opens the world in the season picked before, and in the date's when what was kept is no season", async () => {
   useRideViewStore.setState({ view3d: true });
-  localStorage.setItem("syzify.spike.world", "1");
+  useRideViewStore.setState({ world: true });
   localStorage.setItem("syzify.world.season", "winter");
   const first = show();
   expect((await screen.findByTestId("world")).dataset.season).toBe("winter");
@@ -260,7 +249,7 @@ it("I picks the world's style, round and round, names the pick and keeps it (#44
   show();
   press("i");
   expect(localStorage.getItem("syzify.world.style")).toBeNull();
-  press("w");
+  openWorld();
   // The natural one unless picked.
   expect((await screen.findByTestId("world")).dataset.look).toBe("natural");
   vi.useFakeTimers();
@@ -291,7 +280,7 @@ it("opens the world in the style picked before, and in the natural one when what
   useRideViewStore.setState({ view3d: true });
   localStorage.setItem("syzify.world.style", "cyberpunk");
   const view = show();
-  press("w");
+  openWorld();
   expect((await screen.findByTestId("world")).dataset.look).toBe("cyberpunk");
   view.unmount();
   localStorage.setItem("syzify.world.style", "steampunk");
@@ -303,7 +292,7 @@ it("names the style picked in the rider's language, by its name there and not by
   useLanguageStore.setState({ language: "ru" });
   useRideViewStore.setState({ view3d: true });
   show();
-  press("w");
+  openWorld();
   await screen.findByTestId("world");
   press("i");
   expect(screen.getByRole("status").textContent).toBe("Стиль: киберпанк. Клавиша I меняет его.");
@@ -313,3 +302,168 @@ it("names the style picked in the rider's language, by its name there and not by
   expect(screen.getByRole("status").textContent).toBe("Стиль: природный. Клавиша I меняет его.");
 });
 
+
+it("each pick is a setting of the view's bar, named by what it is now, its choices by their names; and the camera's place (#551)", async () => {
+  useRideViewStore.setState({ view3d: true, world: true });
+  const view = show();
+  const world = await screen.findByTestId("world");
+  const names = () => screen.getAllByRole("button").filter((b) => b !== world).map((b) => b.getAttribute("aria-label"));
+  // In the route panel the panel's own button goes round the views: the bar has none.
+  expect(names()).toEqual([
+    "Previous setting",
+    "Season: as the date has it. Y changes it.",
+    "Time of day: as it is now. T changes it.",
+    "Weather: clear. U changes it.",
+    "Style: natural. I changes it.",
+    "Camera: far. Z takes it near or far.",
+    "Next setting",
+  ]);
+  const choices = (of: RegExp) => within(screen.getByRole("list", { name: of })).getAllByRole("button");
+  fireEvent.click(screen.getByRole("button", { name: /^Weather/ }));
+  expect(choices(/^Weather/).map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+    ["clear", "true"],
+    ["cloudy", "false"],
+    ["fog", "false"],
+    ["rain", "false"],
+    ["snow", "false"],
+  ]);
+  // The one named, not the next one.
+  fireEvent.click(choices(/^Weather/)[3]);
+  expect(screen.getByTestId("world").dataset.weather).toBe("rain");
+  expect(localStorage.getItem("syzify.world.weather")).toBe("rain");
+  expect(screen.getByRole("button", { name: "Weather: rain. U changes it." }).getAttribute("aria-expanded")).toBe("true");
+  expect(choices(/^Weather/)[3].getAttribute("aria-pressed")).toBe("true");
+  // Its key goes on from there.
+  press("u");
+  expect(screen.getByTestId("world").dataset.weather).toBe("snow");
+  expect(screen.getByRole("status").textContent).toBe("Weather: snow. U changes it.");
+  // The others the same way.
+  fireEvent.click(screen.getByRole("button", { name: /^Season/ }));
+  fireEvent.click(within(screen.getByRole("list", { name: /^Season/ })).getByRole("button", { name: "winter" }));
+  expect(screen.getByTestId("world").dataset.season).toBe("winter");
+  fireEvent.click(screen.getByRole("button", { name: /^Time of day/ }));
+  fireEvent.click(within(screen.getByRole("list", { name: /^Time of day/ })).getByRole("button", { name: "night" }));
+  expect(screen.getByTestId("world").dataset.daytime).toBe("night");
+  fireEvent.click(screen.getByRole("button", { name: /^Style/ }));
+  fireEvent.click(within(screen.getByRole("list", { name: /^Style/ })).getByRole("button", { name: "cyberpunk" }));
+  expect(screen.getByTestId("world").dataset.look).toBe("cyberpunk");
+  // The camera: three places between its ends, the nearest to where it is marked.
+  fireEvent.click(screen.getByRole("button", { name: /^Camera/ }));
+  expect(choices(/^Camera/).map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+    ["far", "true"],
+    ["halfway", "false"],
+    ["near", "false"],
+  ]);
+  fireEvent.click(choices(/^Camera/)[2]);
+  expect(localStorage.getItem("syzify.world.camera")).toBe("1.000");
+  // Wherever the wheel left it, the place nearest to that: read as the picture is drawn anew.
+  for (const [kept, place] of [["1.000", "near"], ["0.6", "halfway"], ["0.2", "far"]]) {
+    localStorage.setItem("syzify.world.camera", kept);
+    view.unmount();
+    show();
+    expect(await screen.findByRole("button", { name: `Camera: ${place}. Z takes it near or far.` }), kept).toBeTruthy();
+  }
+});
+
+it("full screen, the bar has the switch to the next view, named by where it goes; none for a virtual world's course (#551)", async () => {
+  useRideViewStore.setState({ view3d: false, world: false });
+  const view = show(true);
+  await screen.findByTestId("map");
+  // The flat map has no settings: the switch alone.
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["3D"]);
+  fireEvent.click(screen.getByRole("button", { name: "3D" }));
+  await screen.findByTestId("course-3d");
+  fireEvent.click(screen.getByRole("button", { name: "World" }));
+  const world = await screen.findByTestId("world");
+  expect(within(screen.getByRole("group", { name: "View settings" })).getAllByRole("button")[0].textContent).toBe("2D");
+  // Clear of the map's credits under it, full screen.
+  expect(screen.getByRole("group", { name: "View settings" }).parentElement!.className).toContain("bottom-10");
+  // The world keeps its bar in its own layer: what opens over the map is over the bar too.
+  expect(world.closest(".isolate")).toBe(screen.getByRole("group", { name: "View settings" }).closest(".isolate"));
+  fireEvent.click(screen.getByRole("button", { name: "2D" }));
+  await screen.findByTestId("map");
+  expect(useRideViewStore.getState()).toMatchObject({ view3d: false, world: false });
+  // In the route panel the bar of the flat map and of the 3D one is nothing: the panel has the switch.
+  view.unmount();
+  const panel = show();
+  await screen.findByTestId("map");
+  expect(screen.queryByRole("group", { name: "View settings" })).toBeNull();
+  panel.unmount();
+  // A virtual world's course is the flat map always: nowhere to go.
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RideMap sim={{ course_id: 1, distance_m: 50, speed_kmh: 20, lat: 45, lon: 7 } as SimLive} course={{ ...course, preview: { ...course.preview, simulated: true } }} fill />
+    </QueryClientProvider>,
+  );
+  await screen.findByTestId("map");
+  expect(screen.queryByRole("group", { name: "View settings" })).toBeNull();
+});
+
+it("does not ask again while the answer given is being read back: a busy database takes its time (#551)", async () => {
+  const { api } = await import("../../lib/tauri");
+  let release: (answer: string) => void = () => {};
+  let reads = 0;
+  vi.mocked(api.getSetting).mockImplementation(() => {
+    reads += 1;
+    return reads === 1 ? Promise.resolve(null) : new Promise<string>((resolve) => (release = resolve));
+  });
+  useRideViewStore.setState({ view3d: true, world: true });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Fetch them" }));
+  // The answer is kept, and the read of it is under way.
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await act(async () => {});
+  expect(screen.queryByRole("group", { name: "Real places in the 3D world" })).toBeNull();
+  await act(async () => release("true"));
+  expect(screen.queryByRole("group", { name: "Real places in the 3D world" })).toBeNull();
+  vi.mocked(api.getSetting).mockResolvedValue("false");
+});
+
+it("asks once, the first time the world is opened, whether to fetch the places, and builds the world by the answer (#551)", async () => {
+  const { api } = await import("../../lib/tauri");
+  let stored: string | null = null;
+  vi.mocked(api.getSetting).mockImplementation(async () => stored);
+  vi.mocked(api.setSetting).mockImplementation(async (_key, value) => {
+    stored = value;
+  });
+  useRideViewStore.setState({ view3d: true, world: true });
+  const first = show();
+  // The world is drawn meanwhile, from the terrain alone.
+  const bare = await screen.findByTestId("world");
+  const ask = await screen.findByRole("group", { name: "Real places in the 3D world" });
+  expect(ask.textContent).toContain("tiles.openfreemap.org");
+  fireEvent.click(screen.getByRole("button", { name: "Fetch them" }));
+  await vi.waitFor(() => expect(screen.queryByRole("group", { name: "Real places in the 3D world" })).toBeNull());
+  expect(api.setSetting).toHaveBeenCalledWith("world.places_enabled", "true");
+  // Another world, built with the places.
+  await vi.waitFor(() => expect(screen.getByTestId("world")).not.toBe(bare));
+  first.unmount();
+  // Answered: not asked again.
+  show();
+  await screen.findByTestId("world");
+  expect(screen.queryByRole("group", { name: "Real places in the 3D world" })).toBeNull();
+  // A no is an answer too.
+  first.unmount();
+  cleanup();
+  stored = null;
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Terrain only" }));
+  await vi.waitFor(() => expect(api.setSetting).toHaveBeenLastCalledWith("world.places_enabled", "false"));
+  await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Terrain only" })).toBeNull());
+  vi.mocked(api.getSetting).mockResolvedValue("false");
+});
+
+it("draws the world from the terrain alone when the setting cannot be read or kept, and says so", async () => {
+  const { api } = await import("../../lib/tauri");
+  vi.mocked(api.getSetting).mockRejectedValue(new Error("the vault is locked"));
+  useRideViewStore.setState({ view3d: true, world: true });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RideMap sim={{ course_id: 1, distance_m: 50, speed_kmh: 20, lat: 45, lon: 7 } as SimLive} course={course} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByTestId("world")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("the vault is locked");
+  expect(screen.queryByRole("button", { name: "Fetch them" })).toBeNull();
+  vi.mocked(api.getSetting).mockResolvedValue("false");
+});

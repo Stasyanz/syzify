@@ -2229,6 +2229,7 @@ mod tests {
             speed_kmh: None,
             distance_m: 0.0,
             avg_watts: None,
+            peak_w: [None; 5],
             profile: None,
             links: vec![],
             warnings: vec![],

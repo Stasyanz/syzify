@@ -26,6 +26,7 @@ use super::journal::{Journal, Source};
 use super::link::{Control, ControlId, ControlOutcome, LinkEvent, LinkFailure, SensorLink};
 use super::session::{Session, Tick, PEDALS_HOLD};
 use crate::error::CommandError;
+use crate::import::power_curve::MAX_HOLD_S;
 use crate::models::training::{FinishKind, LinkProblem, LinkState, LinkStatus, SimLive, TrainingFinish, TrainingLive, TrainingPhase};
 
 /// How often the session is ticked.
@@ -166,6 +167,57 @@ pub trait Host {
     fn plugin_still_allowed(&mut self, plugin_id: &str, manifest: &str) -> Allowed;
 }
 
+/// The times the ride's best average power is kept over, seconds (#551).
+const PEAK_WINDOWS: [usize; 5] = [5, 60, 300, 1200, 3600];
+
+/// The best average power of the ride so far over each of `PEAK_WINDOWS`,
+/// kept up a second at a time, on the basis the saved activity's power
+/// curve is drawn on (`import::power_curve`), so that the screen says what
+/// the activity will: over elapsed time, from the first reading on; a second
+/// without a reading takes the last one for up to `MAX_HOLD_S`, and is 0 W
+/// beyond that, so a pause is in the window and can only bring an average
+/// down.
+#[derive(Default)]
+struct Peaks {
+    /// The watts of every second up to and with each, from the first reading.
+    sum: Vec<u64>,
+    /// The last reading: its second, and its watts.
+    last: Option<(u32, u16)>,
+    best: [Option<u16>; 5],
+}
+
+impl Peaks {
+    fn add(&mut self, t: u32, watts: Option<u16>) {
+        // 65535 W is what the ride's file writes for "no power" (`fit`): no reading here either.
+        let Some(watts) = watts.filter(|&w| w != u16::MAX) else { return };
+        if let Some((was, held)) = self.last {
+            // A second told again, or out of its turn, is not another second.
+            if t <= was {
+                return;
+            }
+            for gap in was + 1..t {
+                self.second(if (gap - was) as usize <= MAX_HOLD_S { held } else { 0 });
+            }
+        }
+        self.second(watts);
+        self.last = Some((t, watts));
+    }
+
+    /// One more second of the ride, at `watts`.
+    fn second(&mut self, watts: u16) {
+        let before = self.sum.last().copied().unwrap_or(0);
+        self.sum.push(before + u64::from(watts));
+        let n = self.sum.len();
+        for (best, &window) in self.best.iter_mut().zip(&PEAK_WINDOWS) {
+            if n >= window {
+                let over = self.sum[n - 1] - n.checked_sub(window + 1).map_or(0, |before| self.sum[before]);
+                let avg = (over as f64 / window as f64).round() as u16;
+                *best = Some(best.map_or(avg, |b| b.max(avg)));
+            }
+        }
+    }
+}
+
 /// How often the devices' plugins are checked, in ticks (2 s).
 const DEVICE_CHECK_TICKS: u32 = 8;
 
@@ -200,6 +252,7 @@ struct View {
     began: Option<(f64, Duration)>,
     watts_sum: u64,
     watts_n: u64,
+    peaks: Peaks,
     counted: usize,
     erg: ErgHandle,
     sim: SimHandle,
@@ -248,6 +301,7 @@ impl View {
             began: None,
             watts_sum: 0,
             watts_n: 0,
+            peaks: Peaks::default(),
             counted: 0,
         }
     }
@@ -343,6 +397,7 @@ impl View {
     fn live(&mut self, session: &Session, phase: TrainingPhase, clock: &dyn Clock) -> TrainingLive {
         let now = clock.now();
         for s in &session.seconds()[self.counted..] {
+            self.peaks.add(s.sample.t, s.sample.watts);
             if let Some(w) = s.sample.watts {
                 self.watts_sum += u64::from(w);
                 self.watts_n += 1;
@@ -372,6 +427,7 @@ impl View {
             speed_kmh: self.fresh(Source::Trainer, now, |l| l.speed),
             distance_m: session.seconds().last().and_then(|s| s.sample.distance_m).unwrap_or(0.0),
             avg_watts: (self.watts_n > 0).then(|| (self.watts_sum as f64 / self.watts_n as f64).round() as u16),
+            peak_w: self.peaks.best,
             profile: session.identified_profile().map(|p| p.name.to_string()),
             links: self.links.clone(),
             warnings: self.warnings.clone(),
@@ -1013,6 +1069,106 @@ mod tests {
         }
     }
 
+    /// The best power over a time is the best of its windows: a second without
+    /// a reading takes the last one for up to ten seconds, and is 0 W beyond,
+    /// so a pause is in a window and brings its average down.
+    #[test]
+    fn the_best_power_is_kept_over_each_time_as_the_saved_activity_will_have_it() {
+        let mut peaks = Peaks::default();
+        // No reading yet: nothing to count from.
+        peaks.add(0, None);
+        for (t, watts) in [(1, Some(100)), (2, Some(100)), (3, None), (4, Some(300))] {
+            peaks.add(t, watts);
+        }
+        assert_eq!(peaks.best, [None; 5], "four seconds are not five");
+        peaks.add(5, Some(300));
+        assert_eq!(peaks.best[0], Some(180), "the second without a reading took the last one: 900 W·s over 5 s");
+        peaks.add(6, Some(400));
+        assert_eq!(peaks.best[0], Some(240), "the window moved on: 1200 over 5");
+        peaks.add(7, Some(0));
+        assert_eq!(peaks.best[0], Some(240), "a worse window changes nothing");
+        peaks.add(8, Some(503));
+        assert_eq!(peaks.best[0], Some(301), "300.6 W is 301, not 300");
+        // A second told again, or out of its turn, is not another second.
+        peaks.add(8, Some(2_000));
+        peaks.add(3, Some(2_000));
+        assert_eq!(peaks.best[0], Some(301));
+        // Readings lost for nine seconds: the last one stands for them.
+        peaks.add(18, Some(503));
+        assert_eq!(peaks.best[0], Some(503));
+        // What the ride's file writes as "no power" is no reading here either.
+        peaks.add(19, Some(u16::MAX));
+        assert_eq!(peaks.best[0], Some(503));
+
+        // A pause is in the window, as 0 W past the ten seconds a reading is held for: it brings an average down
+        // and breaks no window.
+        let mut paused = Peaks::default();
+        for t in 0..60 {
+            paused.add(t, Some(300));
+        }
+        assert_eq!(paused.best, [Some(300), Some(300), None, None, None]);
+        for t in 120..180 {
+            paused.add(t, Some(if t == 120 { 300 } else { 400 }));
+        }
+        assert_eq!(paused.best[1], Some(398), "the last minute: 300 and 59 × 400");
+        for t in 180..300 {
+            paused.add(t, Some(400));
+        }
+        assert_eq!(paused.best[2], Some(310), "five minutes with the pause in them: 70 s at 300, 50 s at 0, 300, 179 s at 400");
+    }
+
+    /// What the screen says is what the saved activity's power curve will say
+    /// (#551): the live count and the import's (`compute_power_curve`) on the
+    /// same seconds, as a session records them (`t` rising, a pause a gap)
+    /// and the ride's file keeps them. Rides of every shape: long pauses,
+    /// readings lost for a second to twelve about the ten a reading is held
+    /// for, seconds without power, seconds at 0 W, changes of effort.
+    #[test]
+    fn the_best_power_on_the_screen_is_the_saved_activitys_power_curve() {
+        struct Rng(u64);
+        impl Rng {
+            fn below(&mut self, n: u64) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0 % n
+            }
+        }
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut compared = 0;
+        for ride in 0..200 {
+            let mut seconds: Vec<(u32, Option<u16>)> = Vec::new();
+            let mut t = rng.below(30) as u32;
+            let mut level = 200;
+            for _ in 0..1 + rng.below(8_000) {
+                t += match rng.below(1_000) {
+                    0..=3 => 1 + rng.below(4_000) as u32,
+                    4..=15 => 1 + rng.below(12) as u32,
+                    _ => 0,
+                };
+                level = if rng.below(50) == 0 { rng.below(1_200) } else { level };
+                let watts = match rng.below(20) {
+                    0 => None,
+                    1 => Some(0),
+                    _ => Some((level + 1 + rng.below(60)) as u16),
+                };
+                seconds.push((t, watts));
+                t += 1;
+            }
+            let mut peaks = Peaks::default();
+            seconds.iter().for_each(|&(t, watts)| peaks.add(t, watts));
+            let times: Vec<Option<f64>> = seconds.iter().map(|&(t, _)| Some(1_700_000_000.0 + f64::from(t))).collect();
+            let power: Vec<Option<i32>> = seconds.iter().map(|&(_, watts)| watts.map(i32::from)).collect();
+            let curve = crate::import::power_curve::compute_power_curve(&times, &power);
+            for (best, &window) in peaks.best.iter().zip(&PEAK_WINDOWS) {
+                let saved = curve.iter().find(|p| p.window_s == window as i64).map(|p| p.watts.round() as u16);
+                assert_eq!(*best, saved, "ride {ride}, {window} s");
+                compared += usize::from(saved.is_some());
+            }
+        }
+        assert!(compared > 400, "{compared}");
+    }
+
     #[test]
     fn a_ride_from_pairing_to_the_import() {
         let vault = ScratchDir::new("runner_ride");
@@ -1045,6 +1201,9 @@ mod tests {
         let riding = r.last();
         assert_eq!((riding.phase, riding.ride_s), (TrainingPhase::Riding, 60));
         assert_eq!(riding.avg_watts, Some(200));
+        // A minute ridden: the best 5 s (they hold the one second pushed harder) and the best minute are known, the longer ones not yet.
+        assert_eq!(pairing.peak_w, [None; 5]);
+        assert_eq!(riding.peak_w, [Some(205), Some(200), None, None, None]);
         assert!(riding.distance_m > 400.0, "{}", riding.distance_m);
 
         r.run_to(105_000);

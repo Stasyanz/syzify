@@ -99,22 +99,18 @@ describe("CourseMap", () => {
     expect(credit()).not.toBeNull();
   });
 
-  it("zooms around the rider on ↑ / ↓, and all the way in or out on Z (#408)", () => {
+  it("zooms all the way in around the rider, or out to the whole ride, on Z; the arrows are the gears' (#408, #551)", () => {
     const { map, move } = drawn({ lat: 45.01, lon: 7 });
     const whole = map.getZoom();
     expect(whole).toBeLessThan(15);
-    expect(fireEvent.keyDown(window, { key: "ArrowUp" })).toBe(false); // the page does not scroll
-    expect(map.getZoom()).toBe(whole + 1);
-    expect(map.getCenter().lat).toBeCloseTo(45.01, 3);
-    // The rider rode on: the next step is around where they are now.
+    // The arrows are not the map's: they shift the gears.
+    for (const key of ["ArrowUp", "ArrowDown"]) expect(fireEvent.keyDown(window, { key }), key).toBe(true);
+    expect(map.getZoom()).toBe(whole);
+    // Z by the physical key: in, around where the rider is now; then back to the whole ride.
     move({ lat: 45.03, lon: 7 });
-    fireEvent.keyDown(window, { key: "ArrowUp" });
-    expect(map.getCenter().lat).toBeCloseTo(45.03, 3);
-    fireEvent.keyDown(window, { key: "ArrowDown" });
-    expect(map.getZoom()).toBe(whole + 1);
-    // Z by the physical key, then back to the whole ride.
-    fireEvent.keyDown(window, { key: "я", code: "KeyZ" });
+    expect(fireEvent.keyDown(window, { key: "я", code: "KeyZ" })).toBe(false);
     expect(map.getZoom()).toBe(map.getMaxZoom());
+    expect(map.getCenter().lat).toBeCloseTo(45.03, 3);
     fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
     expect(map.getZoom()).toBe(whole);
     // Cmd+Z is undo, and a held Z does not go back and forth.
@@ -138,8 +134,8 @@ describe("CourseMap", () => {
     map.fire("dragstart");
     at(45.013);
     expect(pan).not.toHaveBeenCalled();
-    // …until a zoom key, which comes back to the rider.
-    fireEvent.keyDown(window, { key: "ArrowUp" });
+    // …until the zoom key, which comes back to the rider.
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
     expect(map.getCenter().lat).toBeCloseTo(45.013, 3);
     at(45.014);
     expect(pan).toHaveBeenCalledTimes(1);
@@ -178,5 +174,65 @@ describe("CourseMap", () => {
     } finally {
       window.removeEventListener("keydown", heard);
     }
+  });
+
+  it("follows the rider over the whole course where the ride's part is no line", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(260);
+    const made = vi.spyOn(L, "map");
+    const { container } = render(<CourseMap simulated={false} points={along(20)} window={{ start: 500, finish: 550 }} rider={{ lat: 45.007, lon: 7 }} />);
+    // The course and the rider's dot: no ride's part.
+    expect(container.querySelectorAll("path.leaflet-interactive").length).toBe(2);
+    const map = made.mock.results[0].value as L.Map;
+    const whole = map.getZoom();
+    // Z in, and back out to the whole course.
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
+    expect(map.getZoom()).toBe(map.getMaxZoom());
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
+    expect(map.getZoom()).toBe(whole);
+  });
+
+  it("stands its zoom buttons in the lower left corner: the ride's numbers are along the top, full screen (#551)", () => {
+    render(<CourseMap simulated={false} points={along(20)} window={{ start: 0, finish: 1900 }} />);
+    expect(screen.getByRole("button", { name: "Zoom in" }).closest(".leaflet-bottom.leaflet-left")).toBeTruthy();
+  });
+
+  it("as the small map shows the rider in its middle with the road about them, moves with the rider, and is not to be handled (#551)", () => {
+    // A square as the full screen has it: 14 rem.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(224);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(224);
+    const made = vi.spyOn(L, "map");
+    const tree = (lat: number) => <CourseMap simulated={false} points={along(100)} window={{ start: 0, finish: 9_900 }} rider={{ lat, lon: 7 }} fill mini />;
+    const { rerender } = render(tree(45.03));
+    const map = made.mock.results[0].value as L.Map;
+    // Not the whole ride, which is 11 km long: the rider in the middle.
+    expect(map.getCenter().lat).toBeCloseTo(45.03, 6);
+    expect(map.getCenter().lng).toBeCloseTo(7, 6);
+    // No more than a kilometre from side to side, at the widest whole zoom that keeps to it: tiles drawn at
+    // another zoom are blurred.
+    const across = map.distance(map.getBounds().getSouthWest(), map.getBounds().getSouthEast());
+    expect(across).toBeLessThanOrEqual(1_000);
+    expect(across).toBeGreaterThan(500);
+    expect(Number.isInteger(map.getZoom())).toBe(true);
+    // To glance at: no buttons, and neither a drag, the wheel, a double click nor two fingers move it.
+    expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
+    for (const handler of [map.dragging, map.scrollWheelZoom, map.doubleClickZoom, map.touchZoom, map.boxZoom]) expect(handler.enabled()).toBe(false);
+    // The rider rides on: the map glides after them, at the zoom it has.
+    const pan = vi.spyOn(map, "panTo");
+    const zoom = map.getZoom();
+    rerender(tree(45.031));
+    expect(pan.mock.calls).toEqual([[L.latLng(45.031, 7), { duration: 1, easeLinearity: 1 }]]);
+    expect(map.getZoom()).toBe(zoom);
+    // Z is the big map's key, not this one's.
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ" });
+    expect(map.getZoom()).toBe(zoom);
+  });
+
+  it("is another map when it turns from the big one to the small one: a map's options are read once", () => {
+    const made = vi.spyOn(L, "map");
+    const tree = (mini: boolean) => <CourseMap simulated={false} points={along(100)} window={{ start: 0, finish: 9_900 }} rider={{ lat: 45.03, lon: 7 }} mini={mini} />;
+    const { rerender } = render(tree(false));
+    rerender(tree(true));
+    expect(made).toHaveBeenCalledTimes(2);
   });
 });

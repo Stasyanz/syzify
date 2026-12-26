@@ -26,8 +26,6 @@ const ZOOM_MAX = 20;
 const ZOOM_STEP = 0.5;
 /** The rider's zoom, kept across the panel's view and full screen. */
 let chosenZoom = ZOOM;
-/** Zoom levels a second while ↑ or ↓ is held. */
-const ZOOM_RATE = 1.4;
 /** How fast the camera's zoom follows its target: the share of the gap a
  * second (about an eighth of a second to settle). */
 const ZOOM_EASE = 8;
@@ -118,48 +116,26 @@ export default function Course3D({ points, window, rider, fill = false, satellit
   // The ride's last report, and when it came: the frames move the rider on.
   const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, at: performance.now() });
   // The zoom: the camera's (`zoomRef`, eased every frame) chases a target
-  // (`target`), which the buttons and the wheel set and a held ↑ / ↓ moves on
-  // smoothly. The state is only for the buttons' limits.
+  // (`target`), which the buttons, the wheel and Z set. The state is only
+  // for the buttons' limits.
   const [zoom, setZoomState] = useState(chosenZoom);
   const zoomRef = useRef(zoom);
   const target = useRef(zoom);
-  /** ↑ held: +1, ↓ held: −1, none: 0. */
-  const hold = useRef(0);
   const setZoom = (z: number) => {
     chosenZoom = target.current = clampZoom(z);
     setZoomState(target.current);
   };
-  // ↑ / ↓ zoom (← / → shift the gears), held, smoothly, until let go. Z: all
-  // the way in, or all the way out, whichever is farther.
+  // Z: all the way in, or all the way out, whichever is farther. (The arrows
+  // shift the gears.)
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
-      const way = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0;
-      const toggle = isLetterKey(e, "z") && !e.repeat;
-      if ((way === 0 && !toggle) || !isRideKey(e)) return;
+      if (!isLetterKey(e, "z") || e.repeat || !isRideKey(e)) return;
       e.preventDefault();
-      // The frames zoom on while held: the key's repeats add nothing.
-      if (way !== 0) hold.current = way;
-      else setZoom(target.current >= (ZOOM_MIN + ZOOM_MAX) / 2 ? ZOOM_MIN : ZOOM_MAX);
-    };
-    const onUp = (e: KeyboardEvent) => {
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      if ((e.key === "ArrowUp" ? 1 : -1) === hold.current) hold.current = 0;
-      setZoomState(target.current);
-    };
-    // A key let go while the window had no focus never comes up: stop.
-    const onBlur = () => {
-      hold.current = 0;
-      setZoomState(target.current);
+      setZoom(target.current >= (ZOOM_MIN + ZOOM_MAX) / 2 ? ZOOM_MIN : ZOOM_MAX);
     };
     // globalThis: the `window` prop (the ride's stretch) shadows the global.
     globalThis.addEventListener("keydown", onDown);
-    globalThis.addEventListener("keyup", onUp);
-    globalThis.addEventListener("blur", onBlur);
-    return () => {
-      globalThis.removeEventListener("keydown", onDown);
-      globalThis.removeEventListener("keyup", onUp);
-      globalThis.removeEventListener("blur", onBlur);
-    };
+    return () => globalThis.removeEventListener("keydown", onDown);
   }, []);
 
   // The wheel zooms full screen. On the page it scrolls the page, as over the
@@ -211,7 +187,6 @@ export default function Course3D({ points, window, rider, fill = false, satellit
     const tick = (now: number) => {
       const dt = Math.min(Math.max(now - last, 0) / 1000, 0.1);
       last = now;
-      if (hold.current !== 0) chosenZoom = target.current = clampZoom(target.current + hold.current * ZOOM_RATE * dt);
       zoomRef.current += (target.current - zoomRef.current) * Math.min(1, dt * ZOOM_EASE);
       const d = riderDistance(report.current.distance, report.current.speed, report.current.at, now, window.finish);
       const here = pointAt(points, d);
@@ -243,7 +218,8 @@ export default function Course3D({ points, window, rider, fill = false, satellit
         style={{ position: "absolute", inset: 0 }}
       />
       <div
-        className="absolute top-2.5 left-2.5 overflow-hidden rounded border-2 border-black/20 bg-clip-padding"
+        // At the foot: full screen, the ride's numbers stand along the top (#551).
+        className="absolute bottom-2.5 left-2.5 overflow-hidden rounded border-2 border-black/20 bg-clip-padding"
         style={{ fontFamily: "'Lucida Console', Monaco, monospace" }}
         data-testid="zoom"
       >
@@ -257,7 +233,7 @@ export default function Course3D({ points, window, rider, fill = false, satellit
       {satellite && (
         <button
           type="button"
-          className="absolute top-[84px] left-2.5 px-2 py-1 rounded border-2 border-black/20 bg-clip-padding bg-card text-ink text-xs font-medium hover:bg-card-2"
+          className="absolute bottom-[84px] left-2.5 px-2 py-1 rounded border-2 border-black/20 bg-clip-padding bg-card text-ink text-xs font-medium hover:bg-card-2"
           onClick={satellite.toggle}
           aria-keyshortcuts="S"
         >

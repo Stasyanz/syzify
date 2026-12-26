@@ -70,10 +70,9 @@ it("says so when the answer could not be read or kept", async () => {
   expect(toggle().getAttribute("aria-checked")).toBe("false");
 });
 
-it("is not shown in a release build, nor asks anything there: the world itself is not there yet", () => {
+it("is shown in a release build too: the world is there (#551)", async () => {
   vi.stubEnv("DEV", false);
   mocked.getSetting.mockResolvedValue("true");
   show();
-  expect(screen.queryByRole("switch")).toBeNull();
-  expect(mocked.getSetting).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true"));
 });

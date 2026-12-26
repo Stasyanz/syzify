@@ -1188,6 +1188,9 @@ export interface TrainingLive {
   speed_kmh: number | null;
   distance_m: number;
   avg_watts: number | null;
+  /** The best average power of the ride so far over 5 s, 1, 5, 20 and
+   * 60 min, watts (#551); null for a time not yet ridden in one piece. */
+  peak_w: (number | null)[];
   /** The trainer's profile name, once it said who it is. */
   profile: string | null;
   links: LinkStatus[];

@@ -30,10 +30,9 @@ describe("isLetterKey", () => {
 });
 
 describe("shiftForKey", () => {
-  it("shifts harder on →, Page Up, + and =, easier on ←, Page Down, − and _; ↑ ↓ are not gears (they zoom the 3D view)", () => {
-    for (const key of ["ArrowRight", "PageUp", "+", "="]) expect(press(key), key).toBe(1);
-    for (const key of ["ArrowLeft", "PageDown", "-", "_"]) expect(press(key), key).toBe(-1);
-    for (const key of ["ArrowUp", "ArrowDown"]) expect(press(key), key).toBe(0);
+  it("shifts harder on →, ↑, Page Up, + and =, easier on ←, ↓, Page Down, − and _: a clicker sends one pair or another", () => {
+    for (const key of ["ArrowRight", "ArrowUp", "PageUp", "+", "="]) expect(press(key), key).toBe(1);
+    for (const key of ["ArrowLeft", "ArrowDown", "PageDown", "-", "_"]) expect(press(key), key).toBe(-1);
     for (const key of ["Escape", "Enter", " ", "a"]) expect(press(key), key).toBe(0);
   });
 

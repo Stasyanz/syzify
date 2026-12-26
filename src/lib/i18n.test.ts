@@ -322,6 +322,8 @@ describe("the dictionaries", () => {
       "settings.tab.garage", "plugins.page.fallbackName", "settings.garage.title",
       // A trade name (#277).
       "training.setup.viaBle",
+      // The unit's symbols, as Italian writes them (#551).
+      "training.metric.wkg", "training.peaks.minutes",
       // The same word (#418).
       "training.view.satellite",
       // The style's name, the same word (#440).

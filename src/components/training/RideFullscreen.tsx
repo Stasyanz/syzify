@@ -1,19 +1,33 @@
 import { useEffect } from "react";
-import { formatDistance, formatDuration, formatGrade, formatHR, formatPower, formatSpeed, formatWhole } from "../../lib/format";
+import { useQuery } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n";
-import type { TrainingLive } from "../../lib/types";
+import { api } from "../../lib/tauri";
+import type { SimLive, TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
-import { useSimCourseStore } from "../../stores/simCourseStore";
+import { useSimCourseStore, type RiddenCourse } from "../../stores/simCourseStore";
+import { CourseMap } from "./CourseMap";
+import { MainData } from "./MainData";
 import { pluginDeviceTrouble } from "./PluginDevices";
+import { PowerPeaks } from "./PowerPeaks";
 import { RideMap } from "./RideMap";
-import { RoadAhead } from "./RoadAhead";
 import { linkText, roleText, satelliteRefusalText, simStateText } from "./rideText";
+import { useSimTrack } from "./useSimTrack";
 
-function Tile({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
+/** Where the rider is on a small flat map, the road about them, for a glance
+ * from the 3D map and from the world (#551). */
+function MiniMap({ sim, course }: { sim: SimLive; course: RiddenCourse }) {
+  const { track } = useSimTrack(sim);
   return (
-    <div className="rounded-card bg-bg/75 backdrop-blur px-4 py-2 min-w-32">
-      <div className="text-xs uppercase tracking-wide text-muted truncate">{label}</div>
-      <div className={`${big ? "text-4xl lg:text-5xl" : "text-3xl"} font-bold tabular-nums whitespace-nowrap`}>{value}</div>
+    // The line and the rider's mark take presses of their own right (Leaflet's style): not here.
+    <div className="pointer-events-none h-56 w-56 overflow-hidden rounded-card border border-border-2 [&_.leaflet-interactive]:pointer-events-none!">
+      <CourseMap
+        points={track ? track.points : course.preview.points}
+        window={track ? { start: 0, finish: track.total_m } : course}
+        rider={{ lat: sim.lat, lon: sim.lon }}
+        simulated={false}
+        fill
+        mini
+      />
     </div>
   );
 }
@@ -44,7 +58,8 @@ function Notes({ live }: { live: TrainingLive }) {
   ].filter((note) => note != null);
   if (!paused && notes.length === 0) return null;
   return (
-    <div className="flex items-center justify-center gap-3" role="status">
+    // The pause's sign in the middle, what is said under it.
+    <div className="flex flex-col items-center gap-3" role="status">
       {paused && (
         <div className="shrink-0 rounded-card bg-bg/85 p-5">
           <svg viewBox="0 0 24 24" className="w-16 h-16 fill-ink" aria-hidden="true">
@@ -67,23 +82,28 @@ function Notes({ live }: { live: TrainingLive }) {
   );
 }
 
-const BUTTON = "px-3 py-1.5 rounded-field bg-bg/80 border border-border-2 text-sm font-medium hover:bg-card-2";
-
-/** The ride full screen (#408): the route's map behind, the numbers on
- * top. Esc or the button leaves it; the route panel stays mounted under it,
- * so the gear keys keep working. */
+/** The ride full screen (#408): the route's map behind, and over it (#551)
+ * the ride's best power at the left, the ride's numbers in the middle,
+ * the whole route on a small map at the right where the picture itself is
+ * not that map, and the view's settings at the foot, which are the map's
+ * own. Esc leaves it, and F; the route panel stays mounted under it, so the
+ * gear keys keep working. */
 export function RideFullscreen({ live }: { live: TrainingLive }) {
   const t = useT();
   const course = useSimCourseStore((s) => s.course);
   const setFullscreen = useRideViewStore((s) => s.setFullscreen);
+  const view3d = useRideViewStore((s) => s.view3d);
   const sim = live.sim;
+  const { data: ftp = null } = useQuery({ queryKey: ["trainingFtp"], queryFn: api.trainingFtp });
+  const { data: rider } = useQuery({ queryKey: ["riderProfile"], queryFn: () => api.getRiderProfile() });
 
   // Only the key here: the window and the flag follow the flag itself (in
   // LiveRide), so a mount, an unmount or StrictMode's second mount changes
   // nothing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(false);
+      // Not an Esc that something took: the view's settings close what they have open by it.
+      if (e.key === "Escape" && !e.defaultPrevented) setFullscreen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -100,34 +120,18 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
       data-ride-fullscreen=""
     >
       {course && sim && <RideMap sim={sim} course={course} fill cadence={live.cadence_rpm} />}
-      {/* The road's numbers, top, the road ahead, and what the rider must know. */}
-      <div className="absolute top-4 left-20 right-20 flex flex-col items-center gap-3 pointer-events-none">
-        {/* Columns of one width, whatever the numbers say: the road ahead is
-            as wide as the row, and a column more (the gears) widens both. They
-            shrink together in a small window, clear of the corners' buttons. */}
-        <div className="w-fit max-w-full flex flex-col gap-3">
-          <div className="grid grid-flow-col auto-cols-[minmax(0,14rem)] gap-3">
-            {sim && <Tile label={t("training.sim.grade")} value={formatGrade(sim.grade_pct)} big />}
-            {sim && <Tile label={t("training.sim.speed")} value={formatSpeed(sim.speed_kmh / 3.6)} />}
-            {sim && <Tile label={t("training.sim.left")} value={formatDistance(sim.distance_left_m)} />}
-            {sim?.gears?.gear != null && <Tile label={t("training.sim.gears")} value={`${sim.gears.gear}/${sim.gears.count}`} />}
-          </div>
-          {sim && <RoadAhead sim={sim} />}
+      <div className="absolute inset-x-4 top-4 grid grid-cols-[14rem_minmax(0,1fr)_14rem] items-start gap-4 pointer-events-none">
+        <PowerPeaks peakW={live.peak_w} avgWatts={live.avg_watts} ftp={ftp} />
+        <div className="flex min-w-0 flex-col items-center gap-3">
+          {sim && (
+            <div className="w-full max-w-[50rem]">
+              <MainData live={live} sim={sim} ftp={ftp} weightKg={rider?.weight_kg ?? null} />
+            </div>
+          )}
+          <Notes live={live} />
         </div>
-        <Notes live={live} />
-      </div>
-      {/* The rider's numbers, bottom, clear of the map's credits. */}
-      <div className="absolute bottom-10 left-4 right-4 flex flex-wrap gap-3 justify-center pointer-events-none">
-        <Tile label={t("training.metric.power")} value={formatPower(live.watts)} big />
-        <Tile label={t("training.metric.cadence")} value={live.cadence_rpm == null ? "--" : formatWhole(live.cadence_rpm, "rpm")} />
-        <Tile label={t("training.metric.heartRate")} value={formatHR(live.heart_rate)} />
-        <Tile label={t("training.metric.time")} value={formatDuration(live.ride_s)} />
-        <Tile label={t("training.metric.distance")} value={formatDistance(live.distance_m)} />
-      </div>
-      <div className="absolute top-4 right-4 flex gap-2">
-        <button type="button" className={BUTTON} aria-label={t("common.map.exitFullscreen")} onClick={() => setFullscreen(false)} translate="no">
-          Esc
-        </button>
+        {/* A virtual world's course is the flat map itself, whatever the view. */}
+        <div className="flex justify-end">{course && sim && view3d && !course.preview.simulated && <MiniMap sim={sim} course={course} />}</div>
       </div>
     </div>
   );

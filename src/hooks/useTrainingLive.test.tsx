@@ -38,6 +38,7 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     speed_kmh: 30,
     distance_m: 80,
     avg_watts: 200,
+    peak_w: [null, null, null, null, null],
     profile: null,
     links: [],
     warnings: [],

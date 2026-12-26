@@ -19,6 +19,34 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   not hold, with no watch folder to set up. A device that was plugged in
   before Syzify started is offered at launch. A device that connects over
   MTP and not as a drive, as many newer watches do, is not seen.
+- **The 3D world** (#433, #551). A route ridden on a trainer has a third
+  view beside the map and the 3D map: a world built along the course from
+  its terrain, with the road, trees, buildings and water, a rider who pedals
+  at your cadence, the time of day, the season and the weather. M and the
+  view's button go round the three views. In the world a row of round
+  buttons at the foot of the picture, and the keys T, Y, U and I, change the
+  season, the time of day, the weather and the style; the camera comes
+  nearer and goes away by its button there, by Z, and by the mouse's wheel
+  or two fingers on a touchpad (full screen; in the route panel with Ctrl
+  or Cmd held, as the 3D map zooms). Woods, water and buildings stand
+  where they really are only if you allow it: the first time the world is
+  opened it asks whether to fetch map tiles for the course's area from
+  tiles.openfreemap.org (OpenStreetMap data), which tells that server where
+  the course is. Without them the world is drawn from the terrain alone.
+  The answer can be changed in Settings. Looked at on macOS and Linux.
+- **A ride's numbers full screen, laid out anew** (#551). Along the top of
+  the full screen: at the left the ride's best power over 5 seconds, 1, 5
+  and 20 minutes and an hour, counted as the saved activity's power curve
+  is (a pause is in it, as 0 W), with the average; in the middle one panel
+  with the power in a gauge's ring that fills in the colors of the power
+  zones up to your share of the FTP, the heart rate and the cadence, the
+  speed, the ride's time and a workout's time left, the distance, the
+  altitude and the metres climbed, the grade, the gear, the way left, and
+  the road ahead along its foot; at the right, in the 3D map and the world,
+  a small flat map of where you are. The view's settings and the switch to
+  the next view are a row of buttons at the foot, as large as the picture
+  asks. The maps' zoom buttons stand in the lower left corner. The full
+  screen is left by Esc or F: it has no button for that any more.
 - **Indoor training on Linux** (#359). The Training section is there on
   Linux as on macOS: a smart trainer, power pedals and a heart rate strap
   over Bluetooth, free riding and ERG. Fitted to Linux's Bluetooth: a search
@@ -37,6 +65,10 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   needs `libdbus-1-dev`.
 
 ### Changed
+- The arrows ↑ and ↓ shift the virtual gears, as ← and → do (#551): some
+  presentation clickers send these and not Page Up and Page Down. They no
+  longer zoom the map of a ride or move the world's camera: Z and the zoom
+  buttons do, and in the 3D map and the world the wheel.
 - Virtual gears have small steps at the top (#527). The 24 gears were spread
   evenly, each 9 % faster than the last: on a flat road that is a quarter
   more power a shift, a wall from about 35 km/h up. Now the table is uneven,

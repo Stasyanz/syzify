@@ -101,7 +101,7 @@ describe("SimPanel", () => {
     expect(screen.getByText("Trainer difficulty: 50%")).toBeTruthy();
     // What each is, behind its "i"; the slider and the switch keep their names.
     expect(screen.getAllByRole("note").map((n) => [n.parentElement?.textContent, n.getAttribute("aria-label")])).toEqual([
-      ["Virtual gears", "For a trainer with a single cog: shift as on the road. ← →, + − or a presentation clicker's Page Up / Page Down shift too."],
+      ["Virtual gears", "For a trainer with a single cog: shift as on the road. ← →, ↑ ↓, + − and a presentation clicker's buttons shift too."],
       ["Trainer difficulty: 50%", "The share of each grade the trainer makes you feel; your speed takes it whole."],
     ]);
     expect(screen.getByRole("slider", { name: "Trainer difficulty" })).toBeTruthy();
@@ -190,8 +190,18 @@ describe("SimPanel", () => {
     // Until the ride's track is there: the picker's line, the rider on it.
     expect((await screen.findByTestId("map3d")).dataset.line).toBe("11 points, 500–1500, rider 800, card");
     expect(screen.queryByTestId("map")).toBeNull();
+    // The button is named by the view it goes to: the world next (#551), then the flat map.
+    fireEvent.click(screen.getByRole("button", { name: "World" }));
+    expect(useRideViewStore.getState()).toMatchObject({ view3d: true, world: true });
+    expect(screen.getByText(/T time of day, Y season, U weather, I style\.$/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "2D" }));
+    expect(useRideViewStore.getState()).toMatchObject({ view3d: false, world: false });
     expect(screen.getByTestId("map")).toBeTruthy();
+    // M goes the same round.
+    for (const view of [{ view3d: true, world: false }, { view3d: true, world: true }, { view3d: false, world: false }]) {
+      fireEvent.keyDown(window, { key: "m", code: "KeyM" });
+      expect(useRideViewStore.getState()).toMatchObject(view);
+    }
   });
 
   it("rides a virtual world on the flat blank map: no 3D, by the button or M (#417)", async () => {
@@ -205,7 +215,7 @@ describe("SimPanel", () => {
     expect(screen.getByTestId("map").dataset.simulated).toBe("true");
     expect(screen.queryByTestId("map3d")).toBeNull();
     expect(screen.queryByRole("button", { name: /^[23]D$/ })).toBeNull();
-    expect(screen.getByText("Keys: Space pause, F full screen, ↑ ↓ zoom, Z zoom all the way in or out.")).toBeTruthy();
+    expect(screen.getByText("Keys: Space pause, F full screen, Z zoom all the way in or out.")).toBeTruthy();
     fireEvent.keyDown(window, { key: "m", code: "KeyM" });
     expect(useRideViewStore.getState().view3d).toBe(true); // kept for the next one
     fireEvent.keyDown(window, { key: "f", code: "KeyF" });
@@ -381,7 +391,7 @@ describe("SimPanel", () => {
     expect(mocked.trainingSetGears).toHaveBeenCalledTimes(1);
   });
 
-  it("shifts from the buttons, the arrows, + and −, and a clicker's Page Up / Down", async () => {
+  it("shifts from the buttons, the arrows of both pairs, + and −, and a clicker's Page Up / Down", async () => {
     useGearsStore.setState({ on: true });
     const { again } = renderPanel(sim({ gears: { gear: 16, count: 24, ratio: 2.747 } }));
     fireEvent.click(screen.getByRole("button", { name: "Harder gear" }));
@@ -390,9 +400,9 @@ describe("SimPanel", () => {
     expect(mocked.trainingShift.mock.calls.map((c) => c[0])).toEqual([1, -1]);
 
     mocked.trainingShift.mockClear();
-    for (const key of ["ArrowRight", "PageUp", "+", "ArrowLeft", "PageDown", "-", "a"]) fireEvent.keyDown(window, { key });
+    for (const key of ["ArrowRight", "ArrowUp", "PageUp", "+", "ArrowLeft", "ArrowDown", "PageDown", "-", "a"]) fireEvent.keyDown(window, { key });
     await act(async () => {});
-    expect(mocked.trainingShift.mock.calls.map((c) => c[0])).toEqual([1, 1, 1, -1, -1, -1]);
+    expect(mocked.trainingShift.mock.calls.map((c) => c[0])).toEqual([1, 1, 1, 1, -1, -1, -1, -1]);
     // The page does not scroll on a shift.
     const event = new KeyboardEvent("keydown", { key: "PageDown", cancelable: true });
     act(() => {

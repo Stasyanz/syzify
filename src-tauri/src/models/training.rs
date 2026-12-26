@@ -303,6 +303,10 @@ pub struct TrainingLive {
     pub speed_kmh: Option<f32>,
     pub distance_m: f32,
     pub avg_watts: Option<u16>,
+    /// The best average power of the ride so far over 5 s, 1, 5, 20 and
+    /// 60 min, watts (#551), counted as the saved activity's power curve is;
+    /// None for a time the ride has not lasted yet.
+    pub peak_w: [Option<u16>; 5],
     /// The trainer's profile, once it said who it is.
     pub profile: Option<String>,
     pub links: Vec<LinkStatus>,

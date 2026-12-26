@@ -1,13 +1,30 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useLanguageStore } from "../../lib/i18n";
-import type { SimLive, TrainingLive } from "../../lib/types";
+import type { SimLive, SimTrack, TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 
-vi.mock("./RideMap", () => ({ RideMap: ({ fill }: { fill?: boolean }) => <div data-testid="ride-map" data-fill={String(fill)} /> }));
-vi.mock("./RoadAhead", () => ({ RoadAhead: ({ sim }: { sim: SimLive }) => <div data-testid="road-ahead">{sim.distance_m}</div> }));
+const asked = vi.hoisted(() => ({ track: null as unknown, ftp: 250 as number | null, weight: 70 as number | null }));
+vi.mock("../../lib/tauri", () => ({ api: { trainingFtp: vi.fn(async () => asked.ftp), getRiderProfile: vi.fn(async () => ({ weight_kg: asked.weight })) } }));
+vi.mock("./useSimTrack", () => ({ useSimTrack: () => ({ track: asked.track, error: null }) }));
+vi.mock("./RideMap", () => ({ RideMap: ({ fill, cadence }: { fill?: boolean; cadence?: number | null }) => <div data-testid="ride-map" data-fill={String(fill)} data-cadence={String(cadence)} /> }));
+vi.mock("./MainData", () => ({
+  MainData: ({ live, sim, ftp, weightKg }: { live: TrainingLive; sim: SimLive; ftp: number | null; weightKg: number | null }) => (
+    <div data-testid="main-data" data-watts={String(live.watts)} data-at={sim.distance_m} data-ftp={String(ftp)} data-weight={String(weightKg)} />
+  ),
+}));
+vi.mock("./PowerPeaks", () => ({
+  PowerPeaks: ({ peakW, avgWatts, ftp }: { peakW: (number | null)[]; avgWatts: number | null; ftp: number | null }) => <div data-testid="peaks" data-peaks={JSON.stringify(peakW)} data-avg={String(avgWatts)} data-ftp={String(ftp)} />,
+}));
+vi.mock("./CourseMap", () => ({
+  CourseMap: (props: { points: unknown[]; window: { start: number; finish: number }; rider?: { lat: number; lon: number }; simulated: boolean; fill?: boolean; mini?: boolean }) => (
+    <div data-testid="mini-map" data-props={JSON.stringify({ ...props, points: props.points.length })} />
+  ),
+}));
 
 import { RideFullscreen } from "./RideFullscreen";
 
@@ -26,52 +43,109 @@ const sim: SimLive = {
   gears: { gear: 16, count: 24, ratio: 2.8 },
 };
 const live = (over: Partial<TrainingLive> = {}) =>
-  ({ phase: "riding", ride_s: 65, watts: 210, cadence_rpm: 88, heart_rate: 140, distance_m: 300, sim, links: [], devices: [], warnings: [], ...over }) as TrainingLive;
+  ({ phase: "riding", ride_s: 65, watts: 210, avg_watts: 190, peak_w: [300, 220, null, null, null], cadence_rpm: 88, heart_rate: 140, distance_m: 300, sim, links: [], devices: [], warnings: [], ...over }) as TrainingLive;
+const course = (simulated = false) => ({ preview: { name: null, total_m: 1_000, has_elevation: true, simulated, points: [{ distance_m: 0, lat: 45, lon: 7, elevation_m: 100, grade_pct: 0 }] }, start: 100, finish: 900 });
+
+/** With the queries the screen asks: the rider's FTP and weight. */
+const show = (ui: ReactElement) => {
+  const client = new QueryClient();
+  return render(ui, { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+};
 
 beforeEach(() => {
   act(() => useLanguageStore.getState().setPref("en"));
   useRideViewStore.setState({ fullscreen: true, view3d: true, refusal: null });
-  useSimCourseStore.setState({ course: { preview: { name: null, total_m: 1_000, has_elevation: true, simulated: false, points: [] }, start: 0, finish: 1_000 } });
+  useSimCourseStore.setState({ course: course() });
+  Object.assign(asked, { track: null, ftp: 250, weight: 70 });
 });
 afterEach(() => {
   cleanup();
 });
 
 describe("RideFullscreen (#408)", () => {
-  it("shows the map edge to edge with the road's and the rider's numbers over it", () => {
-    const { rerender } = render(<RideFullscreen live={live()} />);
-    expect(screen.getByTestId("ride-map").dataset.fill).toBe("true");
-    for (const text of ["+5.2%", "18.0 km/h", "700 m", "16/24", "210 W", "88 rpm", "140 bpm"]) expect(screen.getByText(text), text).toBeTruthy();
-    // The road ahead right under the top row.
-    const road = screen.getByTestId("road-ahead");
-    expect(road.textContent).toBe("300");
-    expect(road.previousElementSibling?.textContent).toContain("+5.2%");
-    // Laid over the map, it leaves the map's buttons to be clicked.
-    expect(road.closest(".pointer-events-none")).toBeTruthy();
-    // No cadence yet, the gears off, the route over.
-    rerender(<RideFullscreen live={live({ cadence_rpm: null, sim: { ...sim, gears: null } })} />);
-    expect(screen.queryByText("16/24")).toBeNull();
-    expect(screen.getAllByText("--").length).toBe(1);
-    rerender(<RideFullscreen live={live({ sim: null })} />);
-    expect(screen.queryByTestId("ride-map")).toBeNull();
-    expect(screen.queryByTestId("road-ahead")).toBeNull();
+  it("shows the map edge to edge, and over it the best power, the ride's numbers and a small map of where the rider is (#551)", async () => {
+    const { rerender } = show(<RideFullscreen live={live()} />);
+    const map = screen.getByTestId("ride-map");
+    expect(map.dataset.fill).toBe("true");
+    // The world's rider pedals at the rider's cadence.
+    expect(map.dataset.cadence).toBe("88");
+    // Until the FTP and the weight have come, without them.
+    expect(screen.getByTestId("main-data").dataset).toMatchObject({ watts: "210", at: "300", ftp: "null", weight: "null" });
+    await vi.waitFor(() => expect(screen.getByTestId("main-data").dataset).toMatchObject({ ftp: "250", weight: "70" }));
+    expect(screen.getByTestId("peaks").dataset).toMatchObject({ peaks: "[300,220,null,null,null]", avg: "190", ftp: "250" });
+    // Laid over the map, they leave the map's buttons to be clicked; the map is under them all.
+    const over = screen.getByTestId("main-data").closest(".pointer-events-none")!;
+    expect(over.contains(screen.getByTestId("peaks"))).toBe(true);
+    expect(over.contains(screen.getByTestId("mini-map"))).toBe(true);
+    expect(over.contains(map)).toBe(false);
+    expect(map.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The best power, the numbers, the small map: left to right.
+    expect(Array.from(over.querySelectorAll("[data-testid]"), (el) => (el as HTMLElement).dataset.testid)).toEqual(["peaks", "main-data", "mini-map"]);
+    // The small map before the ride's track has come: the picker's sample and the ride's stretch of it.
+    const mini = () => JSON.parse(screen.getByTestId("mini-map").dataset.props!);
+    expect(mini()).toMatchObject({ points: 1, window: { start: 100, finish: 900 }, rider: { lat: 45, lon: 7 }, simulated: false, fill: true, mini: true });
+    // It is to glance at: no press is its own, the line's and the rider's mark's neither.
+    const box = screen.getByTestId("mini-map").parentElement!;
+    expect(box.className).toContain("pointer-events-none");
+    expect(box.className).toContain("[&_.leaflet-interactive]:pointer-events-none!");
+    // As high as the blocks beside it.
+    expect(box.className).toContain("h-56 w-56");
+    // With the track: every bend of it, from 0 at the stretch's start.
+    asked.track = { points: [{}, {}, {}], total_m: 800 } as unknown as SimTrack;
+    rerender(<RideFullscreen live={live({ sim: { ...sim, lat: 45.1 } })} />);
+    expect(mini()).toMatchObject({ points: 3, window: { start: 0, finish: 800 }, rider: { lat: 45.1, lon: 7 } });
   });
 
-  it("leaves by Esc or its button, not by another key", () => {
-    render(<RideFullscreen live={live()} />);
+  it("has no small map where the picture is that map itself: the flat view, a virtual world's course; and nothing of the route with none", async () => {
+    useRideViewStore.setState({ view3d: false });
+    show(<RideFullscreen live={live()} />);
+    expect(screen.queryByTestId("mini-map")).toBeNull();
+    expect(screen.getByTestId("main-data")).toBeTruthy();
+    // 3D asked for a course that has no terrain: the flat map is drawn, whatever the view.
+    act(() => useRideViewStore.setState({ view3d: true }));
+    expect(screen.getByTestId("mini-map")).toBeTruthy();
+    act(() => useSimCourseStore.setState({ course: course(true) }));
+    expect(screen.queryByTestId("mini-map")).toBeNull();
+    // A rider with no weight set, no FTP.
+    Object.assign(asked, { ftp: null, weight: null });
+    cleanup();
+    show(<RideFullscreen live={live()} />);
+    await act(async () => {});
+    expect(screen.getByTestId("main-data").dataset).toMatchObject({ ftp: "null", weight: "null" });
+    cleanup();
+    // The route over (a free ride): the best power alone.
+    const free = show(<RideFullscreen live={live({ sim: null })} />);
+    expect(screen.queryByTestId("ride-map")).toBeNull();
+    expect(screen.queryByTestId("main-data")).toBeNull();
+    expect(screen.queryByTestId("mini-map")).toBeNull();
+    expect(screen.getByTestId("peaks")).toBeTruthy();
+    free.unmount();
+    // No course kept (the app started into a ride): no map to draw.
+    useSimCourseStore.setState({ course: null });
+    show(<RideFullscreen live={live()} />);
+    expect(screen.queryByTestId("ride-map")).toBeNull();
+    expect(screen.queryByTestId("mini-map")).toBeNull();
+    expect(screen.getByTestId("main-data")).toBeTruthy();
+  });
+
+  it("leaves by Esc, not by another key; and has no button for it, Esc being what every full screen leaves by (#551)", () => {
+    show(<RideFullscreen live={live()} />);
     const view = () => useRideViewStore.getState();
     fireEvent.keyDown(window, { key: "a" });
     expect(view().fullscreen).toBe(true);
+    expect(screen.queryByRole("button")).toBeNull();
+    // An Esc that something took (the view's settings close by it) is not the screen's.
+    const taken = createEvent.keyDown(window, { key: "Escape" });
+    taken.preventDefault();
+    fireEvent(window, taken);
+    expect(view().fullscreen).toBe(true);
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(view().fullscreen).toBe(false);
-    view().setFullscreen(true);
-    fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
     expect(view().fullscreen).toBe(false);
   });
 
   it("says when a plugin's device is in trouble, and nothing of one that works", () => {
     const remote = { plugin_id: "com.remote", plugin_name: "Remote", status: "ready" as const, problem: null, label: "Gear 5", plugin_error: false, battery_pct: 80, not_shifting: false };
-    const { rerender } = render(<RideFullscreen live={live({ devices: [remote] })} />);
+    const { rerender } = show(<RideFullscreen live={live({ devices: [remote] })} />);
     expect(screen.queryByRole("status")).toBeNull();
     rerender(
       <RideFullscreen
@@ -96,7 +170,7 @@ describe("RideFullscreen (#408)", () => {
     const both = [remote, { ...remote, plugin_id: "b" }];
     const strap = { role: "strap" as const, state: "lost" as const, name: null, problem: null, detail: null };
     const lines = () => Array.from(screen.queryByRole("status")?.querySelectorAll("p") ?? [], (p) => p.textContent);
-    const { rerender } = render(<RideFullscreen live={live({ devices: both })} />);
+    const { rerender } = show(<RideFullscreen live={live({ devices: both })} />);
     expect(lines()).toEqual(["Remote: Turn the virtual gears on to shift with it"]);
     rerender(<RideFullscreen live={live({ devices: both, links: [strap] })} />);
     expect(lines()).toHaveLength(2);
@@ -107,7 +181,7 @@ describe("RideFullscreen (#408)", () => {
   });
 
   it("says what the covered panel says: the trainer, the links, the journal, a refused shift", () => {
-    const { rerender } = render(<RideFullscreen live={live()} />);
+    const { rerender } = show(<RideFullscreen live={live()} />);
     expect(screen.queryByRole("status")).toBeNull();
     useRideViewStore.setState({ refusal: "The trainer refused the gear" });
     rerender(

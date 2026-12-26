@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { formatGrade } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import type { SimLive } from "../../lib/types";
 import { GRADE_FLAT_COLOR } from "../activity/chartZones";
@@ -21,20 +20,21 @@ function categoryColor(category: number): string {
 }
 
 /** The road just ahead of the rider, as wide as its place, colored by grade,
- * with the rider's mark on it. The road moves under the mark. Nothing for a
+ * with the rider's mark on it. The road moves under the mark. It is the foot
+ * of the ride's panel (#551), which says the grade itself. Nothing for a
  * course without heights. */
 export function RoadAhead({ sim }: { sim: SimLive }) {
   const t = useT();
   const { track } = useSimTrack(sim);
   const profile = track?.has_elevation ? track.profile : null;
   const bands = useMemo(() => (profile ? gradeBands(profile) : []), [profile]);
-  if (!profile || bands.length === 0) return null;
   const at = sim.distance_m;
+  if (!profile) return null;
   const { low, span, rider } = stretchAt(profile, at);
   const sx = 100 / (BEHIND_M + AHEAD_M);
   const sy = (100 - GROUND - HEADROOM) / span;
   return (
-    <div className="relative h-24 rounded-card overflow-hidden bg-bg/75 backdrop-blur" role="img" aria-label={t("training.view.roadAhead")}>
+    <div className="relative h-14 shrink-0 overflow-hidden" role="img" aria-label={t("training.view.roadAhead")}>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full">
         {/* Drawn in metres, then moved and scaled as one: a glide between two
             reports is the browser's, not a frame loop of ours. */}
@@ -56,8 +56,8 @@ export function RoadAhead({ sim }: { sim: SimLive }) {
         className="absolute flex flex-col items-center -translate-x-1/2 -translate-y-full"
         style={{ left: `${RIDER_X}%`, top: `${100 - GROUND - rider * (100 - GROUND - HEADROOM)}%`, transition: `top ${GLIDE}` }}
       >
-        <span className="rounded-field bg-ink text-bg px-2 py-0.5 text-sm font-bold tabular-nums whitespace-nowrap shadow">{formatGrade(sim.grade_pct)}</span>
-        <span className="w-1 h-2 bg-ink" />
+        <span className="h-2.5 w-2.5 rounded-full bg-ink" />
+        <span className="h-2 w-1 bg-ink" />
       </div>
     </div>
   );

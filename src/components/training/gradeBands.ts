@@ -94,6 +94,19 @@ export function stretchAt(profile: RoadProfile, at: number): { low: number; span
   return { low, span, rider: (here - low) / span };
 }
 
+/** Metres climbed from the course's start to `at`: every rise of the profile
+ * on the way, the falls left out. */
+export function climbedTo(profile: RoadProfile, at: number): number {
+  const { distance_m, elevation_m } = profile;
+  let up = 0;
+  let was = elevation_m[0];
+  for (let i = 1; i < distance_m.length && distance_m[i] <= at; i++) {
+    up += Math.max(0, elevation_m[i] - was);
+    was = elevation_m[i];
+  }
+  return up + Math.max(0, elevationAt(profile, at) - was);
+}
+
 /** The ground under a band, in metres (y down), and only its part about the
  * rider: a course may be a thousand kilometres. A point past each side of
  * the strip is kept, so nothing changes in sight. It reaches one point into

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoadProfile } from "../../lib/types";
-import { AHEAD_M, BEHIND_M, MIN_SPAN_M, bandPath, gradeBands, stretchAt } from "./gradeBands";
+import { AHEAD_M, BEHIND_M, MIN_SPAN_M, bandPath, climbedTo, gradeBands, stretchAt } from "./gradeBands";
 
 /** A road with a point each 10 m, its grade given by distance. */
 function road(total: number, grade: (d: number) => number): RoadProfile {
@@ -116,5 +116,28 @@ describe("a band's ground", () => {
     expect(bandPath(two, flat, 9_000)).toBeNull();
     expect(Math.max(...xs(bandPath(two, flat, 4_800)!))).toBe(5_010);
     expect(Math.max(...xs(bandPath(two, climb, 9_900)!))).toBe(10_000);
+  });
+});
+
+describe("the metres climbed (#551)", () => {
+  // Up 20 m in 200 m, down 10 m in the next 200, up 30 m in the last 300.
+  const hills: RoadProfile = { distance_m: [0, 200, 400, 700], grade_pct: [10, -5, 10, 10], elevation_m: [100, 120, 110, 140] };
+
+  it("are every rise on the way from the start, the falls left out", () => {
+    expect(climbedTo(hills, 0)).toBe(0);
+    expect(climbedTo(hills, 200)).toBe(20);
+    // Down the far side nothing is climbed, and nothing is taken back.
+    expect(climbedTo(hills, 300)).toBe(20);
+    expect(climbedTo(hills, 400)).toBe(20);
+    expect(climbedTo(hills, 700)).toBe(50);
+  });
+
+  it("count the part of a rise the rider is on, between two points of the course", () => {
+    expect(climbedTo(hills, 100)).toBeCloseTo(10, 9);
+    expect(climbedTo(hills, 550)).toBeCloseTo(35, 9);
+  });
+
+  it("are the whole course's past its finish: a ride goes on round a lap", () => {
+    expect(climbedTo(hills, 5_000)).toBe(50);
   });
 });

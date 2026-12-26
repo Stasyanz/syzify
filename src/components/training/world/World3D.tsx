@@ -219,12 +219,27 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm]);
 
   // The camera's keys (#482) are the view's and not a world's: a world built anew for another style finds the
-  // camera where it was.
+  // camera where it was. And its wheel (#551), a mouse's or two fingers' on a touchpad: full screen it moves the
+  // camera; on the page it scrolls the page, as over the maps, unless Ctrl or Cmd is held. Not React's onWheel:
+  // that one is passive and could not stop the scroll.
   const keys = useRef<ReturnType<typeof cameraKeys> | null>(null);
+  const filling = useRef(fill);
+  filling.current = fill;
   useEffect(() => {
     const mine = cameraKeys();
     keys.current = mine;
-    return () => mine.off();
+    const onWheel = (e: WheelEvent) => {
+      if (!filling.current && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      mine.wheel(e.deltaY);
+    };
+    // Its picture's box, mounted with it.
+    const el = box.current as HTMLDivElement;
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      mine.off();
+    };
   }, []);
 
   useEffect(() => {
@@ -578,7 +593,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       // What of the road is under snow has no pools, and mirrors nothing.
       layMirror(glass, told, bike, road, d, here, damp, world.snow(d), drops, rainClock);
 
-      // Behind the rider and over the road, as near as the rider has it with ↑ and ↓ (#482).
+      // Behind the rider and over the road, as near as the rider has it (#482).
       const eye = cameraAt(keys.current!.move(dt));
       const cx = here.x - fx * eye.back;
       const cz = here.z - fz * eye.back;
@@ -708,7 +723,8 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
         )}
         <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen</a>
       </p>
-      <pre ref={note} className="absolute top-2 left-2 m-0 rounded bg-black/55 px-2 py-1 text-[11px] leading-snug text-white" style={{ fontFamily: "ui-monospace, Menlo, monospace" }} />
+      {/* What the world costs, for the one who builds it. */}
+      <pre ref={note} hidden={!import.meta.env.DEV} className="absolute bottom-2 left-2 m-0 rounded bg-black/55 px-2 py-1 text-[11px] leading-snug text-white" style={{ fontFamily: "ui-monospace, Menlo, monospace" }} />
     </div>
   );
 }

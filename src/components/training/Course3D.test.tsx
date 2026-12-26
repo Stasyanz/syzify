@@ -154,14 +154,14 @@ describe("Course3D (#408)", () => {
     expect(screen.getByRole("button", { name: "Map" })).toBeTruthy();
   });
 
-  it("zooms by the buttons, the wheel and the keys, within its limits", () => {
+  it("zooms by the buttons, the wheel and Z, within its limits; the arrows are the gears'", () => {
     const { container } = render(<Course3D points={points} window={whole} rider={{ distance_m: 0, speed_kmh: 0 }} fill onFail={onFail} />);
     const settle = () => {
       act(() => frames(60));
       return last().zoom;
     };
-    // In the flat map's corner.
-    expect(screen.getByTestId("zoom").className).toContain("absolute top-2.5 left-2.5 ");
+    // In the flat map's corner, the lower left: the ride's numbers are along the top (#551).
+    expect(screen.getByTestId("zoom").className).toContain("absolute bottom-2.5 left-2.5 ");
     const start = settle();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(settle()).toBeCloseTo(start + 0.5, 2);
@@ -169,22 +169,13 @@ describe("Course3D (#408)", () => {
     // Full screen: the wheel is the map's, and nothing scrolls.
     expect(fireEvent.wheel(container.querySelector("[data-testid=course-3d] > div")!, { deltaY: 100 })).toBe(false);
     expect(settle()).toBeCloseTo(start - 1, 2);
-    // Held: on and on until let go, or the window loses the focus.
-    expect(fireEvent.keyDown(window, { key: "ArrowUp" })).toBe(false);
-    act(() => frames(15));
-    fireEvent.keyUp(window, { key: "ArrowDown" }); // another key's
-    act(() => frames(15));
-    fireEvent.keyUp(window, { key: "ArrowUp" });
-    expect(settle()).toBeCloseTo(start - 1 + 1.4, 1);
-    fireEvent.keyDown(window, { key: "ArrowDown" });
-    act(() => frames(15));
-    fireEvent.blur(window);
-    const held = settle();
-    expect(held).toBeCloseTo(start - 1 + 0.7, 1);
-    // The buttons go on from there, not from before the key.
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    expect(settle()).toBeCloseTo(held + 0.5, 2);
-    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    // The arrows are not the map's (#551): they shift the gears.
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      expect(fireEvent.keyDown(window, { key }), key).toBe(true);
+      act(() => frames(15));
+      fireEvent.keyUp(window, { key });
+    }
+    expect(settle()).toBeCloseTo(start - 1, 2);
     // Z: to the farther end, then the other; the buttons stop there.
     fireEvent.keyDown(window, { key: "я", code: "KeyZ" });
     expect(settle()).toBeCloseTo(20, 2);

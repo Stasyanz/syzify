@@ -93,6 +93,7 @@ function live(over: Partial<TrainingLive> = {}): TrainingLive {
     speed_kmh: 36,
     distance_m: 25_400,
     avg_watts: 187,
+    peak_w: [null, null, null, null, null],
     profile: "Elite Avanti",
     links: [link({ name: "AVANTI COG" }), link({ role: "pedals", name: "ASSIOMA" }), link({ role: "strap", state: "lost" })],
     warnings: [],
@@ -1336,9 +1337,8 @@ describe("A route (#366)", () => {
   });
 
   it("gives the world's rider the ride's cadence, in the panel and full screen (#435)", async () => {
-    // A development build, the generated world chosen, a course under way.
-    localStorage.setItem("syzify.spike.world", "1");
-    useRideViewStore.setState({ view3d: true });
+    // The generated world chosen, a course under way.
+    useRideViewStore.setState({ view3d: true, world: true });
     const points = [0, 1_000, 2_000].map((d) => ({ distance_m: d, lat: 45 + d / 111_320, lon: 7, elevation_m: 100, grade_pct: 0 }));
     useSimCourseStore.setState({ course: { preview: { name: "Col", total_m: 2_000, has_elevation: true, simulated: false, points }, start: 0, finish: 2_000 } });
     hook.live = live({ sim: routeLive, cadence_rpm: 93 });
@@ -1355,8 +1355,7 @@ describe("A route (#366)", () => {
     const full = await screen.findByTestId("world");
     expect(full.dataset.fill).toBe("true");
     expect(full.dataset.cadence).toBe("71");
-    act(() => useRideViewStore.setState({ fullscreen: false, view3d: false }));
-    localStorage.removeItem("syzify.spike.world");
+    act(() => useRideViewStore.setState({ fullscreen: false, view3d: false, world: false }));
     useSimCourseStore.setState({ course: null });
   });
 

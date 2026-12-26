@@ -28,7 +28,8 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
   const t = useT();
   const course = useSimCourseStore((s) => s.course);
   const view3d = useRideViewStore((s) => s.view3d);
-  const setView3d = useRideViewStore((s) => s.setView3d);
+  const world = useRideViewStore((s) => s.world);
+  const nextView = useRideViewStore((s) => s.nextView);
   const { track, error: trackError } = useSimTrack(sim);
   const fullscreen = useRideViewStore((s) => s.fullscreen);
   const setFullscreen = useRideViewStore((s) => s.setFullscreen);
@@ -76,7 +77,7 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
   }, [gearsOn, shiftBy]);
   // A virtual world has no 3D view (#417).
   const simulated = course?.preview.simulated ?? false;
-  // F: full screen; M: 3D or flat (#408). A held key switches once.
+  // F: full screen; M: the next view (#408, #551). A held key switches once.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const full = isLetterKey(e, "f");
@@ -84,11 +85,13 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
       e.preventDefault();
       const view = useRideViewStore.getState();
       if (full) view.setFullscreen(!view.fullscreen);
-      else view.setView3d(!view.view3d);
+      else view.nextView();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [simulated]);
+  // The view's button is named by the view it goes to.
+  const nextViewName = view3d ? (world ? "2D" : t("training.view.world")) : "3D";
   const setCourse = useSimCourseStore((s) => s.setCourse);
   const ended = useRef(false);
   const end = useMutation({
@@ -134,14 +137,14 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
               {t("training.view.fullscreen")}
             </button>
             {!simulated && (
-              <button type="button" className={VIEW_BUTTON} onClick={() => setView3d(!view3d)} translate="no">
-                {view3d ? "2D" : "3D"}
+              <button type="button" className={VIEW_BUTTON} onClick={nextView}>
+                {nextViewName}
               </button>
             )}
           </div>
           {/* One map at a time: full screen has its own. */}
           {!fullscreen && <RideMap sim={sim} course={course} cadence={cadence} />}
-          <span className="text-xs text-muted">{t(simulated ? "training.view.keysFlat" : "training.view.keys")}</span>
+          <span className="text-xs text-muted">{t(simulated ? "training.view.keysFlat" : view3d && world ? "training.view.keysWorld" : "training.view.keys")}</span>
           <CourseProfile points={course.preview.points} window={course} at={at} label={t("training.course.profile")} />
         </>
       )}

@@ -66,8 +66,9 @@ export function cameraAt(near: number): CameraPlace {
 
 /** Where the rider's pick of the camera is kept. */
 export const CAMERA_KEY = "syzify.world.camera";
-/** A held key takes the camera from one end to the other in this long, seconds. */
-const END_TO_END = 1.6;
+/** The wheel's travel that takes the camera from one end to the other,
+ * pixels: four notches of a mouse's wheel, a short stroke of two fingers. */
+const WHEEL_END_TO_END = 400;
 /** How fast the camera goes to where it is wanted, a second. */
 const EASE = 8;
 
@@ -77,59 +78,52 @@ export function keptNear(): number {
   return Number.isFinite(kept) ? Math.min(1, Math.max(0, kept)) : 0;
 }
 
-/** The camera's keys, as the satellite view has them (↑ / ↓ there zoom):
- * ↑ held brings the camera nearer and ↓ takes it away, smoothly, until let
- * go; Z goes to the near end or the far one, whichever is farther off. The
- * pick is kept when the key is let go. `move` is asked every frame, with
- * the frame's seconds, for how near the camera is now; `off` stops
- * listening, and keeps the place of a camera stopped on its way. */
-export function cameraKeys(): { move(dt: number): number; off(): void } {
+/** Told to the cameras that listen when the camera is placed from elsewhere. */
+const PLACED = "syzify:camera";
+
+/** The camera goes `near` of the way to the near end, as its keys take it,
+ * asked from elsewhere (the view's settings, #551): kept, and a camera that
+ * is drawing goes there. */
+export function placeCamera(near: number) {
+  localStorage.setItem(CAMERA_KEY, near.toFixed(3));
+  globalThis.dispatchEvent(new CustomEvent(PLACED, { detail: near }));
+}
+
+/** The camera's key, the map views' own (Z there zooms): Z goes to the near
+ * end or the far one, whichever is farther off. The arrows are not the
+ * camera's: they shift the gears (`gearKeys`). `wheel` is told the wheel's
+ * travel (a mouse's, or two fingers' on a touchpad), which brings the camera
+ * nearer (up) or takes it away, as it zooms a map. Either way the pick is
+ * kept. `move` is asked every frame, with the frame's seconds, for how near
+ * the camera is now; `off` stops listening. */
+export function cameraKeys(): { move(dt: number): number; wheel(deltaY: number): void; off(): void } {
   let wanted = keptNear();
   let shown = wanted;
-  /** ↑ held: +1, ↓ held: −1, none: 0. */
-  let hold = 0;
-  const keep = () => localStorage.setItem(CAMERA_KEY, wanted.toFixed(3));
+  const go = (near: number) => {
+    wanted = Math.min(1, Math.max(0, near));
+    localStorage.setItem(CAMERA_KEY, wanted.toFixed(3));
+  };
   const onDown = (e: KeyboardEvent) => {
-    const way = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0;
-    const toggle = isLetterKey(e, "z") && !e.repeat;
-    if ((way === 0 && !toggle) || !isRideKey(e)) return;
+    if (!isLetterKey(e, "z") || e.repeat || !isRideKey(e)) return;
     e.preventDefault();
-    // The frames move the camera while the key is held: its repeats add nothing.
-    if (way !== 0) hold = way;
-    else {
-      wanted = wanted >= 0.5 ? 0 : 1;
-      keep();
-    }
+    go(wanted >= 0.5 ? 0 : 1);
   };
-  /** The held key is held no more: the camera stops where it is wanted, and
-   * that is kept. Nothing is written with no key held: an arrow let go in a
-   * field, or on a slider, was never the camera's. */
-  const stop = () => {
-    if (hold === 0) return;
-    hold = 0;
-    keep();
+  const onPlaced = (e: Event) => {
+    wanted = Math.min(1, Math.max(0, (e as CustomEvent<number>).detail));
   };
-  // Not asked whether the key is the ride's: one pressed as the ride's and let go in a field must stop the camera.
-  const onUp = (e: KeyboardEvent) => {
-    if ((e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0) === hold) stop();
-  };
-  // A key let go while the window had no focus never comes up: stop.
-  const onBlur = stop;
+  globalThis.addEventListener(PLACED, onPlaced);
   globalThis.addEventListener("keydown", onDown);
-  globalThis.addEventListener("keyup", onUp);
-  globalThis.addEventListener("blur", onBlur);
   return {
     move(dt) {
-      wanted = Math.min(1, Math.max(0, wanted + (hold * dt) / END_TO_END));
       shown += (wanted - shown) * Math.min(1, dt * EASE);
       return shown;
     },
+    wheel(deltaY) {
+      go(wanted - deltaY / WHEEL_END_TO_END);
+    },
     off() {
-      // Closed with the key held (F, Escape, M take the view away): the next view finds the camera here.
-      stop();
       globalThis.removeEventListener("keydown", onDown);
-      globalThis.removeEventListener("keyup", onUp);
-      globalThis.removeEventListener("blur", onBlur);
+      globalThis.removeEventListener(PLACED, onPlaced);
     },
   };
 }

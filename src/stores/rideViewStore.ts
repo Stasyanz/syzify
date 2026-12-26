@@ -27,7 +27,10 @@ interface RideViewState {
   setFullscreen: (on: boolean) => void;
   /** 3D or the flat map, in the panel and full screen alike (M). */
   view3d: boolean;
-  setView3d: (on: boolean) => void;
+  /** In 3D, the generated world in place of the map (#551). */
+  world: boolean;
+  /** The next view (M, the button): the flat map, the 3D map, the world. */
+  nextView: () => void;
   /** In 3D, Esri's satellite imagery in place of the map (#418, S): the
    * rider's choice, kept for the next rides. Means something only with a key. */
   satellite: boolean;
@@ -46,7 +49,11 @@ export const useRideViewStore = create<RideViewState>((set, get) => ({
   fullscreen: false,
   setFullscreen: (fullscreen) => set({ fullscreen }),
   view3d: false,
-  setView3d: (view3d) => set({ view3d }),
+  world: false,
+  nextView: () => {
+    const { view3d, world } = get();
+    set(view3d ? { view3d: !world, world: !world } : { view3d: true, world: false });
+  },
   satellite: readStoredSatellite(),
   setSatellite: (satellite) => {
     storeSatellite(satellite);
