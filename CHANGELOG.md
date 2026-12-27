@@ -37,16 +37,21 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 - **A ride's numbers full screen, laid out anew** (#551). Along the top of
   the full screen: at the left the ride's best power over 5 seconds, 1, 5
   and 20 minutes and an hour, counted as the saved activity's power curve
-  is (a pause is in it, as 0 W), with the average; in the middle one panel
-  with the power in a gauge's ring that fills in the colors of the power
-  zones up to your share of the FTP, the heart rate and the cadence, the
-  speed, the ride's time and a workout's time left, the distance, the
-  altitude and the metres climbed, the grade, the gear, the way left, and
-  the road ahead along its foot; at the right, in the 3D map and the world,
-  a small flat map of where you are. The view's settings and the switch to
-  the next view are a row of buttons at the foot, as large as the picture
-  asks. The maps' zoom buttons stand in the lower left corner. The full
-  screen is left by Esc or F: it has no button for that any more.
+  is (a pause is in it, as 0 W); in the middle one panel with the power in
+  its zone's color, in a gauge's ring that fills in the colors of the power
+  zones up to your share of the FTP (nothing of it is seen at rest, and at
+  180 % of the FTP and over the whole ring and the number beat); over the
+  power the heart rate, in the color of its zone as the saved ride will
+  have it (the zones a watch last recorded with a ride, else with a run), and the cadence; at the
+  sides the speed under the ride's time and the virtual gear, and the
+  distance under the altitude and the metres climbed, in one type; along
+  the foot the road just ahead, with the grade over an arrow at your
+  place; at the right, in the 3D map and the world, a small flat map of
+  where you are. The view's settings and the switch to the next view are a
+  row of buttons at the foot, as large as the picture asks. The maps' zoom
+  buttons stand in the lower left corner. A plugin's device that is looked
+  for is said so for half a minute, not to the ride's end. The full screen
+  is left by Esc or F: it has no button for that any more.
 - **Indoor training on Linux** (#359). The Training section is there on
   Linux as on macOS: a smart trainer, power pedals and a heart rate strap
   over Bluetooth, free riding and ERG. Fitted to Linux's Bluetooth: a search

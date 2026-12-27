@@ -52,6 +52,7 @@ import type {
   MonitoringDeleted,
   Found,
   SensorRole,
+  TimeInZone,
   TrainingFinish,
   TrainingLive,
   WorkoutList,
@@ -389,6 +390,8 @@ export const api = {
   trainingLeave: () => invoke<void>("training_leave"),
   trainingLive: () => invoke<TrainingLive | null>("training_live"),
   trainingFtp: () => invoke<number | null>("training_ftp"),
+  /** The HR zones a ride now will be read by, as an activity's rows with no time; none recorded: empty. */
+  trainingHrZones: () => invoke<TimeInZone[]>("training_hr_zones"),
   trainingAntKey: () => invoke<AntKeyStatus>("training_ant_key"),
   trainingSetAntKey: (key: string | null) => invoke<void>("training_set_ant_key", { key }),
   trainingWorkouts: () => invoke<WorkoutList>("training_workouts"),

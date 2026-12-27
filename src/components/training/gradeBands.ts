@@ -3,15 +3,23 @@ import { gradeCategory } from "../activity/chartZones";
 
 /** The road the strip shows: this much behind the rider and ahead, metres.
  * Always the same stretch, so a centimetre of it is always the same road and
- * the next climb is seen before it begins. */
-export const BEHIND_M = 200;
-export const AHEAD_M = 1_000;
+ * the next climb is seen before it begins. A short one: the strip is low and
+ * wide, and a kilometre across it made a rolling road look flat. */
+export const BEHIND_M = 25;
+export const AHEAD_M = 125;
 /** Heights are drawn to fill the strip, but a window lower than this is
- * drawn as if it were this high: a 1 % road must not look like a wall. */
-export const MIN_SPAN_M = 60;
+ * drawn as if it were this high: a 1 % road must not look like a wall. Low
+ * enough for a rise of a few metres to be seen as one. */
+export const MIN_SPAN_M = 5;
+/** How far past each side of the strip the ground is drawn, metres: the
+ * strip glides a second to each report, and a second's ride at any speed is
+ * well within this. Its own measure, not the strip's: the strip is short. */
+export const GLIDE_M = 100;
 /** A stretch shorter than this takes a neighbour's color: a grade wavering
- * about a category's edge would paint stripes. */
-export const MIN_BAND_M = 50;
+ * about a category's edge would paint stripes. Short, for the strip is: a
+ * wall of twenty metres is a good part of it, and the grade over the
+ * rider's mark must not read 8 % on a road painted flat. */
+export const MIN_BAND_M = 20;
 /** How far down the fill goes, metres: past the strip's bottom anywhere. */
 const FLOOR_M = 20_000;
 
@@ -112,8 +120,8 @@ export function climbedTo(profile: RoadProfile, at: number): number {
  * the strip is kept, so nothing changes in sight. It reaches one point into
  * the next band, which is drawn over it: no hairline between two colors. */
 export function bandPath({ distance_m, elevation_m }: RoadProfile, band: GradeBand, at: number): string | null {
-  const first = Math.max(band.from, indexAt(distance_m, at - 2 * BEHIND_M));
-  const last = Math.min(band.to + 1, indexAt(distance_m, at + AHEAD_M + BEHIND_M) + 1, distance_m.length - 1);
+  const first = Math.max(band.from, indexAt(distance_m, at - BEHIND_M - GLIDE_M));
+  const last = Math.min(band.to + 1, indexAt(distance_m, at + AHEAD_M + GLIDE_M) + 1, distance_m.length - 1);
   if (first >= last) return null;
   let d = `M${distance_m[first]},${FLOOR_M}`;
   for (let i = first; i <= last; i++) d += ` L${distance_m[i]},${-elevation_m[i]}`;

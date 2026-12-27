@@ -573,6 +573,29 @@ body {
   animation: hintIn 0.12s ease-out 0.15s backwards;
 }
 @keyframes hintIn { from { opacity: 0; } to { opacity: 1; } }
+/* The power ring past its end (#551): a beat a second, its marks from Z7's
+   dark red (--beat, set by the ring) to the ink's color and thicker, the
+   ring a little larger at the beat. Still for one who asked for less motion. */
+@keyframes ringBeat { 0%, 100% { stroke: var(--beat); stroke-width: 2.2; } 50% { stroke: var(--ink); stroke-width: 3.4; } }
+@keyframes ringSwell { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1); } }
+/* A number in its zone's darkest red (the watts in Z7, the heart rate in its
+   last zone): lined in the ink's color, so the dark red is read on the dark
+   panel and on any picture. As thick as the letters ask, a pixel at least. */
+.ink-lined {
+  --line: max(1px, 0.035em);
+  --slant: calc(var(--line) * 0.75);
+  text-shadow:
+    calc(-1 * var(--line)) 0 0 var(--ink), var(--line) 0 0 var(--ink), 0 calc(-1 * var(--line)) 0 var(--ink), 0 var(--line) 0 var(--ink),
+    calc(-1 * var(--slant)) calc(-1 * var(--slant)) 0 var(--ink), var(--slant) calc(-1 * var(--slant)) 0 var(--ink),
+    calc(-1 * var(--slant)) var(--slant) 0 var(--ink), var(--slant) var(--slant) 0 var(--ink);
+}
+/* The watts in the beating ring: larger at each beat. */
+@keyframes wattsBeat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
+@media (prefers-reduced-motion: no-preference) {
+  .ring-beat { animation: ringSwell 1s ease-in-out infinite; }
+  .ring-beat line { animation: ringBeat 1s ease-in-out infinite; }
+  .watts-beat { animation: wattsBeat 1s ease-in-out infinite; }
+}
 
 /* ── Filter drawer (right slide-in) ── */
 @keyframes filtersSlideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }

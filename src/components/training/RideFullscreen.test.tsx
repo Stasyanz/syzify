@@ -4,21 +4,31 @@ import type { ReactElement, ReactNode } from "react";
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useLanguageStore } from "../../lib/i18n";
-import type { SimLive, SimTrack, TrainingLive } from "../../lib/types";
+import type { SimLive, SimTrack, TimeInZone, TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore } from "../../stores/simCourseStore";
 
-const asked = vi.hoisted(() => ({ track: null as unknown, ftp: 250 as number | null, weight: 70 as number | null }));
-vi.mock("../../lib/tauri", () => ({ api: { trainingFtp: vi.fn(async () => asked.ftp), getRiderProfile: vi.fn(async () => ({ weight_kg: asked.weight })) } }));
+const asked = vi.hoisted(() => ({ track: null as unknown, ftp: 250 as number | null, weight: 70 as number | null, zones: [] as unknown[] | null }));
+vi.mock("../../lib/tauri", () => ({
+  api: {
+    trainingFtp: vi.fn(async () => asked.ftp),
+    getRiderProfile: vi.fn(async () => ({ weight_kg: asked.weight })),
+    // No zones to give: the answer never comes.
+    trainingHrZones: vi.fn(() => (asked.zones == null ? new Promise(() => {}) : Promise.resolve(asked.zones))),
+  },
+}));
+/** The zone lists the panel was given, one a render. */
+const seen = vi.hoisted(() => ({ zones: [] as unknown[] }));
 vi.mock("./useSimTrack", () => ({ useSimTrack: () => ({ track: asked.track, error: null }) }));
 vi.mock("./RideMap", () => ({ RideMap: ({ fill, cadence }: { fill?: boolean; cadence?: number | null }) => <div data-testid="ride-map" data-fill={String(fill)} data-cadence={String(cadence)} /> }));
 vi.mock("./MainData", () => ({
-  MainData: ({ live, sim, ftp, weightKg }: { live: TrainingLive; sim: SimLive; ftp: number | null; weightKg: number | null }) => (
-    <div data-testid="main-data" data-watts={String(live.watts)} data-at={sim.distance_m} data-ftp={String(ftp)} data-weight={String(weightKg)} />
-  ),
+  MainData: ({ live, sim, ftp, weightKg, hrZones }: { live: TrainingLive; sim: SimLive; ftp: number | null; weightKg: number | null; hrZones: TimeInZone[] }) => {
+    seen.zones.push(hrZones);
+    return <div data-testid="main-data" data-watts={String(live.watts)} data-at={sim.distance_m} data-ftp={String(ftp)} data-weight={String(weightKg)} data-zones={JSON.stringify(hrZones.map((z) => z.zone_high_boundary))} />;
+  },
 }));
 vi.mock("./PowerPeaks", () => ({
-  PowerPeaks: ({ peakW, avgWatts, ftp }: { peakW: (number | null)[]; avgWatts: number | null; ftp: number | null }) => <div data-testid="peaks" data-peaks={JSON.stringify(peakW)} data-avg={String(avgWatts)} data-ftp={String(ftp)} />,
+  PowerPeaks: ({ peakW, ftp }: { peakW: (number | null)[]; ftp: number | null }) => <div data-testid="peaks" data-peaks={JSON.stringify(peakW)} data-ftp={String(ftp)} />,
 }));
 vi.mock("./CourseMap", () => ({
   CourseMap: (props: { points: unknown[]; window: { start: number; finish: number }; rider?: { lat: number; lon: number }; simulated: boolean; fill?: boolean; mini?: boolean }) => (
@@ -56,7 +66,8 @@ beforeEach(() => {
   act(() => useLanguageStore.getState().setPref("en"));
   useRideViewStore.setState({ fullscreen: true, view3d: true, refusal: null });
   useSimCourseStore.setState({ course: course() });
-  Object.assign(asked, { track: null, ftp: 250, weight: 70 });
+  Object.assign(asked, { track: null, ftp: 250, weight: 70, zones: [] });
+  seen.zones.length = 0;
 });
 afterEach(() => {
   cleanup();
@@ -70,9 +81,9 @@ describe("RideFullscreen (#408)", () => {
     // The world's rider pedals at the rider's cadence.
     expect(map.dataset.cadence).toBe("88");
     // Until the FTP and the weight have come, without them.
-    expect(screen.getByTestId("main-data").dataset).toMatchObject({ watts: "210", at: "300", ftp: "null", weight: "null" });
+    expect(screen.getByTestId("main-data").dataset).toMatchObject({ watts: "210", at: "300", ftp: "null", weight: "null", zones: "[]" });
     await vi.waitFor(() => expect(screen.getByTestId("main-data").dataset).toMatchObject({ ftp: "250", weight: "70" }));
-    expect(screen.getByTestId("peaks").dataset).toMatchObject({ peaks: "[300,220,null,null,null]", avg: "190", ftp: "250" });
+    expect(screen.getByTestId("peaks").dataset).toMatchObject({ peaks: "[300,220,null,null,null]", ftp: "250" });
     // Laid over the map, they leave the map's buttons to be clicked; the map is under them all.
     const over = screen.getByTestId("main-data").closest(".pointer-events-none")!;
     expect(over.contains(screen.getByTestId("peaks"))).toBe(true);
@@ -163,6 +174,89 @@ describe("RideFullscreen (#408)", () => {
     expect(said).toHaveLength(3);
     expect(said[0]).toMatch(/^Remote: ./);
     expect(said.slice(1)).toEqual(["Fan: Wrong firmware", "Clicker: Turn the virtual gears on to shift with it"]);
+  });
+
+  it("gives the panel the HR zones the saved ride will be read by, and one empty list until they come", async () => {
+    asked.zones = [100, 120, null].map((top, zone_index) => ({ id: null, activity_id: "", zone_type: "hr", zone_index, time_s: 0, zone_high_boundary: top }));
+    show(<RideFullscreen live={live()} />);
+    expect(screen.getByTestId("main-data").dataset.zones).toBe("[]");
+    await vi.waitFor(() => expect(screen.getByTestId("main-data").dataset.zones).toBe("[100,120,null]"));
+    cleanup();
+    // Not come yet: the same empty list at every report of the ride, so the panel works its ranges out once.
+    asked.zones = null;
+    seen.zones.length = 0;
+    const waiting = show(<RideFullscreen live={live()} />);
+    await act(async () => {});
+    waiting.rerender(<RideFullscreen live={live({ watts: 220 })} />);
+    waiting.rerender(<RideFullscreen live={live({ watts: 230 })} />);
+    expect(screen.getByTestId("main-data").dataset).toMatchObject({ watts: "230", zones: "[]" });
+    expect(seen.zones.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(seen.zones).size).toBe(1);
+  });
+
+  it("says for half a minute only that a plugin's device is looked for, and again when it is lost again; a real trouble stays said", () => {
+    vi.useFakeTimers();
+    const remote = { plugin_id: "a", plugin_name: "Remote", status: "searching" as const, problem: null, label: null, plugin_error: false, battery_pct: null, not_shifting: false };
+    const fan = { ...remote, plugin_id: "b", plugin_name: "Fan", status: "stopped" as const, problem: "link_gone" as const };
+    const lines = () => Array.from(screen.queryByRole("status")?.querySelectorAll("p") ?? [], (p) => p.textContent);
+    const { rerender } = show(<RideFullscreen live={live({ devices: [remote, fan] })} />);
+    expect(lines()).toHaveLength(2);
+    expect(lines()[0]).toBe("Remote: Searching…");
+    act(() => void vi.advanceTimersByTime(29_000));
+    // Each report of the ride is a new object: the count goes on.
+    rerender(<RideFullscreen live={live({ devices: [{ ...remote }, fan] })} />);
+    expect(lines()).toHaveLength(2);
+    act(() => void vi.advanceTimersByTime(1_000));
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatch(/^Fan: ./);
+    // Another one lost: said for its own half minute, the first one still not.
+    const clicker = { ...remote, plugin_id: "c", plugin_name: "Clicker" };
+    rerender(<RideFullscreen live={live({ devices: [remote, fan, clicker] })} />);
+    expect(lines().map((l) => l?.split(":")[0])).toEqual(["Fan", "Clicker"]);
+    act(() => void vi.advanceTimersByTime(30_000));
+    expect(lines().map((l) => l?.split(":")[0])).toEqual(["Fan"]);
+    // Found, and lost again: said again.
+    rerender(<RideFullscreen live={live({ devices: [{ ...remote, status: "ready" }, fan, clicker] })} />);
+    expect(lines().map((l) => l?.split(":")[0])).toEqual(["Fan"]);
+    rerender(<RideFullscreen live={live({ devices: [remote, fan, clicker] })} />);
+    expect(lines().map((l) => l?.split(":")[0])).toEqual(["Remote", "Fan"]);
+    // None looked for any more: nothing counts.
+    rerender(<RideFullscreen live={live({ devices: [fan] })} />);
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(lines().map((l) => l?.split(":")[0])).toEqual(["Fan"]);
+    vi.useRealTimers();
+  });
+
+  it("gives each looked-for device its own half minute: one that drops and comes back all the time does not keep another said", () => {
+    vi.useFakeTimers();
+    const remote = { plugin_id: "a", plugin_name: "Remote", status: "searching" as const, problem: null, label: null, plugin_error: false, battery_pct: null, not_shifting: false };
+    const clicker = { ...remote, plugin_id: "c", plugin_name: "Clicker" };
+    const names = () => Array.from(screen.queryByRole("status")?.querySelectorAll("p") ?? [], (p) => p.textContent!.split(":")[0]);
+    // The remote is off for the whole ride; the clicker is lost for 20 s and back for 5, again and again.
+    const { rerender } = show(<RideFullscreen live={live({ devices: [remote, clicker] })} />);
+    for (let round = 0; round < 6; round++) {
+      rerender(<RideFullscreen live={live({ devices: [remote, clicker] })} />);
+      act(() => void vi.advanceTimersByTime(20_000));
+      // Never lost for half a minute at a time, the clicker is said each time; the remote for its first 30 s only.
+      expect(names(), String(round)).toEqual(round === 0 ? ["Remote", "Clicker"] : ["Clicker"]);
+      rerender(<RideFullscreen live={live({ devices: [remote, { ...clicker, status: "ready" }] })} />);
+      act(() => void vi.advanceTimersByTime(5_000));
+      expect(names(), String(round)).toEqual(round === 0 ? ["Remote"] : []);
+    }
+    cleanup();
+    // Lost 25 s apart: each is said for its own 30 s, not the first one for 55.
+    const later = show(<RideFullscreen live={live({ devices: [remote] })} />);
+    act(() => void vi.advanceTimersByTime(25_000));
+    later.rerender(<RideFullscreen live={live({ devices: [remote, clicker] })} />);
+    act(() => void vi.advanceTimersByTime(4_999));
+    expect(names()).toEqual(["Remote", "Clicker"]);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(names()).toEqual(["Clicker"]);
+    act(() => void vi.advanceTimersByTime(24_999));
+    expect(names()).toEqual(["Clicker"]);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(names()).toEqual([]);
+    vi.useRealTimers();
   });
 
   it("says what two plugins of one name say once, and no longer than it is so", () => {

@@ -8,6 +8,7 @@ const asked = vi.hoisted(() => ({ track: null as unknown }));
 vi.mock("./useSimTrack", () => ({ useSimTrack: () => ({ track: asked.track, error: null }) }));
 
 import { GRADE_FLAT_COLOR } from "../activity/chartZones";
+import { AHEAD_M } from "./gradeBands";
 import { RoadAhead } from "./RoadAhead";
 
 const distance_m = Array.from({ length: 301 }, (_, i) => i * 10);
@@ -37,12 +38,38 @@ afterEach(cleanup);
 
 describe("RoadAhead", () => {
   it("draws the road about the rider in the grades' colors, with a mark where the rider is", () => {
-    render(<RoadAhead sim={sim(500, 2.5)} />);
-    expect(screen.getByRole("img", { name: "The road ahead, colored by grade" })).toBeTruthy();
-    // The mark says no number (#551): the panel over the strip says the grade.
-    expect(screen.getByTestId("mark").textContent).toBe("");
-    expect(screen.getByTestId("mark").children).toHaveLength(2);
+    // The climb begins within the way ahead that is shown.
+    render(<RoadAhead sim={sim(1_000 - Math.round(AHEAD_M / 2), 2.5)} />);
+    // The drawing is the picture; the grade over it is read as a number.
+    const road = screen.getByRole("img", { name: "The road ahead, colored by grade" });
+    expect(road.tagName.toLowerCase()).toBe("svg");
+    expect(road.contains(screen.getByTestId("road"))).toBe(true);
+    expect(road.contains(screen.getByTestId("mark"))).toBe(false);
     expect(fills()).toEqual([GRADE_FLAT_COLOR, "var(--grade-3)"]);
+  });
+
+  it("marks the rider by an arrow down, and says the grade there over it, in the ink's color (#551)", () => {
+    const { rerender } = render(<RoadAhead sim={sim(500, 2.5)} />);
+    const mark = screen.getByTestId("mark");
+    const grade = screen.getByRole("group", { name: "Grade" });
+    expect(grade.textContent).toBe("+2.5%");
+    // The number over the arrow, the arrow's point on the road.
+    expect(Array.from(mark.children)).toEqual([grade, screen.getByTestId("arrow")]);
+    expect(mark.className).toContain("-translate-y-full");
+    // An arrow down: its top edge drawn, its sides not.
+    const arrow = screen.getByTestId("arrow").className.split(" ");
+    expect(arrow).toEqual(expect.arrayContaining(["h-0", "w-0", "border-x-transparent", "border-t-ink"]));
+    // The road under it says how steep by its color; the number is the ink's at any grade.
+    expect(grade.getAttribute("style")).toBeNull();
+    expect(grade.className).not.toMatch(/text-(?!xl|2xl)/);
+    rerender(<RoadAhead sim={sim(1_500, 10)} />);
+    expect(grade.textContent).toBe("+10.0%");
+    expect(grade.getAttribute("style")).toBeNull();
+    rerender(<RoadAhead sim={sim(1_500, -4.25)} />);
+    expect(grade.textContent).toBe("-4.3%");
+    // Read from the saddle, and it stands out of the strip's top: nothing cuts it there.
+    expect(grade.className).toContain("text-xl");
+    expect(mark.parentElement!.className).not.toContain("overflow-hidden");
   });
 
   it("puts the rider's place on the course under the mark, and the road under its tip", () => {

@@ -57,6 +57,7 @@ describe("training api wrappers (#273)", () => {
       [api.trainingLeave, "training_leave"],
       [api.trainingLive, "training_live"],
       [api.trainingFtp, "training_ftp"],
+      [api.trainingHrZones, "training_hr_zones"],
       [api.trainingPending, "training_pending"],
       [api.trainingWorkouts, "training_workouts"],
       [api.trainingAntKey, "training_ant_key"],

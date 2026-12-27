@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { RoadProfile } from "../../lib/types";
-import { AHEAD_M, BEHIND_M, MIN_SPAN_M, bandPath, climbedTo, gradeBands, stretchAt } from "./gradeBands";
+import { AHEAD_M, BEHIND_M, GLIDE_M, MIN_BAND_M, MIN_SPAN_M, bandPath, climbedTo, gradeBands, stretchAt } from "./gradeBands";
+
+/** A stretch too short to keep its own color, metres: on the road's points, 10 m apart. */
+const SHORT = MIN_BAND_M / 2;
 
 /** A road with a point each 10 m, its grade given by distance. */
 function road(total: number, grade: (d: number) => number): RoadProfile {
@@ -23,42 +26,56 @@ describe("the road ahead's bands", () => {
   });
 
   it("paint no stripes where the grade wavers about a category's edge", () => {
-    // 5 % is an edge: 20 m over it, 20 m under it, along half a climb.
-    const wavering = gradeBands(road(1_000, (d) => (d < 500 ? 4 : d % 40 < 20 ? 5.1 : 4.9)));
+    // 5 % is an edge: a short way over it, a short way under it, along half a climb.
+    expect(SHORT).toBe(10);
+    const wavering = gradeBands(road(1_000, (d) => (d < 500 ? 4 : d % (2 * SHORT) < SHORT ? 5.1 : 4.9)));
     expect(wavering).toEqual([{ from: 0, to: 100, category: 1 }]);
     // A short last stretch joins the one before it too.
-    expect(gradeBands(road(1_000, (d) => (d < 970 ? 4 : 9)))).toEqual([{ from: 0, to: 100, category: 1 }]);
+    expect(gradeBands(road(1_000, (d) => (d < 1_000 - SHORT ? 4 : 9)))).toEqual([{ from: 0, to: 100, category: 1 }]);
+  });
+
+  it("keep the color of a wall as long as the shortest band: the grade said over the rider is the road's color there (#551)", () => {
+    const wall = (length: number) => gradeBands(road(1_000, (d) => (d >= 500 && d < 500 + length ? 9 : 2)));
+    expect(wall(MIN_BAND_M)).toEqual([
+      { from: 0, to: 50, category: 1 },
+      { from: 50, to: 50 + MIN_BAND_M / 10, category: 3 },
+      { from: 50 + MIN_BAND_M / 10, to: 100, category: 1 },
+    ]);
+    // A point shorter, it is a neighbour's.
+    expect(wall(MIN_BAND_M - 10)).toEqual([{ from: 0, to: 100, category: 1 }]);
+    // Short against the strip, which shows a wall of that length as a good part of itself.
+    expect(MIN_BAND_M).toBeLessThanOrEqual((BEHIND_M + AHEAD_M) / 5);
   });
 
   it("show a short wall, which the fitted grade brings as a staircase of short steps", () => {
-    // 0 … 17 … 0 % in steps of 20 m: no category holds for 50 m.
+    // 0 … 17 … 0 % in short steps: no category holds as long as a band must.
     const steps = [3, 6, 10, 14, 17, 14, 10, 6, 3];
-    const bands = gradeBands(road(1_000, (d) => steps[Math.floor((d - 500) / 20)] ?? 0));
+    const bands = gradeBands(road(1_000, (d) => steps[Math.floor((d - 500) / SHORT)] ?? 0));
     expect(Math.max(...bands.map((b) => b.category))).toBeGreaterThanOrEqual(4);
     expect(bands[0]).toMatchObject({ from: 0, category: 0 });
     expect(bands[bands.length - 1]).toMatchObject({ to: 100, category: 0 });
     // End to end, and none short.
     bands.forEach((b, i) => {
-      expect(b.to - b.from).toBeGreaterThanOrEqual(5);
+      expect(b.to - b.from).toBeGreaterThanOrEqual(MIN_BAND_M / 10);
       if (i > 0) expect(b.from).toBe(bands[i - 1].to);
     });
   });
 
   it("join a step between two as near to the steeper, uphill and down", () => {
-    expect(gradeBands(road(1_000, (d) => (d < 500 ? 3 : d < 520 ? 6 : 10)))).toEqual([
+    expect(gradeBands(road(1_000, (d) => (d < 500 ? 3 : d < 500 + SHORT ? 6 : 10)))).toEqual([
       { from: 0, to: 50, category: 1 },
       { from: 50, to: 100, category: 3 },
     ]);
-    expect(gradeBands(road(1_000, (d) => (d < 500 ? 10 : d < 520 ? 6 : 3)))).toEqual([
-      { from: 0, to: 52, category: 3 },
-      { from: 52, to: 100, category: 1 },
+    expect(gradeBands(road(1_000, (d) => (d < 500 ? 10 : d < 500 + SHORT ? 6 : 3)))).toEqual([
+      { from: 0, to: 50 + SHORT / 10, category: 3 },
+      { from: 50 + SHORT / 10, to: 100, category: 1 },
     ]);
   });
 
   it("join a short first stretch to the next one", () => {
-    expect(gradeBands(road(1_000, (d) => (d < 20 ? 9 : 2)))).toEqual([{ from: 0, to: 100, category: 1 }]);
+    expect(gradeBands(road(1_000, (d) => (d < SHORT ? 9 : 2)))).toEqual([{ from: 0, to: 100, category: 1 }]);
     // Shorter than a band altogether: one all the same.
-    expect(gradeBands(road(40, () => 9))).toEqual([{ from: 0, to: 4, category: 3 }]);
+    expect(gradeBands(road(SHORT, () => 9))).toEqual([{ from: 0, to: SHORT / 10, category: 3 }]);
   });
 
   it("are none without a road", () => {
@@ -91,8 +108,22 @@ describe("the stretch about the rider", () => {
   });
 
   it("sees a hump between its ends", () => {
-    const hump = road(5_000, (d) => (d > 2_000 && d <= 2_500 ? 20 : d > 2_500 && d <= 3_000 ? -20 : 0));
-    expect(stretchAt(hump, 2_000).span).toBeCloseTo(100, 5);
+    // Up at 20 % for a part of the way ahead, then down again within it: the top is neither end's height.
+    const rise = Math.floor(AHEAD_M / 3 / 10) * 10;
+    expect(rise).toBeGreaterThan(0);
+    const hump = road(5_000, (d) => (d > 2_000 && d <= 2_000 + rise ? 20 : d > 2_000 + rise && d <= 2_000 + 2 * rise ? -20 : 0));
+    expect(rise * 0.2).toBeGreaterThan(MIN_SPAN_M);
+    expect(stretchAt(hump, 2_000).span).toBeCloseTo(rise * 0.2, 5);
+  });
+
+  it("shows a short stretch: a rise of a few metres is seen as one, and the next climb some seconds before it begins", () => {
+    // A strip is low and wide: a kilometre across it drew a rolling road flat (#551).
+    expect(BEHIND_M + AHEAD_M).toBeLessThanOrEqual(300);
+    expect(AHEAD_M).toBeGreaterThanOrEqual(100);
+    expect(BEHIND_M).toBeLessThan(AHEAD_M);
+    expect(MIN_SPAN_M).toBeLessThanOrEqual(10);
+    // Still not a wall: a 1 % road fills no more than a third of the strip's height.
+    expect((BEHIND_M + AHEAD_M) * 0.01).toBeLessThanOrEqual(MIN_SPAN_M / 3);
   });
 });
 
@@ -104,8 +135,13 @@ describe("a band's ground", () => {
   it("is drawn only about the rider, past both sides of the strip", () => {
     const x = xs(bandPath(long, band, 50_000)!);
     // Well past: the strip still glides to this place, or on from it.
-    expect(Math.min(...x)).toBeLessThanOrEqual(50_000 - BEHIND_M - 100);
-    expect(Math.max(...x)).toBeGreaterThanOrEqual(50_000 + AHEAD_M + 100);
+    expect(Math.min(...x)).toBeLessThanOrEqual(50_000 - BEHIND_M - GLIDE_M);
+    expect(Math.max(...x)).toBeGreaterThanOrEqual(50_000 + AHEAD_M + GLIDE_M);
+    // And no farther than a point or two past that: a course may be a thousand kilometres.
+    expect(Math.min(...x)).toBeGreaterThan(50_000 - BEHIND_M - GLIDE_M - 30);
+    expect(Math.max(...x)).toBeLessThan(50_000 + AHEAD_M + GLIDE_M + 30);
+    // A second's ride at any speed is within it: 100 km/h is under 28 m.
+    expect(GLIDE_M).toBeGreaterThanOrEqual(50);
     expect(x.length).toBeLessThan(200);
   });
 

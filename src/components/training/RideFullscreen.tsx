@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n";
 import { api } from "../../lib/tauri";
-import type { SimLive, TrainingLive } from "../../lib/types";
+import type { PluginDeviceLive, SimLive, TimeInZone, TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore, type RiddenCourse } from "../../stores/simCourseStore";
 import { CourseMap } from "./CourseMap";
@@ -32,16 +32,63 @@ function MiniMap({ sim, course }: { sim: SimLive; course: RiddenCourse }) {
   );
 }
 
+/** No zones known yet: one list, not a new one at every report of the ride. */
+const NO_ZONES: TimeInZone[] = [];
+
+/** How long a plugin's device that is looked for is said so, ms. */
+const SOUGHT_SAID_MS = 30_000;
+
+/** None looked for long: one list, not a new one at every report of the ride. */
+const NONE_LONG: string[] = [];
+
+/** The plugins whose device has been looked for longer than is worth saying:
+ * one the rider took off or turned off is looked for to the ride's end, and
+ * its card on the page says so; over the picture, the rider was told. Each
+ * has its own half minute, from when it was lost: another device that drops
+ * and comes back all the time does not begin it again. */
+function useLongSought(devices: PluginDeviceLive[]): string[] {
+  const sought = devices
+    .filter((d) => d.status === "searching")
+    .map((d) => d.plugin_id)
+    .join("\n");
+  // When each one began to be looked for.
+  const since = useRef(new Map<string, number>());
+  const [long, setLong] = useState(NONE_LONG);
+  useEffect(() => {
+    const ids = sought === "" ? [] : sought.split("\n");
+    const begun = Date.now();
+    // One found is said again when it is lost again.
+    for (const id of [...since.current.keys()]) if (!ids.includes(id)) since.current.delete(id);
+    for (const id of ids) if (!since.current.has(id)) since.current.set(id, begun);
+    // Every one of them has its time: set just above.
+    const due = (id: string) => since.current.get(id)! + SOUGHT_SAID_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Those whose time is up are said no more; the clock is set for the next one's.
+    const settle = () => {
+      const now = Date.now();
+      const up = ids.filter((id) => due(id) <= now);
+      setLong((was) => (was.join("\n") === up.join("\n") ? was : up));
+      const next = Math.min(...ids.filter((id) => due(id) > now).map(due));
+      if (Number.isFinite(next)) timer = setTimeout(settle, next - now);
+    };
+    settle();
+    return () => clearTimeout(timer);
+  }, [sought]);
+  return long;
+}
+
 /** What the panel under the full screen says and the rider must not miss: a
  * pause, by a sign read from the bike, and in quiet lines, as in the panel
  * (some trainers drop and come back all the time), what the trainer does with
  * the route, a link that is down, a plugin's device in trouble (the remote
- * that shifts the gears), a journal that is not written, a refused shift. */
+ * that shifts the gears; one that is looked for, only for a while), a journal
+ * that is not written, a refused shift. */
 function Notes({ live }: { live: TrainingLive }) {
   const t = useT();
   const refusal = useRideViewStore((s) => s.refusal);
   const satelliteRefusal = useRideViewStore((s) => s.satelliteRefusal);
   const { sim } = live;
+  const longSought = useLongSought(live.devices);
   // The finish says itself that the ride is paused.
   const paused = live.phase === "paused" && sim?.state !== "finished";
   const notes = [
@@ -49,7 +96,7 @@ function Notes({ live }: { live: TrainingLive }) {
     sim?.gears && sim.gears.gear == null ? t("training.sim.gearMeasuring") : null,
     ...live.links.filter((l) => l.state !== "connected").map((l) => `${roleText(l.role, t)}: ${linkText(l, t)}`),
     ...live.devices.map((d) => {
-      const trouble = pluginDeviceTrouble(d, t);
+      const trouble = d.status === "searching" && longSought.includes(d.plugin_id) ? null : pluginDeviceTrouble(d, t);
       return trouble && `${d.plugin_name}: ${trouble.text}`;
     }),
     ...live.warnings.map((why) => t("training.journalWarning", { why })),
@@ -96,6 +143,7 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
   const sim = live.sim;
   const { data: ftp = null } = useQuery({ queryKey: ["trainingFtp"], queryFn: api.trainingFtp });
   const { data: rider } = useQuery({ queryKey: ["riderProfile"], queryFn: () => api.getRiderProfile() });
+  const { data: hrZones = NO_ZONES } = useQuery({ queryKey: ["trainingHrZones"], queryFn: api.trainingHrZones });
 
   // Only the key here: the window and the flag follow the flag itself (in
   // LiveRide), so a mount, an unmount or StrictMode's second mount changes
@@ -121,11 +169,11 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
     >
       {course && sim && <RideMap sim={sim} course={course} fill cadence={live.cadence_rpm} />}
       <div className="absolute inset-x-4 top-4 grid grid-cols-[14rem_minmax(0,1fr)_14rem] items-start gap-4 pointer-events-none">
-        <PowerPeaks peakW={live.peak_w} avgWatts={live.avg_watts} ftp={ftp} />
+        <PowerPeaks peakW={live.peak_w} ftp={ftp} />
         <div className="flex min-w-0 flex-col items-center gap-3">
           {sim && (
             <div className="w-full max-w-[50rem]">
-              <MainData live={live} sim={sim} ftp={ftp} weightKg={rider?.weight_kg ?? null} />
+              <MainData live={live} sim={sim} ftp={ftp} weightKg={rider?.weight_kg ?? null} hrZones={hrZones} />
             </div>
           )}
           <Notes live={live} />

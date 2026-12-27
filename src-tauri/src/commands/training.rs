@@ -22,6 +22,7 @@ use crate::models::training::{
     AntKeyStatus, CourseCandidate, CoursePreview, CourseSample, CourseSource, FinishKind, Found, FoundDevice, FoundPluginDevice, PendingRide, SensorRole,
     SimTrack, StickProblem, TrainingFinish, TrainingLive, TrainingPhase, WorkoutList,
 };
+use crate::models::time_in_zone::TimeInZone;
 use crate::state::{AppState, SingleFlightGuard};
 use crate::trainer::awake::KeepAwake;
 use crate::trainer::erg::MAX_TARGET;
@@ -824,6 +825,17 @@ pub fn training_ftp(state: State<'_, AppState>) -> Result<Option<f64>, CommandEr
     Ok(crate::db::activities::latest_ftp(&conn, rides).map_err(|e| e.to_string())?)
 }
 
+/// The HR zones a ride now will be read by (the last a device recorded
+/// with a ride, else with a run), for the heart rate's color on the ride's
+/// screen (#551): rows shaped like an activity's, with no time in them.
+/// Empty with none recorded.
+#[tauri::command]
+pub fn training_hr_zones(state: State<'_, AppState>) -> Result<Vec<TimeInZone>, CommandError> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    Ok(crate::db::training_load::hr_zones_of_a_ride_at(&conn, now).map_err(|e| e.to_string())?)
+}
+
 fn workouts_dir(state: &AppState) -> Result<Option<String>, CommandError> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     Ok(crate::db::settings::get_setting(&conn, workouts::DIR_SETTING).map_err(|e| e.to_string())?)
@@ -1212,6 +1224,18 @@ mod tests {
         let set_ftp = "UPDATE activity SET threshold_power_w = 254 WHERE id = ?1";
         state.db.lock().unwrap().execute(set_ftp, [&id]).unwrap();
         assert_eq!(training_ftp(app.state()).unwrap(), Some(254.0));
+        // The heart rate's zones on the ride's screen: none recorded yet, then a watch's of an old ride.
+        assert!(training_hr_zones(app.state()).unwrap().is_empty());
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute("INSERT INTO activity (id, start_time, sport_type, duration_s) VALUES ('watch', '2020-01-01T09:00:00Z', 'ride', 3600)", []).unwrap();
+            for (index, top) in [Some(100.0), Some(120.0), Some(140.0), Some(160.0), Some(180.0), Some(190.0), None].into_iter().enumerate() {
+                let row = "INSERT INTO time_in_zone (activity_id, zone_type, zone_index, time_s, zone_high_boundary) VALUES ('watch', 'hr', ?1, 0, ?2)";
+                conn.execute(row, rusqlite::params![index as i64, top]).unwrap();
+            }
+        }
+        let zones = training_hr_zones(app.state()).unwrap();
+        assert_eq!(zones.iter().map(|z| z.zone_high_boundary).collect::<Vec<_>>(), [Some(100.0), Some(120.0), Some(140.0), Some(160.0), Some(180.0), Some(190.0), None]);
 
         // The ride over, the session goes on with its devices (#429): the
         // vault is free, no journal is left, nothing is under way.

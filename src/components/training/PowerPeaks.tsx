@@ -10,10 +10,10 @@ export const PEAK_WINDOWS_S = [5, 60, 300, 1200, 3600];
 /** The ride's best average power so far over each time (#551): a bar as
  * long as its share of the best of them, in its power zone's color where
  * the FTP is known; nothing yet for a time the ride has not lasted. Counted
- * as the saved activity's power curve is: a pause is in a window, as 0 W. And the
- * ride's average power over them. A square as high as the small map across
+ * as the saved activity's power curve is: a pause is in a window, as 0 W. Under
+ * the block's name in large letters. A square as high as the small map across
  * the screen from it, its letters large enough to read from the saddle. */
-export function PowerPeaks({ peakW, avgWatts, ftp }: { /** By `PEAK_WINDOWS_S`. */ peakW: (number | null)[]; avgWatts: number | null; ftp: number | null }) {
+export function PowerPeaks({ peakW, ftp }: { /** By `PEAK_WINDOWS_S`. */ peakW: (number | null)[]; ftp: number | null }) {
   const t = useT();
   const most = Math.max(...peakW.map((w) => w ?? 0), 1);
   const times = [
@@ -25,12 +25,7 @@ export function PowerPeaks({ peakW, avgWatts, ftp }: { /** By `PEAK_WINDOWS_S`. 
   ];
   return (
     <section className="flex h-56 w-56 flex-col justify-between rounded-card bg-bg/75 px-4 py-2.5 backdrop-blur" aria-label={t("training.peaks.title")}>
-      <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-ink/80">
-        <span>{t("training.peaks.title")}</span>
-        <span role="group" aria-label={t("training.metric.avgPower")} className="text-base font-semibold tabular-nums text-ink">
-          {formatPower(avgWatts)}
-        </span>
-      </div>
+      <h2 className="m-0 text-2xl font-bold leading-tight">{t("training.peaks.title")}</h2>
       <ol className="m-0 flex grow list-none flex-col justify-around p-0">
         {PEAK_WINDOWS_S.map((seconds, i) => {
           const watts = peakW[i] ?? null;

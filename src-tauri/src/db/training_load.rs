@@ -254,7 +254,13 @@ pub(crate) fn hr_zones_from_stream(
         let scale = timer / total;
         zones.iter_mut().for_each(|secs| *secs = (*secs * scale).min(timer));
     }
-    Ok(zones
+    Ok(zone_rows(activity_id, &zones, high))
+}
+
+/// HR zones as rows shaped like a device's: a bucket each with its seconds
+/// and its top, the last one with none.
+fn zone_rows(activity_id: &str, seconds: &[f64], high: &[f64]) -> Vec<TimeInZone> {
+    seconds
         .iter()
         .enumerate()
         .map(|(i, &secs)| TimeInZone {
@@ -265,7 +271,18 @@ pub(crate) fn hr_zones_from_stream(
             time_s: secs,
             zone_high_boundary: high.get(i).copied(),
         })
-        .collect())
+        .collect()
+}
+
+/// The HR zones a ride on the trainer begun at `at` will be read by (#551),
+/// for the ride's screen to color the heart rate as the saved ride's page
+/// will: the tops [`hr_zones_from_stream`] takes for it, as rows with no
+/// time in them and no activity. Empty with no tops recorded at or before
+/// it: the screen then falls back as the page does.
+pub(crate) fn hr_zones_of_a_ride_at(conn: &Connection, at: f64) -> Result<Vec<TimeInZone>> {
+    let bounds = recorded_bounds(conn)?;
+    let high = bounds_for(&bounds, "indoor_ride", at);
+    Ok(high.map_or_else(Vec::new, |high| zone_rows("", &vec![0.0; high.len() + 1], high)))
 }
 
 /// The spans of the activities whose device zones count, on `day` or a
@@ -720,6 +737,36 @@ mod tests {
         assert!(none("someday", &hr));
         assert!(none(start, &[None, Some(0), None, Some(0), None]));
         assert!(none(start, &[None, None, None, None, Some(150)]), "the last sample alone: no seconds");
+    }
+
+    /// The ride's screen colors the heart rate by the zones the saved ride
+    /// will be read by (#551): the last tops recorded at or before now, a
+    /// ride's before a run's, as rows with no time and no activity.
+    #[test]
+    fn the_zones_of_a_ride_under_way_are_the_last_recorded_before_it() {
+        let conn = db::test_db();
+        let at = |text: &str| instant(text).unwrap();
+        assert!(hr_zones_of_a_ride_at(&conn, at("2026-12-01T09:00:00+03:00")).unwrap().is_empty(), "no tops recorded");
+        activity_sport(&conn, "run", "2026-11-20T09:00:00+03:00", "run");
+        zones_with_tops(&conn, "run", &TOPS.map(|t| t + 5.0), &[0.0; 7]);
+        activity_sport(&conn, "ride", "2026-11-01T09:00:00+03:00", "ride");
+        zones_with_tops(&conn, "ride", &TOPS, &[0.0, 0.0, 0.0, 60.0, 0.0, 0.0, 0.0]);
+        activity_sport(&conn, "later", "2026-12-10T09:00:00+03:00", "ride");
+        zones_with_tops(&conn, "later", &TOPS.map(|t| t + 10.0), &[0.0; 7]);
+
+        let rows = hr_zones_of_a_ride_at(&conn, at("2026-12-01T09:00:00+03:00")).unwrap();
+        assert_eq!(rows.len(), 7);
+        assert!(rows.iter().enumerate().all(|(i, z)| z.zone_index == i as i32 && z.zone_type == "hr"));
+        assert!(rows.iter().all(|z| z.activity_id.is_empty() && z.id.is_none() && z.time_s == 0.0), "the tops alone");
+        let tops: Vec<Option<f64>> = rows.iter().map(|z| z.zone_high_boundary).collect();
+        assert_eq!(tops[..6], TOPS.map(Some), "the ride's, though the run's are newer; not the later ride's");
+        assert_eq!(tops[6], None);
+        // Before any ride's tops, a run's serve; before them all, none.
+        let run = hr_zones_of_a_ride_at(&conn, at("2026-10-25T09:00:00+03:00")).unwrap();
+        assert!(run.is_empty(), "nothing recorded yet then");
+        conn.execute("UPDATE activity SET start_time = '2026-10-20T09:00:00+03:00' WHERE id = 'run'", []).unwrap();
+        let run = hr_zones_of_a_ride_at(&conn, at("2026-10-25T09:00:00+03:00")).unwrap();
+        assert_eq!(run[0].zone_high_boundary, Some(TOPS[0] + 5.0));
     }
 
     /// Like Syzify's ride of 11.11: 1 Hz with a stop the timer left out.

@@ -21,9 +21,14 @@ describe("PowerPeaks (#551)", () => {
   });
 
   it("names each time in words, with the best power over it and a bar as long as its share of the best of them, in its zone's color", () => {
-    render(<PowerPeaks peakW={[500, 300, 250, null, null]} avgWatts={212} ftp={250} />);
-    expect(screen.getByRole("region", { name: "Best power" })).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Average power" }).textContent).toBe("212 W");
+    render(<PowerPeaks peakW={[500, 300, 250, null, null]} ftp={250} />);
+    // Named as the block is headed, in large letters, and the heading says no number.
+    const block = screen.getByRole("region", { name: "Race stats" });
+    const heading = screen.getByRole("heading", { name: "Race stats" });
+    expect(block.firstElementChild).toBe(heading);
+    expect(heading.className).toContain("text-2xl");
+    expect(screen.queryByRole("group", { name: "Average power" })).toBeNull();
+    expect(block.children).toHaveLength(2);
     expect(lines()).toEqual([
       // 200 % of the FTP: Z7. 120 %: Z5. 100 %: Z4.
       ["5 sec", "500 W", "100%", POWER_ZONE_COLORS[6]],
@@ -36,24 +41,24 @@ describe("PowerPeaks (#551)", () => {
   });
 
   it("draws the bars in the accent's color without an FTP, and none at the ride's start", () => {
-    const { rerender } = render(<PowerPeaks peakW={[200, 100, null, null, null]} avgWatts={150} ftp={null} />);
+    const { rerender } = render(<PowerPeaks peakW={[200, 100, null, null, null]} ftp={null} />);
     expect(lines().slice(0, 2)).toEqual([
       ["5 sec", "200 W", "100%", ""],
       ["1 min", "100 W", "50%", ""],
     ]);
     expect(screen.getAllByRole("listitem")[0].querySelector("span > span")!.className).toContain("bg-accent");
     // Nothing ridden: every bar is empty, and nothing is divided by nothing.
-    rerender(<PowerPeaks peakW={[null, null, null, null, null]} avgWatts={null} ftp={250} />);
+    rerender(<PowerPeaks peakW={[null, null, null, null, null]} ftp={250} />);
     expect(lines().map((line) => line.slice(1))).toEqual(Array.from({ length: 5 }, () => ["--", "0%", ""]));
-    expect(screen.getByRole("group", { name: "Average power" }).textContent).toBe("--");
     // Fewer than the backend tells of (an older one): the rest are not ridden.
-    rerender(<PowerPeaks peakW={[180]} avgWatts={null} ftp={null} />);
+    rerender(<PowerPeaks peakW={[180]} ftp={null} />);
     expect(lines().map((line) => line[1])).toEqual(["180 W", "--", "--", "--", "--"]);
   });
 
-  it("names the times in the rider's language", () => {
+  it("names the times and the block in the rider's language", () => {
     act(() => useLanguageStore.getState().setPref("ru"));
-    render(<PowerPeaks peakW={[null, null, null, null, null]} avgWatts={null} ftp={null} />);
+    render(<PowerPeaks peakW={[null, null, null, null, null]} ftp={null} />);
+    expect(screen.getByRole("heading").textContent).toBe("Статистика заезда");
     expect(lines().map((line) => line[0])).toEqual(["5 с", "1 мин", "5 мин", "20 мин", "1 час"]);
   });
 });

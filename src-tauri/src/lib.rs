@@ -796,6 +796,7 @@ pub fn run() {
             commands::training::training_leave,
             commands::training::training_live,
             commands::training::training_ftp,
+            commands::training::training_hr_zones,
             commands::training::training_pending,
             commands::training::training_finish_pending,
             commands::training::training_discard_pending,
