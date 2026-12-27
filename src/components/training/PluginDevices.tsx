@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Battery, Bluetooth } from "lucide-react";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
@@ -61,26 +61,58 @@ export function pluginDeviceTrouble(d: PluginDeviceLive, t: Translator): { text:
   return d.not_shifting ? { text: t("training.devices.notShifting"), own: false } : null;
 }
 
+const CHOSEN = ["trainingChosenPluginDevices"];
+
 /** The device plugins' devices in the ride (#385): a card each, and a search
  * for one more. Shown only with a device plugin turned on, or a device in
- * the ride. */
-export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
+ * the ride. `ahead` is the block before a ride: its cards are the devices
+ * chosen for the plugins, which join the ride as it pairs. */
+export function PluginDevices({ devices, ahead = false }: { devices: PluginDeviceLive[]; ahead?: boolean }) {
   const t = useT();
+  const qc = useQueryClient();
   const { data: plugins = [] } = useQuery({ queryKey: ["plugins"], queryFn: () => api.getPlugins() });
+  const { data: chosen = [], error: unread } = useQuery({ queryKey: CHOSEN, queryFn: () => api.trainingChosenPluginDevices(), enabled: ahead });
   const scan = useMutation({ mutationFn: () => api.trainingScanPluginDevices() });
+  const again = () => qc.invalidateQueries({ queryKey: CHOSEN });
   const add = useMutation({
-    mutationFn: (d: FoundPluginDevice) => api.trainingAddPluginDevice(d.plugin_id, d.address),
+    // With the name it was found by: the card of what is chosen says which device it is.
+    mutationFn: (d: FoundPluginDevice) => api.trainingAddPluginDevice(d.plugin_id, d.address, d.name),
     // The found list has served: the card takes over.
-    onSuccess: () => scan.reset(),
+    onSuccess: () => {
+      scan.reset();
+      return again();
+    },
   });
-  const forget = useMutation({ mutationFn: (id: string) => api.trainingForgetPluginDevice(id) });
-  if (devices.length === 0 && !plugins.some(isDevicePlugin)) return null;
-  // The last thing done says its error: each start clears the others'.
-  const error = scan.error ?? add.error ?? forget.error;
+  const forget = useMutation({ mutationFn: (id: string) => api.trainingForgetPluginDevice(id), onSuccess: again });
+  const waiting = ahead ? chosen : [];
+  if (devices.length === 0 && waiting.length === 0 && !plugins.some(isDevicePlugin)) return null;
+  // The last thing done says its error: each start clears the others'. With
+  // none of them, that what is chosen could not be read (before a ride):
+  // an empty block would say nothing is.
+  const error = scan.error ?? add.error ?? forget.error ?? (ahead ? unread : null);
   const quiet = (keep: { reset: () => void }) => [scan, add, forget].forEach((m) => m !== keep && m.error != null && m.reset());
   // One device per plugin: a plugin whose device is alive is not offered
   // another; one whose device is over may take another, which replaces it.
-  const found = (scan.data ?? []).filter((f) => !devices.some((d) => d.plugin_id === f.plugin_id && !pluginDeviceOver(d)));
+  // Before a ride a plugin may be given another device than the one chosen:
+  // only the chosen one itself is not offered again.
+  const all = scan.data ?? [];
+  /** A chosen device the last search saw: it is there, to join the ride. */
+  const seen = (c: { plugin_id: string; address: string }) => all.some((f) => f.plugin_id === c.plugin_id && f.address === c.address);
+  const found = all.filter((f) => !devices.some((d) => d.plugin_id === f.plugin_id && !pluginDeviceOver(d)) && !waiting.some((c) => c.plugin_id === f.plugin_id && c.address === f.address));
+  // Named by its plugin: with two cards, two buttons read alike say nothing.
+  const forgetButton = (pluginId: string, name: string) => (
+    <button
+      className="px-2 py-1 rounded-field border border-border-2 text-xs hover:bg-card-2 disabled:opacity-50"
+      aria-label={`${t("training.devices.forget")}: ${name}`}
+      disabled={forget.isPending}
+      onClick={() => {
+        quiet(forget);
+        forget.mutate(pluginId);
+      }}
+    >
+      {t("training.devices.forget")}
+    </button>
+  );
 
   return (
     <section className="dash-card flex flex-col gap-3" aria-label={t("training.devices.title")}>
@@ -110,17 +142,26 @@ export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
                 <span className="sr-only">{t("training.devices.battery", { pct: d.battery_pct })}</span>
               </span>
             )}
-            <button
-              className="px-2 py-1 rounded-field border border-border-2 text-xs hover:bg-card-2 disabled:opacity-50"
-              disabled={forget.isPending}
-              onClick={() => {
-                quiet(forget);
-                forget.mutate(d.plugin_id);
-              }}
-            >
-              {t("training.devices.forget")}
-            </button>
+            {forgetButton(d.plugin_id, d.plugin_name)}
           </div>
+        </div>
+      ))}
+      {waiting.map((c) => (
+        <div key={c.plugin_id} className="flex items-start justify-between gap-3" data-status="chosen">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-sm font-medium flex items-center gap-1.5">
+              <Bluetooth size={14} className="text-muted shrink-0" aria-hidden />
+              <span translate="no">{c.plugin_name}</span>
+              {/* Which of the plugin's devices: the name it was found by, where it had one. */}
+              {c.name != null && (
+                <bdi className="font-normal text-muted truncate" translate="no" data-testid="chosen-name">
+                  {c.name}
+                </bdi>
+              )}
+            </span>
+            <span className="text-xs text-muted">{t(seen(c) ? "training.devices.chosenSeen" : "training.devices.chosen")}</span>
+          </div>
+          <div className="shrink-0">{forgetButton(c.plugin_id, c.plugin_name)}</div>
         </div>
       ))}
       {found.length > 0 && (
@@ -147,7 +188,8 @@ export function PluginDevices({ devices }: { devices: PluginDeviceLive[] }) {
           ))}
         </ul>
       )}
-      {scan.isSuccess && found.length === 0 && <p className="text-xs text-muted">{t("training.devices.noneFound")}</p>}
+      {/* Not said of a search that saw the chosen device and no other: its card says it is near. */}
+      {scan.isSuccess && found.length === 0 && !waiting.some(seen) && <p className="text-xs text-muted">{t("training.devices.noneFound")}</p>}
       <div>
         <button
           className="px-3 py-1.5 rounded-field border border-border-2 text-sm font-medium hover:bg-card-2 disabled:opacity-50"

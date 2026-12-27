@@ -21,6 +21,7 @@ vi.mock("../lib/tauri", () => ({
   api: {
     trainingScan: vi.fn(),
     getPlugins: vi.fn(),
+    trainingChosenPluginDevices: vi.fn(),
     trainingConnect: vi.fn(),
     trainingBegin: vi.fn(),
     trainingLap: vi.fn(),
@@ -140,6 +141,7 @@ beforeEach(() => {
   mocked.trainingPending.mockResolvedValue([]);
   mocked.trainingFtp.mockResolvedValue(244);
   mocked.getPlugins.mockResolvedValue([]);
+  mocked.trainingChosenPluginDevices.mockResolvedValue([]);
   scanned([]);
   for (const ok of [
     mocked.trainingConnect,
@@ -248,6 +250,18 @@ describe("Training before a session", () => {
     fireEvent.click(screen.getByText("Discard"));
     await waitFor(() => expect(confirmMock).toHaveBeenCalled());
     expect(mocked.trainingDiscardPending).not.toHaveBeenCalled();
+  });
+
+  it("shows the device chosen for a plugin before a ride, where the devices are picked", async () => {
+    renderPage();
+    await act(async () => {});
+    expect(screen.queryByRole("region", { name: "Plugin devices", hidden: true })).toBeNull();
+    cleanup();
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    renderPage();
+    const block = await screen.findByRole("region", { name: "Plugin devices", hidden: true });
+    expect(block.textContent).toContain("Remote");
+    expect(block.textContent).toContain("Joins when you connect the trainer");
   });
 
   it("searches, preselects the first trainer and connects the picks", async () => {
@@ -800,10 +814,15 @@ describe("Training during the ride", () => {
       not_shifting: false,
     };
     hook.live = live({ devices: [device] });
+    // Chosen ahead too: in the ride the block is the ride's, which neither asks for that nor shows its card.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
     const page = renderPage();
     expect(corner().getAttribute("aria-label")).toContain("Remote: ");
     fireEvent.click(corner());
+    await act(async () => {});
     expect(screen.getByRole("region", { name: "Plugin devices" }).textContent).toContain("Remote");
+    expect(screen.getByRole("region", { name: "Plugin devices" }).textContent).not.toContain("Joins when you connect the trainer");
+    expect(mocked.trainingChosenPluginDevices).not.toHaveBeenCalled();
     hook.live = live({ devices: [device], phase: "finishing" });
     page.again();
     expect(screen.queryByRole("region", { name: "Plugin devices" })).toBeNull();

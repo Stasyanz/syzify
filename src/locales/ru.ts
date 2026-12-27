@@ -1344,6 +1344,8 @@ export const ru: Messages = {
   "training.devices.problem.other": "что-то пошло не так",
   "training.devices.notShifting": "Включите виртуальные передачи, чтобы переключать им",
   "training.devices.battery": "Батарея {pct}%",
+  "training.devices.chosen": "Подключится вместе со станком",
+  "training.devices.chosenSeen": "Рядом: подключится вместе со станком",
   "training.devices.forget": "Забыть",
   "training.devices.found": "Найденные устройства",
   "training.devices.unnamed": "Устройство без имени",

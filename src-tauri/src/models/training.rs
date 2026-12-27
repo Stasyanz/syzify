@@ -57,6 +57,18 @@ pub enum Radio {
     Ant,
 }
 
+/// The device chosen for a device plugin, which joins a ride as it pairs:
+/// what the pairing screen shows before a ride.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChosenPluginDevice {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub address: String,
+    /// What the device called itself when it was chosen, if anything: which
+    /// of a plugin's devices this is.
+    pub name: Option<String>,
+}
+
 /// A device a device plugin could take, found advertising (#385).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FoundPluginDevice {

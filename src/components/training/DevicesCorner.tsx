@@ -202,6 +202,7 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
           ) : (
             <>
               <DevicePicker />
+              <PluginDevices devices={[]} ahead />
               <AntKey />
             </>
           )}

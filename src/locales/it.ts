@@ -1247,6 +1247,8 @@ export const it: Messages = {
   "training.devices.problem.other": "qualcosa è andato storto",
   "training.devices.notShifting": "Attiva i rapporti virtuali per cambiare con questo",
   "training.devices.battery": "Batteria {pct}%",
+  "training.devices.chosen": "Si collega insieme ai rulli",
+  "training.devices.chosenSeen": "Vicino: si collega insieme ai rulli",
   "training.devices.forget": "Dimentica",
   "training.devices.found": "Dispositivi trovati",
   "training.devices.unnamed": "Dispositivo senza nome",

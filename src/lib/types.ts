@@ -1250,6 +1250,16 @@ export interface FoundPluginDevice {
   name: string | null;
 }
 
+/** The device chosen for a device plugin before a ride: it joins the ride
+ * as that pairs. */
+export interface ChosenPluginDevice {
+  plugin_id: string;
+  plugin_name: string;
+  address: string;
+  /** What the device called itself when it was chosen, if anything. */
+  name: string | null;
+}
+
 /** What a SIM ride shows (#366). Distances are from the chosen start. */
 export interface SimLive {
   /** Which course: a new one has another number. */

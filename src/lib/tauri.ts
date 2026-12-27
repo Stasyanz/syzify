@@ -5,6 +5,7 @@ import type {
   CourseCandidate,
   SimTrack,
   FoundPluginDevice,
+  ChosenPluginDevice,
   CoursePreview,
   CourseSource,
   ActivitySummary,
@@ -407,8 +408,10 @@ export const api = {
   trainingSetGears: (on: boolean) => invoke<void>("training_set_gears", { on }),
   trainingShift: (by: number) => invoke<void>("training_shift", { by }),
   trainingScanPluginDevices: (seconds?: number) => invoke<FoundPluginDevice[]>("training_scan_plugin_devices", { seconds }),
-  trainingAddPluginDevice: (pluginId: string, address: string) => invoke<void>("training_add_plugin_device", { pluginId, address }),
+  trainingAddPluginDevice: (pluginId: string, address: string, name: string | null) =>
+    invoke<void>("training_add_plugin_device", { pluginId, address, name }),
   trainingForgetPluginDevice: (pluginId: string) => invoke<void>("training_forget_plugin_device", { pluginId }),
+  trainingChosenPluginDevices: () => invoke<ChosenPluginDevice[]>("training_chosen_plugin_devices"),
   trainingPending: () => invoke<PendingRide[]>("training_pending"),
   trainingFinishPending: (startUnix: number) =>
     invoke<TrainingFinish>("training_finish_pending", { startUnix }),

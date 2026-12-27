@@ -90,6 +90,11 @@ impl DeviceRadio for DeviceLink {
     }
 }
 
+/// The radio a ride gives a device plugin's device: a link started now.
+pub fn link(plugin: &crate::plugins::devices::DevicePlugin, address: &str) -> Box<dyn DeviceRadio> {
+    Box::new(DeviceLink::start(address.to_string(), plugin.services.clone(), Instant::now()))
+}
+
 /// Scans for the device plugins' services for `window` and lists the
 /// devices `finder` takes (never a fitness device). Shares the scan with
 /// any running link.

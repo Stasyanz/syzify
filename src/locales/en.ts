@@ -1281,6 +1281,8 @@ export const en = {
   "training.devices.problem.other": "something went wrong",
   "training.devices.notShifting": "Turn the virtual gears on to shift with it",
   "training.devices.battery": "Battery {pct}%",
+  "training.devices.chosen": "Joins when you connect the trainer",
+  "training.devices.chosenSeen": "Nearby: joins when you connect the trainer",
   "training.devices.forget": "Forget",
   "training.devices.found": "Devices found",
   "training.devices.unnamed": "Unnamed device",

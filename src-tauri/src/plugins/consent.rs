@@ -106,7 +106,7 @@ pub fn forget(conn: &Connection, id: &str) -> Result<(), String> {
     }
     // And the device it was given: another plugin installed later under the
     // same id is not given it (#385).
-    crate::plugins::devices::remember(conn, id, None)
+    crate::plugins::devices::remember(conn, id, None, None)
 }
 
 /// Hold an enabled plugin's permissions, as this version knows them, against
@@ -334,13 +334,14 @@ mod tests {
         assert_eq!(list(&conn, &format!("{NEW}com.p")).unwrap().unwrap(), ["net:host=a.example.com", "read:monitoring", "read:hrv"]);
         // read:monitoring is not in the manifest (a later update dropped it).
         assert_eq!(marked(&conn, &p).unwrap(), ["net:host=a.example.com", "read:hrv"]);
-        crate::plugins::devices::remember(&conn, "com.p", Some("AA")).unwrap();
+        crate::plugins::devices::remember(&conn, "com.p", Some("AA"), Some("Click")).unwrap();
         forget(&conn, "com.p").unwrap();
         assert!(marked(&conn, &p).unwrap().is_empty());
         assert!(agreed(&conn).is_none());
         // The device it was given goes too: a later plugin of the same id is
         // not given it (#385).
         assert_eq!(crate::plugins::devices::remembered(&conn, "com.p").unwrap(), None);
+        assert_eq!(crate::plugins::devices::remembered_name(&conn, "com.p").unwrap(), None);
     }
 
     /// Off and marked are one write: a mark that cannot be written leaves the

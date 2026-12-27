@@ -92,6 +92,12 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   Training: virtual gears and trainer difficulty in the route panel, the
   route and workout pickers, the unfinished rides. The titles of the blocks
   in Training are set in ordinary letters, not capitals.
+- **A plugin's device is chosen before the trainer is connected** (#556). The
+  "Plugin devices" block was only there in a session, so with nothing
+  connected yet there was nowhere to look for a remote. Now it is also in the
+  window where the trainer and sensors are picked: find the device, choose
+  it, and it joins every ride as you connect. The block shows what is
+  chosen, by the name it was found by, and forgets it there too.
 
 ### Fixed
 

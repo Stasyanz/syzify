@@ -19,7 +19,7 @@ use super::import::ensure_vault_unlocked;
 use super::vault_busy_in;
 use crate::error::CommandError;
 use crate::models::training::{
-    AntKeyStatus, CourseCandidate, CoursePreview, CourseSample, CourseSource, FinishKind, Found, FoundDevice, FoundPluginDevice, PendingRide, SensorRole,
+    AntKeyStatus, ChosenPluginDevice, CourseCandidate, CoursePreview, CourseSample, CourseSource, FinishKind, Found, FoundDevice, FoundPluginDevice, PendingRide, SensorRole,
     SimTrack, StickProblem, TrainingFinish, TrainingLive, TrainingPhase, WorkoutList,
 };
 use crate::models::time_in_zone::TimeInZone;
@@ -460,42 +460,82 @@ fn device_plugin<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<crate::plug
         .ok_or_else(|| CommandError::coded("training.noDevicePlugin", format!("{id} is not a device plugin the ride can use: turn it on, or check its permissions")).param("id", id))
 }
 
-/// A device plugin's device joins the ride under way (#385), and is
-/// remembered for the next rides.
+/// The devices chosen for the device plugins the ride can use now: each
+/// joins a ride as it pairs. What the pairing screen shows before a ride.
 #[tauri::command]
-pub fn training_add_plugin_device<R: Runtime>(plugin_id: String, address: String, app: AppHandle<R>) -> Result<(), CommandError> {
+pub fn training_chosen_plugin_devices<R: Runtime>(app: AppHandle<R>) -> Result<Vec<ChosenPluginDevice>, CommandError> {
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut chosen = Vec::new();
+    for plugin in crate::plugins::devices::list(&conn, &state.vault_path)? {
+        if let Some(address) = crate::plugins::devices::remembered(&conn, &plugin.id)? {
+            let name = crate::plugins::devices::remembered_name(&conn, &plugin.id)?;
+            chosen.push(ChosenPluginDevice { plugin_id: plugin.id, plugin_name: plugin.name, address, name });
+        }
+    }
+    Ok(chosen)
+}
+
+/// A device plugin's device joins the ride under way (#385), and is
+/// remembered for the next rides, with the name it was found by. Without
+/// a ride it is only remembered: chosen ahead, it joins the next ride as
+/// that pairs.
+#[tauri::command]
+pub fn training_add_plugin_device<R: Runtime>(plugin_id: String, address: String, name: Option<String>, app: AppHandle<R>) -> Result<(), CommandError> {
     let plugin = device_plugin(&app, &plugin_id)?;
     if address.is_empty() || address.len() > 128 {
         return Err(CommandError::coded("training.badDevice", "That is not a device address"));
     }
     #[cfg(radios)]
     {
-        add_device(&app, &plugin, &address)?;
-        let state = app.state::<AppState>();
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        Ok(crate::plugins::devices::remember(&conn, &plugin.id, Some(&address))?)
+        choose_device(&app, &plugin, &address, name.as_deref(), crate::trainer::ble::device_driver::link)
     }
     #[cfg(not(radios))]
     {
-        let _ = plugin;
+        let _ = (plugin, name);
         Err(unsupported())
     }
 }
 
-/// Starts the device's link and its plugin, and hands them to the ride.
+/// The device joins the ride under way over the radio `link` starts, and
+/// is remembered. Without a ride it is only remembered, and no link is
+/// started: said by the adding itself, so a ride that ends as the device
+/// is chosen refuses nothing.
 #[cfg(radios)]
-fn add_device<R: Runtime>(app: &AppHandle<R>, plugin: &crate::plugins::devices::DevicePlugin, address: &str) -> Result<(), CommandError> {
-    use crate::trainer::ble::device_driver::DeviceLink;
+fn choose_device<R: Runtime>(
+    app: &AppHandle<R>,
+    plugin: &crate::plugins::devices::DevicePlugin,
+    address: &str,
+    name: Option<&str>,
+    link: impl FnOnce(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox,
+) -> Result<(), CommandError> {
+    match add_device(app, plugin, address, link) {
+        Err(e) if e.code == Some("training.none") => {}
+        other => other?,
+    }
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(crate::plugins::devices::remember(&conn, &plugin.id, Some(address), name)?)
+}
+
+/// The radio of a device plugin's device, as the ride holds it.
+#[cfg(radios)]
+type DeviceRadioBox = Box<dyn crate::trainer::plugin_device::DeviceRadio>;
+
+/// Starts the device's link (`link`) and its plugin, and hands them to the
+/// ride.
+#[cfg(radios)]
+fn add_device<R: Runtime>(app: &AppHandle<R>, plugin: &crate::plugins::devices::DevicePlugin, address: &str, link: impl FnOnce(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox) -> Result<(), CommandError> {
     use crate::trainer::plugin_device::PluginDevice;
     // No ride, no link started.
     app.state::<TrainingState>().orders.lock().map_err(|e| e.to_string())?.as_ref().ok_or_else(no_session)?;
-    let radio = DeviceLink::start(address.to_string(), plugin.services.clone(), std::time::Instant::now());
-    tell(app, Order::AddDevice(Box::new(PluginDevice::start(plugin, address, Box::new(radio)))))
+    tell(app, Order::AddDevice(Box::new(PluginDevice::start(plugin, address, link(plugin, address)))))
 }
 
-/// The devices the device plugins were last given join a ride as it pairs.
+/// The devices the device plugins were last given join a ride as it pairs,
+/// each over the radio `link` starts for it.
 #[cfg(radios)]
-fn add_remembered_devices<R: Runtime>(app: &AppHandle<R>) {
+fn add_remembered_devices<R: Runtime>(app: &AppHandle<R>, link: impl Fn(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox) {
     let Ok(plugins) = device_plugins(app) else { return };
     for plugin in plugins {
         let remembered = {
@@ -504,7 +544,7 @@ fn add_remembered_devices<R: Runtime>(app: &AppHandle<R>) {
             crate::plugins::devices::remembered(&conn, &plugin.id).ok().flatten()
         };
         if let Some(address) = remembered {
-            if let Err(e) = add_device(app, &plugin, &address) {
+            if let Err(e) = add_device(app, &plugin, &address, &link) {
                 eprintln!("device plugin {}: its remembered device not added: {}", plugin.id, e.message);
             }
         }
@@ -518,7 +558,7 @@ pub fn training_forget_plugin_device<R: Runtime>(plugin_id: String, app: AppHand
     {
         let state = app.state::<AppState>();
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        crate::plugins::devices::remember(&conn, &plugin_id, None)?;
+        crate::plugins::devices::remember(&conn, &plugin_id, None, None)?;
     }
     match tell(&app, Order::RemoveDevices(plugin_id)) {
         Err(e) if e.code == Some("training.none") => Ok(()),
@@ -611,7 +651,7 @@ pub fn training_connect<R: Runtime>(
         let session = Session::pairing(trainer, pedals, strap);
         start_session(&app, session, runner::SystemClock::new(epoch))?;
         *app.state::<TrainingState>().opened.lock().map_err(|e| e.to_string())? = Some(opened);
-        add_remembered_devices(&app);
+        add_remembered_devices(&app, crate::trainer::ble::device_driver::link);
         Ok(())
     }
     #[cfg(not(radios))]
@@ -1691,17 +1731,19 @@ mod tests {
     }
 
     /// The device plugins' commands (#385): a scan without device plugins
-    /// finds nothing (and scans nothing); adding needs a device plugin, an
-    /// address and a ride; forgetting works with or without a ride. None of
-    /// it reaches a radio here: on macOS the ride's absence stops it first.
+    /// finds nothing (and scans nothing); adding needs a device plugin and
+    /// an address, and without a ride only chooses the device for the next
+    /// one; forgetting works with or without a ride. None of it reaches a
+    /// radio here: without a ride no link is started.
     #[test]
     fn device_plugins_devices_are_found_added_and_forgotten() {
         let vault = ScratchDir::new("training_device_plugins");
         let app = app_at(&vault);
         let handle = app.handle().clone();
         assert_eq!(block_on(training_scan_plugin_devices(None, handle.clone())).unwrap(), []);
+        assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), []);
         assert_eq!(
-            training_add_plugin_device("com.dev".into(), "AA".into(), handle.clone()).unwrap_err(),
+            training_add_plugin_device("com.dev".into(), "AA".into(), None, handle.clone()).unwrap_err(),
             CommandError::coded("training.noDevicePlugin", "com.dev is not a device plugin the ride can use: turn it on, or check its permissions").param("id", "com.dev")
         );
         {
@@ -1725,24 +1767,48 @@ mod tests {
             )
             .unwrap();
             crate::plugins::consent::set_enabled(&conn, "com.dev", true).unwrap();
-            crate::plugins::devices::remember(&conn, "com.dev", Some("OLD")).unwrap();
+            crate::plugins::devices::remember(&conn, "com.dev", Some("OLD"), Some("Old one")).unwrap();
         }
         for bad in [String::new(), "x".repeat(129)] {
-            assert_eq!(training_add_plugin_device("com.dev".into(), bad, handle.clone()).unwrap_err().code, Some("training.badDevice"));
+            assert_eq!(training_add_plugin_device("com.dev".into(), bad, None, handle.clone()).unwrap_err().code, Some("training.badDevice"));
         }
-        let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), handle.clone()).unwrap_err();
-        #[cfg(radios)]
-        assert_eq!(no_ride.code, Some("training.none"), "no ride, no link started");
-        #[cfg(not(radios))]
-        assert_eq!(no_ride.code, Some("training.unsupported"));
-        #[cfg(not(radios))]
-        assert_eq!(block_on(training_scan_plugin_devices(Some(3), handle.clone())).unwrap_err().code, Some("training.unsupported"));
         let remembered = || {
             let state = app.state::<AppState>();
             let conn = state.db.lock().unwrap();
             crate::plugins::devices::remembered(&conn, "com.dev").unwrap()
         };
+        let chosen = |address: &str, name: &str| vec![ChosenPluginDevice { plugin_id: "com.dev".into(), plugin_name: "Remote".into(), address: address.into(), name: Some(name.into()) }];
         assert_eq!(remembered().as_deref(), Some("OLD"), "a refused add remembers nothing");
+        assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("OLD", "Old one"));
+        let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone());
+        // No ride: the device is chosen for the next one, and no link started.
+        #[cfg(radios)]
+        {
+            no_ride.unwrap();
+            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("AA", "Click R"));
+            // Another one, found without a name: it has none, not the first one's.
+            training_add_plugin_device("com.dev".into(), "A2".into(), None, handle.clone()).unwrap();
+            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap()[0].name, None);
+            training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone()).unwrap();
+            let plugin = device_plugin(&handle, "com.dev").unwrap();
+            let started = std::cell::Cell::new(false);
+            let link = |_: &crate::plugins::devices::DevicePlugin, _: &str| -> DeviceRadioBox { started.set(true); Box::new(crate::trainer::plugin_device::tests::FakeRadio::new().0) };
+            assert_eq!(add_device(&handle, &plugin, "AA", link).unwrap_err().code, Some("training.none"));
+            assert!(!started.get(), "no ride, no link started");
+        }
+        #[cfg(not(radios))]
+        {
+            assert_eq!(no_ride.unwrap_err().code, Some("training.unsupported"));
+            assert_eq!(remembered().as_deref(), Some("OLD"), "nothing chosen where nothing can be used");
+            assert_eq!(block_on(training_scan_plugin_devices(Some(3), handle.clone())).unwrap_err().code, Some("training.unsupported"));
+        }
+        // A plugin turned off joins no ride, so its device is not shown as chosen; it is kept for when the plugin is back.
+        let turn = |on: bool| crate::plugins::consent::set_enabled(&app.state::<AppState>().db.lock().unwrap(), "com.dev", on).unwrap();
+        turn(false);
+        assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), []);
+        assert!(remembered().is_some());
+        turn(true);
+        assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap().len(), 1);
         // The ride's host asks the vault whether a device's plugin may run on.
         let manifest = device_plugin(&handle, "com.dev").unwrap().manifest;
         {
@@ -1758,9 +1824,25 @@ mod tests {
             drop(held);
         }
 
+        // What is chosen joins a ride as that pairs: with no ride it is linked to nothing.
+        #[cfg(radios)]
+        let linked = std::cell::RefCell::new(Vec::new());
+        #[cfg(radios)]
+        let link = |_: &crate::plugins::devices::DevicePlugin, address: &str| -> DeviceRadioBox {
+            linked.borrow_mut().push(address.to_string());
+            Box::new(crate::trainer::plugin_device::tests::FakeRadio::new().0)
+        };
+        #[cfg(radios)]
+        {
+            assert_eq!(remembered().as_deref(), Some("AA"));
+            add_remembered_devices(&handle, link);
+            assert_eq!(*linked.borrow(), [""; 0]);
+        }
         // Forgotten without a ride, and with one (its devices leave it).
         training_forget_plugin_device("com.dev".into(), handle.clone()).unwrap();
         assert_eq!(remembered(), None);
+        // Its plugin is there still, with nothing chosen for it.
+        assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), []);
         // With a ride and its device in it: the device leaves the ride.
         let clock = StepClock::new();
         start_session(&handle, Session::pairing(avanti(), None, None), clock.clone()).unwrap();
@@ -1769,18 +1851,44 @@ mod tests {
             let (radio, air) = FakeRadio::new();
             let mut p = plugin("com.dev", probe(), true);
             p.manifest = manifest.clone();
+            // Chosen in a ride: the device joins it over the link started for it, and is remembered.
+            #[cfg(radios)]
+            choose_device(&handle, &p, "BB", Some("Click L"), |_, address| { assert_eq!(address, "BB"); Box::new(radio) }).unwrap();
+            #[cfg(not(radios))]
             tell(&handle, Order::AddDevice(Box::new(crate::trainer::plugin_device::PluginDevice::start(&p, "AA", Box::new(radio))))).unwrap();
             clock.stop_at.store(u64::MAX, Ordering::SeqCst);
             wait_for(&app, |l| l.devices.len() == 1);
+            #[cfg(radios)]
+            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("BB", "Click L"));
             training_forget_plugin_device("com.dev".into(), handle.clone()).unwrap();
             wait_for(&app, |l| l.devices.is_empty());
             // Let go off the ride's loop: waited for, up to 5 s.
             assert!((0..1000).any(|_| air.lock().unwrap().dropped || { std::thread::sleep(Duration::from_millis(5)); false }));
+            // Chosen ahead, as a pairing ride finds it: it joins the ride over a link to its own address;
+            // a plugin with nothing chosen is given no link.
+            #[cfg(radios)]
+            {
+                crate::plugins::devices::remember(&app.state::<AppState>().db.lock().unwrap(), "com.dev", Some("AHEAD"), Some("Click R")).unwrap();
+                add_remembered_devices(&handle, link);
+                wait_for(&app, |l| l.devices.len() == 1);
+                assert_eq!(*linked.borrow(), ["AHEAD"]);
+                training_forget_plugin_device("com.dev".into(), handle.clone()).unwrap();
+                wait_for(&app, |l| l.devices.is_empty());
+                add_remembered_devices(&handle, link);
+                assert_eq!(linked.borrow().len(), 1);
+            }
         }
         clock.stop_at.store(u64::MAX, Ordering::SeqCst);
         block_on(training_leave(handle.clone())).unwrap();
         // The ride gone and its orders with it: forgetting still works.
         *app.state::<TrainingState>().orders.lock().unwrap() = Some(std::sync::mpsc::channel().0);
+        // And a device chosen as the ride ends is refused nothing: it is chosen for the next one.
+        #[cfg(radios)]
+        {
+            let plugin = device_plugin(&handle, "com.dev").unwrap();
+            choose_device(&handle, &plugin, "CC", None, |_, _| Box::new(crate::trainer::plugin_device::tests::FakeRadio::new().0)).unwrap();
+            assert_eq!(remembered().as_deref(), Some("CC"));
+        }
         training_forget_plugin_device("com.dev".into(), handle).unwrap();
     }
 
