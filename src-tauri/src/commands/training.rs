@@ -1790,11 +1790,6 @@ mod tests {
             training_add_plugin_device("com.dev".into(), "A2".into(), None, handle.clone()).unwrap();
             assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap()[0].name, None);
             training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone()).unwrap();
-            let plugin = device_plugin(&handle, "com.dev").unwrap();
-            let started = std::cell::Cell::new(false);
-            let link = |_: &crate::plugins::devices::DevicePlugin, _: &str| -> DeviceRadioBox { started.set(true); Box::new(crate::trainer::plugin_device::tests::FakeRadio::new().0) };
-            assert_eq!(add_device(&handle, &plugin, "AA", link).unwrap_err().code, Some("training.none"));
-            assert!(!started.get(), "no ride, no link started");
         }
         #[cfg(not(radios))]
         {
@@ -1824,7 +1819,8 @@ mod tests {
             drop(held);
         }
 
-        // What is chosen joins a ride as that pairs: with no ride it is linked to nothing.
+        // What is chosen joins a ride as that pairs: with no ride it is linked to nothing, added by hand or
+        // as remembered. (One link for the whole test, which the ride below does start.)
         #[cfg(radios)]
         let linked = std::cell::RefCell::new(Vec::new());
         #[cfg(radios)]
@@ -1835,8 +1831,10 @@ mod tests {
         #[cfg(radios)]
         {
             assert_eq!(remembered().as_deref(), Some("AA"));
+            let plugin = device_plugin(&handle, "com.dev").unwrap();
+            assert_eq!(add_device(&handle, &plugin, "AA", link).unwrap_err().code, Some("training.none"));
             add_remembered_devices(&handle, link);
-            assert_eq!(*linked.borrow(), [""; 0]);
+            assert_eq!(*linked.borrow(), [""; 0], "no ride, no link started");
         }
         // Forgotten without a ride, and with one (its devices leave it).
         training_forget_plugin_device("com.dev".into(), handle.clone()).unwrap();
