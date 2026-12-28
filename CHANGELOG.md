@@ -6,6 +6,8 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-28
+
 ### Added
 - An activity's tiles show the maximum beside the average (#538): speed (or
   the best pace), heart rate and power, as "27.0 / 52.2 km/h". Power has a
@@ -52,6 +54,17 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   buttons stand in the lower left corner. A plugin's device that is looked
   for is said so for half a minute, not to the ride's end. The full screen
   is left by Esc or F: it has no button for that any more.
+- **A ride's page offers to ride its route on the trainer** (#487). The
+  map on a ride's page has a button, "Ride this route": it opens Training
+  with that route picked, so the activity need not be found in the route
+  list. It is there for a ride of any kind with a track, where a trainer
+  can be ridden. While a ride is going on, or ERG or a workout drives the
+  trainer, it cannot be pressed and says why.
+- **A route can be ridden in the opposite direction** (#491). The route
+  picker has a switch, "In the opposite direction": the course is turned
+  round, with its map, profile and grades (a climb becomes a descent), and
+  the start and the finish are counted from what was its end. A pass can be
+  climbed from its other side, a loop ridden the other way round.
 - **Indoor training on Linux** (#359). The Training section is there on
   Linux as on macOS: a smart trainer, power pedals and a heart rate strap
   over Bluetooth, free riding and ERG. Fitted to Linux's Bluetooth: a search
@@ -99,8 +112,19 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
   it, and it joins every ride as you connect. The block shows what is
   chosen, by the name it was found by, and forgets it there too.
 
+- Training: the button that ends the session with the devices says
+  "Cancel" while nothing is connected yet (the trainer is still searched
+  for, or Bluetooth is off), and "Disconnect" once the session holds a
+  device (#489). What it does is the same.
+
 ### Fixed
 
+- **Training: a strap and pedals found in one search both join from it**
+  (#506). After "Add" the whole list of what was found was dropped, and the
+  other device had to be searched for again. Now only what was added leaves
+  the list, both sides of a pair of pedals at once. One device joins on the
+  ANT+ stick at a time: once one has, the others found on the stick leave
+  the list, and the panel says that the stick is the session's.
 - **Watch folders: auto-import takes the files that are already waiting.**
   Turning "Auto-import new files" on now imports what the watch folders hold
   and the vault does not, as "Import Now" does. A watch folder that is not
