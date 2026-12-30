@@ -117,7 +117,9 @@ Capability-gated; the user grants them by enabling the plugin.
   first request and on every redirect hop. **Every host is disclosed**
   on the Plugins screen and counts as a network endpoint (privacy policy, PRD §16.2).
 - `ble:service=<uuid>` — a **device plugin** (app 0.17.0): talk, during a ride, to
-  Bluetooth devices that offer this service. One permission per service; a 16-bit
+  Bluetooth devices that offer this service — and before a ride to the one device
+  the rider set to connect when Syzify starts (app 0.19.0, see *Connected ahead of a
+  ride*). One permission per service; a 16-bit
   (`fff0`, `0xFFF0`) or 128-bit UUID, with or without dashes — every spelling of a
   service is the same permission. The host owns the radio: it finds and connects the
   device the user picks, and the plugin only reads and writes the characteristics of
@@ -317,7 +319,20 @@ scans or connects, and sees only its declared services. On the training screen
 the user finds the device plugins' devices, picks one, and can forget it later.
 
 **One instance for the ride.** For each device, the host keeps one instance of the
-plugin from the moment the device is picked until the training session ends.
+plugin from the moment the device is connected until the training session ends.
+
+**Connected ahead of a ride** (app 0.19.0). The rider can set a saved device to
+**Connect when Syzify starts**: a trainer that connects such a device to itself
+would otherwise take it first. The host then connects the device once the vault is
+open, or as soon as the option is turned on, with no training session. Before a ride
+everything runs as in one (the handshake, the state the card shows), except that
+`inputs` are discarded: there is nothing to shift. When the ride pairs, the same
+connection and the same instance go into the session: there is no second
+`connected` event, and the plugin keeps its state. A session that ends lets the
+device go, as before; the rider connects it again with **Connect now**, or by
+starting Syzify again. Forgetting the device, or choosing another, clears the option.
+Nothing of this is the plugin's to ask for: it is the rider's choice, per device.
+
 - **Memory.** It keeps its memory between events (a handshake's state, keys) within
   the 64 MiB cap.
 - **Ordering.** Events come one at a time, in order, on a thread of the plugin's own.

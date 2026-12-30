@@ -411,6 +411,8 @@ export const api = {
   trainingAddPluginDevice: (pluginId: string, address: string, name: string | null) =>
     invoke<void>("training_add_plugin_device", { pluginId, address, name }),
   trainingForgetPluginDevice: (pluginId: string) => invoke<void>("training_forget_plugin_device", { pluginId }),
+  trainingDeviceOnLaunch: (pluginId: string, address: string, enabled: boolean) =>
+    invoke<void>("training_device_on_launch", { pluginId, address, enabled }),
   trainingChosenPluginDevices: () => invoke<ChosenPluginDevice[]>("training_chosen_plugin_devices"),
   trainingPending: () => invoke<PendingRide[]>("training_pending"),
   trainingFinishPending: (startUnix: number) =>

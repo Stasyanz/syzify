@@ -38,6 +38,9 @@ use crate::trainer::session::Session;
 use crate::trainer::sim::SimPlan;
 use crate::trainer::workouts;
 
+#[cfg(radios)]
+pub(crate) mod early;
+
 /// The live values, a few times a second; null when the session is over.
 pub const LIVE_EVENT: &str = "training:live";
 
@@ -46,6 +49,8 @@ pub const LIVE_EVENT: &str = "training:live";
 pub struct TrainingState {
     /// Orders to the ride's thread; None when no session runs.
     orders: Mutex<Option<Sender<Order>>>,
+    #[cfg(radios)]
+    early: Mutex<early::EarlyDevices>,
     /// What the screen was last shown, for a screen that comes back.
     live: Mutex<Option<TrainingLive>>,
     /// The running ride's journal: not offered as a left-over one.
@@ -452,12 +457,26 @@ pub async fn training_scan_plugin_devices<R: Runtime>(seconds: Option<u32>, app:
     }
 }
 
+#[cfg(radios)]
+impl TrainingState {
+    /// The devices connected ahead of a ride. A panic under this lock (a
+    /// plugin's device is polled there) does not end them for good: what is
+    /// kept is a map of links, whole between any two steps.
+    fn early(&self) -> std::sync::MutexGuard<'_, early::EarlyDevices> {
+        self.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn no_device_plugin(id: &str) -> CommandError {
+    CommandError::coded("training.noDevicePlugin", format!("{id} is not a device plugin the ride can use: turn it on, or check its permissions")).param("id", id)
+}
+
 /// The device plugin `id` the ride can use, or why not.
 fn device_plugin<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<crate::plugins::devices::DevicePlugin, CommandError> {
     let state = app.state::<AppState>();
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     crate::plugins::devices::find(&conn, &state.vault_path, id)?
-        .ok_or_else(|| CommandError::coded("training.noDevicePlugin", format!("{id} is not a device plugin the ride can use: turn it on, or check its permissions")).param("id", id))
+        .ok_or_else(|| no_device_plugin(id))
 }
 
 /// The devices chosen for the device plugins the ride can use now: each
@@ -470,10 +489,69 @@ pub fn training_chosen_plugin_devices<R: Runtime>(app: AppHandle<R>) -> Result<V
     for plugin in crate::plugins::devices::list(&conn, &state.vault_path)? {
         if let Some(address) = crate::plugins::devices::remembered(&conn, &plugin.id)? {
             let name = crate::plugins::devices::remembered_name(&conn, &plugin.id)?;
-            chosen.push(ChosenPluginDevice { plugin_id: plugin.id, plugin_name: plugin.name, address, name });
+            let connect_on_launch = crate::plugins::devices::on_launch(&conn, &plugin.id, &address)?;
+            #[cfg(radios)]
+            let early = app.state::<TrainingState>().early().live(&plugin.id, &address);
+            #[cfg(not(radios))]
+            let early = None;
+            chosen.push(ChosenPluginDevice { plugin_id: plugin.id, plugin_name: plugin.name, address, name, connect_on_launch, early });
         }
     }
     Ok(chosen)
+}
+
+/// A device plugin's saved device is connected when the app starts from
+/// now on, and at once; or no more, and let go of (#559).
+#[tauri::command]
+pub fn training_device_on_launch<R: Runtime>(plugin_id: String, address: String, enabled: bool, app: AppHandle<R>) -> Result<(), CommandError> {
+    #[cfg(radios)]
+    {
+        device_on_launch(&app, &plugin_id, &address, enabled, crate::trainer::ble::device_driver::link)
+    }
+    #[cfg(not(radios))]
+    {
+        let _ = (plugin_id, address, enabled, app);
+        Err(unsupported())
+    }
+}
+
+/// The device is connected over the radio `link` starts and the choice
+/// kept, or the choice dropped and the device let go. Only the device the
+/// plugin holds now can be opted in: a card that went stale must never
+/// start another one. A device another plugin is connected to is refused,
+/// and the choice not kept: it would do nothing at the next start either.
+#[cfg(radios)]
+fn device_on_launch<R: Runtime>(
+    app: &AppHandle<R>,
+    plugin_id: &str,
+    address: &str,
+    enabled: bool,
+    link: impl FnOnce(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox,
+) -> Result<(), CommandError> {
+    use crate::plugins::devices;
+    let state = app.state::<AppState>();
+    ensure_vault_unlocked(&state)?;
+    let plugin = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let plugin = devices::find(&db, &state.vault_path, plugin_id)?.ok_or_else(|| no_device_plugin(plugin_id))?;
+        if address.is_empty() || devices::remembered(&db, plugin_id)?.as_deref() != Some(address) {
+            return Err(CommandError::coded("training.deviceChanged", "The saved device has changed. Select it again."));
+        }
+        // Kept before the link is started: the worker's check lets go of a link nobody opted in.
+        devices::set_on_launch(&db, plugin_id, enabled.then_some(address))?;
+        plugin
+    };
+    if !enabled {
+        app.state::<TrainingState>().early().remove(plugin_id);
+        return Ok(());
+    }
+    // The link is started with the vault let go: nothing that goes wrong there may hold the vault. A device
+    // forgotten or changed meanwhile is the worker's check's to let go.
+    if let Err(refused) = early::connect(app, &plugin, address, link) {
+        devices::set_on_launch(&*state.db.lock().map_err(|e| e.to_string())?, plugin_id, None)?;
+        return Err(refused);
+    }
+    Ok(())
 }
 
 /// A device plugin's device joins the ride under way (#385), and is
@@ -515,7 +593,12 @@ fn choose_device<R: Runtime>(
     }
     let state = app.state::<AppState>();
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    Ok(crate::plugins::devices::remember(&conn, &plugin.id, Some(address), name)?)
+    crate::plugins::devices::remember(&conn, &plugin.id, Some(address), name)?;
+    // Another device than the one connected ahead: that link goes with its opt-in.
+    if !crate::plugins::devices::on_launch(&conn, &plugin.id, address)? {
+        app.state::<TrainingState>().early().remove(&plugin.id);
+    }
+    Ok(())
 }
 
 /// The radio of a device plugin's device, as the ride holds it.
@@ -527,15 +610,36 @@ type DeviceRadioBox = Box<dyn crate::trainer::plugin_device::DeviceRadio>;
 #[cfg(radios)]
 fn add_device<R: Runtime>(app: &AppHandle<R>, plugin: &crate::plugins::devices::DevicePlugin, address: &str, link: impl FnOnce(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox) -> Result<(), CommandError> {
     use crate::trainer::plugin_device::PluginDevice;
-    // No ride, no link started.
-    app.state::<TrainingState>().orders.lock().map_err(|e| e.to_string())?.as_ref().ok_or_else(no_session)?;
-    tell(app, Order::AddDevice(Box::new(PluginDevice::start(plugin, address, link(plugin, address)))))
+    let training = app.state::<TrainingState>();
+    // No ride, no link started. With one, the link connected ahead (#559) is the ride's from here on: the device
+    // is connected once. A new link is started outside the locks.
+    let (ride, ahead) = {
+        let orders = training.orders.lock().map_err(|e| e.to_string())?;
+        (orders.clone().ok_or_else(no_session)?, training.early().take(plugin, address))
+    };
+    let device = ahead.unwrap_or_else(|| PluginDevice::start(plugin, address, link(plugin, address)));
+    // A ride that ended meanwhile takes nothing: the device comes back, and is let go as any other (not here, where
+    // its plugin would be waited for).
+    if let Err(std::sync::mpsc::SendError(Order::AddDevice(undelivered))) = ride.send(Order::AddDevice(Box::new(device))) {
+        early::let_go(Some(*undelivered));
+        return Err(no_session());
+    }
+    Ok(())
 }
 
 /// The devices the device plugins were last given join a ride as it pairs,
-/// each over the radio `link` starts for it.
+/// each over the radio `link` starts for it, or over the link it was
+/// connected ahead with (#559). Under a session nothing stays connected
+/// ahead: a link the session was not handed (its plugin's device could not
+/// be read from the vault) is let go.
 #[cfg(radios)]
 fn add_remembered_devices<R: Runtime>(app: &AppHandle<R>, link: impl Fn(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox) {
+    hand_remembered_devices(app, link);
+    app.state::<TrainingState>().early().clear();
+}
+
+#[cfg(radios)]
+fn hand_remembered_devices<R: Runtime>(app: &AppHandle<R>, link: impl Fn(&crate::plugins::devices::DevicePlugin, &str) -> DeviceRadioBox) {
     let Ok(plugins) = device_plugins(app) else { return };
     for plugin in plugins {
         let remembered = {
@@ -559,6 +663,8 @@ pub fn training_forget_plugin_device<R: Runtime>(plugin_id: String, app: AppHand
         let state = app.state::<AppState>();
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         crate::plugins::devices::remember(&conn, &plugin_id, None, None)?;
+        #[cfg(radios)]
+        app.state::<TrainingState>().early().remove(&plugin_id);
     }
     match tell(&app, Order::RemoveDevices(plugin_id)) {
         Err(e) if e.code == Some("training.none") => Ok(()),
@@ -1777,7 +1883,7 @@ mod tests {
             let conn = state.db.lock().unwrap();
             crate::plugins::devices::remembered(&conn, "com.dev").unwrap()
         };
-        let chosen = |address: &str, name: &str| vec![ChosenPluginDevice { plugin_id: "com.dev".into(), plugin_name: "Remote".into(), address: address.into(), name: Some(name.into()) }];
+        let chosen = |address: &str, name: &str| vec![ChosenPluginDevice { plugin_id: "com.dev".into(), plugin_name: "Remote".into(), address: address.into(), name: Some(name.into()), connect_on_launch: false, early: None }];
         assert_eq!(remembered().as_deref(), Some("OLD"), "a refused add remembers nothing");
         assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("OLD", "Old one"));
         let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone());

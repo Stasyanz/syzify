@@ -97,6 +97,8 @@ describe("training api wrappers (#273)", () => {
     expect(mocked).toHaveBeenLastCalledWith("training_add_plugin_device", { pluginId: "com.remote", address: "AA-BB", name: "Click R" });
     await api.trainingForgetPluginDevice("com.remote");
     expect(mocked).toHaveBeenLastCalledWith("training_forget_plugin_device", { pluginId: "com.remote" });
+    await api.trainingDeviceOnLaunch("com.remote", "AA-BB", true);
+    expect(mocked).toHaveBeenLastCalledWith("training_device_on_launch", { pluginId: "com.remote", address: "AA-BB", enabled: true });
     await api.trainingChosenPluginDevices();
     expect(mocked).toHaveBeenLastCalledWith("training_chosen_plugin_devices");
   });

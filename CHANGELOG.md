@@ -6,6 +6,25 @@ Pre-1.0: `minor` = new feature, `patch` = fix.
 
 ## [Unreleased]
 
+### Added
+- **A plugin's device can be connected when Syzify starts** (#559). Some
+  trainers connect a shifting remote to themselves when they are switched
+  on, and a plugin then looks for it for the whole ride. In Training →
+  Devices → Plugin devices, turn on **Connect when Syzify starts** for the
+  saved device: Syzify connects it once it has started and the vault is
+  open, before any trainer, and the ride takes over the same connection.
+  Wake the device before you switch the trainer on. After you disconnect
+  from the trainer, **Connect now** connects it again. With the option on,
+  Syzify looks for the device and keeps its plugin running for as long as it
+  is open.
+  The devices button shows it before a ride, and two devices with the same
+  name are told apart by the end of their address.
+
+### Changed
+- Plugins: the line a plugin's Bluetooth access is granted under says that
+  it talks to a device before a ride too, when you set that device to
+  connect at the start (#559). Nothing changes for a device you did not.
+
 ## [0.18.0] - 2026-12-28
 
 ### Added

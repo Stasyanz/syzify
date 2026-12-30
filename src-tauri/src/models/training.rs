@@ -64,6 +64,8 @@ pub struct ChosenPluginDevice {
     pub plugin_id: String,
     pub plugin_name: String,
     pub address: String,
+    pub connect_on_launch: bool,
+    pub early: Option<PluginDeviceLive>,
     /// What the device called itself when it was chosen, if anything: which
     /// of a plugin's devices this is.
     pub name: Option<String>,

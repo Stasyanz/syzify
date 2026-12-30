@@ -456,6 +456,10 @@ pub(crate) fn start_background_services(handle: &tauri::AppHandle) {
         *started = true;
     }
 
+    // The devices of plugins the rider asked to connect at the start (#559).
+    #[cfg(radios)]
+    commands::training::early::at_launch(handle, trainer::ble::device_driver::link);
+
     let paths = import::watcher::get_watch_paths_from_db(handle);
     if !paths.is_empty() {
         match import::watcher::start_watching(handle.clone(), paths) {
@@ -788,6 +792,7 @@ pub fn run() {
             commands::training::training_scan_plugin_devices,
             commands::training::training_add_plugin_device,
             commands::training::training_chosen_plugin_devices,
+            commands::training::training_device_on_launch,
             commands::training::training_add_sensor,
             commands::training::training_remove_sensor,
             commands::training::training_forget_plugin_device,

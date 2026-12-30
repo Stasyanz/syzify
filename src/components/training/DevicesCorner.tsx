@@ -10,7 +10,7 @@ import { useToastStore } from "../../stores/toastStore";
 import { AddSensor, removable } from "./AddSensor";
 import { AntKey } from "./AntKey";
 import { DevicePicker } from "./DevicePicker";
-import { PluginDevices, pluginDeviceOver, pluginDeviceText, pluginDeviceTrouble } from "./PluginDevices";
+import { PluginDevices, pluginDeviceOver, pluginDeviceText, pluginDeviceTrouble, useEarlyDevices } from "./PluginDevices";
 import { linkText, roleText } from "./rideText";
 
 const ICONS: Record<SensorRole, LucideIcon> = { trainer: Bike, pedals: Zap, strap: HeartPulse };
@@ -102,15 +102,17 @@ export function DevicesCorner({ live, open, onOpen }: { live: TrainingLive | nul
   }, [open]);
 
   const links = live?.links ?? [];
-  const devices = live?.devices ?? [];
+  const early = useEarlyDevices();
+  const devices = live?.devices ?? early;
   // Whether the session holds a device (#489): one linked, or lost and searched for again. One that failed for
   // good (the radio off) is held no more, whatever it was before.
   const holds = links.some((l) => l.state === "connected" || l.state === "lost");
   const trainer = links.find((l) => l.role === "trainer");
   // The trainer's name once it is linked; why one is not is in the page.
   const linked = trainer?.state === "connected";
-  const name = linked ? trainer.name : null;
-  const facts = live
+  const first = idle ? early[0] : undefined;
+  const name = linked ? trainer.name : first ? `${first.plugin_name} · ${pluginDeviceText(first, t)}` : null;
+  const facts = live || devices.length > 0
     ? [...links.map((l) => `${roleText(l.role, t)}: ${linkText(l, t)}`), ...devices.map((d) => `${d.plugin_name}: ${pluginDeviceTrouble(d, t)?.text ?? pluginDeviceText(d, t)}`)]
     : [t("training.corner.none")];
 

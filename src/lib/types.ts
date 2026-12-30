@@ -1258,6 +1258,10 @@ export interface ChosenPluginDevice {
   address: string;
   /** What the device called itself when it was chosen, if anything. */
   name: string | null;
+  /** The rider asked for it to be connected when the app starts (#559). */
+  connect_on_launch: boolean;
+  /** It as connected ahead of a ride, while it is. */
+  early: PluginDeviceLive | null;
 }
 
 /** What a SIM ride shows (#366). Distances are from the chosen start. */

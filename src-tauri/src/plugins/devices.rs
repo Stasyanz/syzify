@@ -108,6 +108,32 @@ pub fn still_allowed(conn: &Connection, vault: &Path, id: &str, manifest: &str) 
     }
 }
 
+/// Startup is an explicit choice for this plugin and this device only.
+const ON_LAUNCH: &str = "plugin.connectOnLaunch.";
+
+pub fn on_launch(conn: &Connection, id: &str, address: &str) -> Result<bool, String> {
+    let saved = db::settings::get_setting(conn, &format!("{ON_LAUNCH}{id}")).map_err(|e| e.to_string())?;
+    Ok(saved.as_deref() == Some(address))
+}
+
+pub fn set_on_launch(conn: &Connection, id: &str, address: Option<&str>) -> Result<(), String> {
+    let key = format!("{ON_LAUNCH}{id}");
+    match address {
+        Some(a) => db::settings::set_setting(conn, &key, a),
+        None => db::settings::delete_setting(conn, &key),
+    }.map_err(|e| e.to_string())
+}
+
+/// The device the plugin `id` is connected to when the app starts: the one
+/// it was last given, if that very one was opted in.
+#[cfg_attr(not(radios), allow(dead_code))]
+pub fn launch_device(conn: &Connection, id: &str) -> Result<Option<String>, String> {
+    Ok(match remembered(conn, id)? {
+        Some(address) if on_launch(conn, id, &address)? => Some(address),
+        _ => None,
+    })
+}
+
 /// The device the plugin `id` was last given.
 pub fn remembered(conn: &Connection, id: &str) -> Result<Option<String>, String> {
     db::settings::get_setting(conn, &format!("{DEVICE}{id}")).map_err(|e| e.to_string())
@@ -122,10 +148,13 @@ pub fn remembered_name(conn: &Connection, id: &str) -> Result<Option<String>, St
 /// advertised; None forgets both. A device given without a name has none:
 /// the name of the one before it is not left on it.
 ///
-/// Three writes, and not one transaction (a plugin's removal calls this
+/// Separate writes (a plugin's removal calls this
 /// inside its own): the old name goes first, so whichever write fails, no
 /// device is left under another's name. At worst one is left without.
 pub fn remember(conn: &Connection, id: &str, address: Option<&str>, name: Option<&str>) -> Result<(), String> {
+    if address.is_none() || remembered(conn, id)?.as_deref() != address {
+        set_on_launch(conn, id, None)?;
+    }
     let (key, name_key) = (format!("{DEVICE}{id}"), format!("{DEVICE_NAME}{id}"));
     let name = address.and(name).map(tidy_name).filter(|n| !n.is_empty());
     let unnamed = db::settings::delete_setting(conn, &name_key);
@@ -250,6 +279,33 @@ mod tests {
         // The vault failing to tell: unknown, not no.
         conn.execute_batch("DROP TABLE plugin").unwrap();
         assert_eq!(still_allowed(&conn, vault, "com.dev", &manifest), Allowed::Unknown);
+    }
+
+    #[test]
+    fn launch_permission_belongs_only_to_the_saved_device() {
+        let conn = db::test_db();
+        let id = "com.remote";
+        assert_eq!(launch_device(&conn, id).unwrap(), None, "no device, none to connect");
+        remember(&conn, id, Some("AA"), None).unwrap();
+        assert!(!on_launch(&conn, id, "AA").unwrap());
+        assert_eq!(launch_device(&conn, id).unwrap(), None, "a saved device is not connected unasked");
+        set_on_launch(&conn, id, Some("AA")).unwrap();
+        remember(&conn, id, Some("AA"), Some("Renamed")).unwrap();
+        assert!(on_launch(&conn, id, "AA").unwrap());
+        assert_eq!(launch_device(&conn, id).unwrap().as_deref(), Some("AA"));
+        assert!(!on_launch(&conn, id, "BB").unwrap());
+        assert!(!on_launch(&conn, "com.other", "AA").unwrap());
+        assert_eq!(launch_device(&conn, "com.other").unwrap(), None);
+        remember(&conn, id, Some("BB"), None).unwrap();
+        assert!(!on_launch(&conn, id, "AA").unwrap());
+        assert!(!on_launch(&conn, id, "BB").unwrap());
+        assert_eq!(launch_device(&conn, id).unwrap(), None, "another device was not opted in");
+        // An opt-in left behind for a device that is no longer the saved one counts for nothing.
+        set_on_launch(&conn, id, Some("AA")).unwrap();
+        assert_eq!(launch_device(&conn, id).unwrap(), None);
+        set_on_launch(&conn, id, Some("BB")).unwrap();
+        remember(&conn, id, None, None).unwrap();
+        assert!(!on_launch(&conn, id, "BB").unwrap(), "forgetting the device forgets the opt-in");
     }
 
     #[test]

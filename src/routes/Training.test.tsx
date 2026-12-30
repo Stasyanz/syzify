@@ -257,11 +257,23 @@ describe("Training before a session", () => {
     await act(async () => {});
     expect(screen.queryByRole("region", { name: "Plugin devices", hidden: true })).toBeNull();
     cleanup();
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R", connect_on_launch: false, early: null }]);
     renderPage();
     const block = await screen.findByRole("region", { name: "Plugin devices", hidden: true });
     expect(block.textContent).toContain("Remote");
     expect(block.textContent).toContain("Joins when you connect the trainer");
+  });
+
+  it("shows the remote in the devices button before the trainer is switched on", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{
+      plugin_id: "com.remote", plugin_name: "Remote", address: "AA", name: "Shifter", connect_on_launch: true,
+      early: { plugin_id: "com.remote", plugin_name: "Remote", status: "ready", problem: null, label: "−",
+        plugin_error: false, battery_pct: 75, not_shifting: false },
+    }]);
+    renderPage();
+    await waitFor(() => expect(corner().textContent).toContain("Remote · Connected"));
+    expect(corner().getAttribute("aria-label")).toContain("Remote: Connected");
+    expect(mocked.trainingConnect).not.toHaveBeenCalled();
   });
 
   it("searches, preselects the first trainer and connects the picks", async () => {
@@ -815,7 +827,7 @@ describe("Training during the ride", () => {
     };
     hook.live = live({ devices: [device] });
     // Chosen ahead too: in the ride the block is the ride's, which neither asks for that nor shows its card.
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R", connect_on_launch: false, early: null }]);
     const page = renderPage();
     expect(corner().getAttribute("aria-label")).toContain("Remote: ");
     fireEvent.click(corner());

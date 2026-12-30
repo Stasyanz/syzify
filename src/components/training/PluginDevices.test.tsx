@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "../../lib/tauri";
 import { useLanguageStore } from "../../lib/i18n";
-import type { FoundPluginDevice, PluginDeviceLive, PluginInfo } from "../../lib/types";
+import type { ChosenPluginDevice, FoundPluginDevice, PluginDeviceLive, PluginInfo } from "../../lib/types";
 import { commandError } from "../../test/commandError";
 import { PluginDevices, isDevicePlugin } from "./PluginDevices";
 
@@ -14,6 +14,7 @@ vi.mock("../../lib/tauri", () => ({
     trainingScanPluginDevices: vi.fn(),
     trainingAddPluginDevice: vi.fn(),
     trainingForgetPluginDevice: vi.fn(),
+    trainingDeviceOnLaunch: vi.fn(),
     trainingChosenPluginDevices: vi.fn(),
   },
 }));
@@ -55,6 +56,8 @@ function device(over: Partial<PluginDeviceLive> = {}): PluginDeviceLive {
 
 const found: FoundPluginDevice = { plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" };
 const unnamed: FoundPluginDevice = { plugin_id: "com.other", plugin_name: "Other", address: "CC-DD", name: null };
+/** `found` as the device chosen for its plugin: not connected ahead, unless said. */
+const chosen = (over: Partial<ChosenPluginDevice> = {}): ChosenPluginDevice => ({ ...found, connect_on_launch: false, early: null, ...over });
 
 function renderIt(devices: PluginDeviceLive[], ahead = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -75,6 +78,7 @@ beforeEach(() => {
   mocked.trainingScanPluginDevices.mockResolvedValue([found, unnamed]);
   mocked.trainingAddPluginDevice.mockResolvedValue(undefined);
   mocked.trainingForgetPluginDevice.mockResolvedValue(undefined);
+  mocked.trainingDeviceOnLaunch.mockResolvedValue(undefined);
   mocked.trainingChosenPluginDevices.mockResolvedValue([]);
 });
 afterEach(cleanup);
@@ -123,6 +127,121 @@ describe("PluginDevices", () => {
     expect(screen.queryByRole("list", { name: "Devices found" })).toBeNull();
   });
 
+  it("distinguishes identically named controllers in search and on the saved card", async () => {
+    const one = { ...found, address: "00000000-1234-5678-9abc-00000000ab12", name: "Twin" };
+    const two = { ...one, address: "10:23:45:67:cd:34" };
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen(one)]);
+    mocked.trainingScanPluginDevices.mockResolvedValue([one, two]);
+    const { container } = renderIt([], true);
+    expect(await screen.findByText("…AB12")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
+    expect(await screen.findByText("…CD34")).toBeTruthy();
+    expect(screen.getAllByText("Twin")).toHaveLength(2);
+    expect(container.textContent).not.toContain(one.address);
+    expect(container.textContent).not.toContain(two.address);
+    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await waitFor(() => expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", two.address, "Twin"));
+  });
+
+  it("opts in only the chosen address, shows its early connection and can release it", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
+    renderIt([], true);
+    const toggle = await screen.findByRole("switch", { name: "Connect when Syzify starts: Remote" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    // What the option costs is said with it: the device looked for, its plugin running, while the app is open.
+    expect(screen.getByRole("note").getAttribute("aria-label")).toContain("keeps its plugin running for as long as Syzify is open");
+    expect(screen.queryByRole("button", { name: "Connect now" })).toBeNull();
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ label: "Shift key", battery_pct: 81 }) })]);
+    fireEvent.click(toggle);
+    expect(await screen.findByText("Shift key")).toBeTruthy();
+    expect(screen.getByText("Connected · 81%")).toBeTruthy();
+    expect(mocked.trainingDeviceOnLaunch).toHaveBeenCalledWith("com.remote", "AA-BB", true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    // Connected: nothing to ask for by hand.
+    expect(screen.queryByRole("button", { name: "Connect now" })).toBeNull();
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
+    fireEvent.click(toggle);
+    await screen.findByText("Joins when you connect the trainer");
+    expect(mocked.trainingDeviceOnLaunch).toHaveBeenLastCalledWith("com.remote", "AA-BB", false);
+    expect(mocked.trainingForgetPluginDevice).not.toHaveBeenCalled();
+  });
+
+  it("offers to reconnect after leaving a ride and reports startup errors", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true })]);
+    mocked.trainingDeviceOnLaunch.mockRejectedValueOnce(commandError("training.failed", "not available"));
+    renderIt([], true);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect now" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("not available");
+    expect(mocked.trainingDeviceOnLaunch).toHaveBeenCalledWith("com.remote", "AA-BB", true);
+  });
+
+  it("shows a device connected ahead as it is: looked for, with its plugin's error, failed", async () => {
+    const card = () => document.querySelector("[data-status='chosen']")!;
+    // Looked for: no battery to show yet, and nothing of the plugin's.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ status: "searching", label: "stale" }) })]);
+    const first = renderIt([], true);
+    expect(await screen.findByText("Searching…")).toBeTruthy();
+    expect(card().textContent).not.toContain("%");
+    expect(screen.queryByText("stale")).toBeNull();
+    expect(screen.queryByText("Joins when you connect the trainer")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect now" })).toBeNull();
+    first.unmount();
+    // Its plugin's own error, in the plugin's words.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ label: "Wrong firmware", plugin_error: true }) })]);
+    const second = renderIt([], true);
+    expect((await screen.findByText("Wrong firmware")).className).toContain("text-danger");
+    expect(screen.getByText("Connected").className).toContain("text-muted");
+    second.unmount();
+    // A link that failed: said as a failure, and asked for again by hand.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ status: "failed", problem: "bluetooth_unavailable" }) })]);
+    renderIt([], true);
+    const failed = await screen.findByText(/Bluetooth is unavailable/);
+    expect(failed.className).toContain("text-danger");
+    fireEvent.click(screen.getByRole("button", { name: "Connect now" }));
+    await waitFor(() => expect(mocked.trainingDeviceOnLaunch).toHaveBeenCalledWith("com.remote", "AA-BB", true));
+  });
+
+  it("reads a device connected ahead again while it lives, and no more once it is over or not connected", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ status: "searching" }) })]);
+    renderIt([], true);
+    expect(await screen.findByText("Searching…")).toBeTruthy();
+    // Nothing is clicked: the device is found, and the next reading shows that.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ battery_pct: 60 }) })]);
+    expect(await screen.findByText("Connected · 60%", undefined, { timeout: 3000 })).toBeTruthy();
+    // Its link failed: said, and that was the last reading. Opted in alone is nothing to keep reading for.
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ status: "failed", problem: "link_gone" }) })]);
+    expect(await screen.findByText(/the link is gone/, undefined, { timeout: 3000 })).toBeTruthy();
+    const read = mocked.trainingChosenPluginDevices.mock.calls.length;
+    await act(async () => new Promise((done) => setTimeout(done, 1300)));
+    expect(mocked.trainingChosenPluginDevices.mock.calls.length).toBe(read);
+  });
+
+  it("takes no second press of the switch or of Connect now while the first is carried out", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true })]);
+    let answer: () => void = () => {};
+    mocked.trainingDeviceOnLaunch.mockReturnValue(new Promise<void>((resolve) => (answer = resolve)));
+    renderIt([], true);
+    const now = await screen.findByRole("button", { name: "Connect now" });
+    const toggle = screen.getByRole("switch", { name: "Connect when Syzify starts: Remote" });
+    fireEvent.click(now);
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(true));
+    expect((now as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(now);
+    fireEvent.click(toggle);
+    expect(mocked.trainingDeviceOnLaunch).toHaveBeenCalledTimes(1);
+    await act(async () => answer());
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("says that the device is another plugin's", async () => {
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
+    mocked.trainingDeviceOnLaunch.mockRejectedValueOnce(commandError("training.deviceTaken", "Another plugin is connected to this device"));
+    renderIt([], true);
+    fireEvent.click(await screen.findByRole("switch", { name: "Connect when Syzify starts: Remote" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Another plugin is connected to this device");
+  });
+
   it("in a ride never asks what was chosen ahead", async () => {
     renderIt([]);
     await screen.findByRole("button", { name: "Find devices" });
@@ -135,7 +254,7 @@ describe("PluginDevices", () => {
     expect(await screen.findByText("Click R")).toBeTruthy();
     expect(screen.queryByText("Joins when you connect the trainer")).toBeNull();
     // Chosen: asked for again, and its card says it waits for the ride.
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
     expect(await screen.findByText("Joins when you connect the trainer")).toBeTruthy();
     expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", "AA-BB", "Click R");
@@ -167,7 +286,7 @@ describe("PluginDevices", () => {
     mocked.trainingScanPluginDevices.mockResolvedValue([other]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
     expect(await screen.findByText("Click L")).toBeTruthy();
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "EE-FF", name: "Click L" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ address: "EE-FF", name: "Click L" })]);
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     await waitFor(() => expect(screen.getByTestId("chosen-name").textContent).toBe("Click L"));
     expect(mocked.trainingAddPluginDevice).toHaveBeenLastCalledWith("com.remote", "EE-FF", "Click L");
@@ -180,7 +299,7 @@ describe("PluginDevices", () => {
   });
 
   it("in a ride shows no card of what was chosen ahead, though the block before the ride has asked for it", async () => {
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     const { again, container } = renderIt([], true);
     expect(await screen.findByText("Joins when you connect the trainer")).toBeTruthy();
     // The ride has paired and the device is in it: its card is the ride's, and the only one.
@@ -195,7 +314,7 @@ describe("PluginDevices", () => {
   });
 
   it("before a ride says a chosen device is nearby only when the search saw that very device", async () => {
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     // The chosen one is asleep; another of the same plugin, and one of another plugin at the same address, are seen.
     const left: FoundPluginDevice = { ...found, address: "EE-FF", name: "Click L" };
     const namesake: FoundPluginDevice = { ...unnamed, address: "AA-BB", name: "Namesake" };
@@ -212,8 +331,8 @@ describe("PluginDevices", () => {
 
   it("names each Forget by its plugin, and says before a ride that what is chosen could not be read", async () => {
     mocked.trainingChosenPluginDevices.mockResolvedValue([
-      { plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" },
-      { plugin_id: "com.other", plugin_name: "Other", address: "CC-DD", name: null },
+      chosen(),
+      chosen(unnamed),
     ]);
     const first = renderIt([], true);
     expect(await screen.findByRole("button", { name: "Forget: Other" })).toBeTruthy();
@@ -240,7 +359,7 @@ describe("PluginDevices", () => {
 
   it("before a ride shows a chosen device even with its plugin's list not yet read", async () => {
     mocked.getPlugins.mockResolvedValue([]);
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     renderIt([], true);
     expect(await screen.findByText("Joins when you connect the trainer")).toBeTruthy();
   });

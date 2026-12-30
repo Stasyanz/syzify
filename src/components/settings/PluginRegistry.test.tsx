@@ -92,8 +92,8 @@ describe("permissionLabel", () => {
     expect(permissionLabel("read:monitoring", ru)).toBe("Какие дни круглосуточного мониторинга сохранены и записана ли каждая ночь целиком");
     expect(permissionLabel("read:monitoring", itl)).toBe("Quali giorni del monitoraggio continuo sono salvati e se ogni notte è completa");
     // A device plugin's permissions (#385).
-    expect(permissionLabel(" ble:service=0xFFF0 ", t)).toBe("Talks to Bluetooth devices offering the service 0xFFF0, during your rides");
-    expect(permissionLabel("ble:service=fff0", ru)).toBe("Связь с Bluetooth-устройствами с сервисом fff0 во время заездов");
+    expect(permissionLabel(" ble:service=0xFFF0 ", t)).toBe("Talks to Bluetooth devices offering the service 0xFFF0: during your rides, and before them to a device you set to connect when Syzify starts");
+    expect(permissionLabel("ble:service=fff0", ru)).toBe("Связь с Bluetooth-устройствами с сервисом fff0: во время заездов, а с устройством, которому вы включили подключение при запуске Syzify, — и до них");
     expect(permissionLabel("ride:input", t)).toBe("Shifts gears during your rides");
     expect(permissionLabel("ride:input", itl)).toBe("Cambia i rapporti durante le uscite");
     expect(permissionLabel("write:everything", ru)).toBe("write:everything");

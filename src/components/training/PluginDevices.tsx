@@ -3,7 +3,9 @@ import { Battery, Bluetooth } from "lucide-react";
 import { api } from "../../lib/tauri";
 import { errorText } from "../../lib/errors";
 import { useT, type Translator } from "../../lib/i18n";
-import type { DeviceProblem, FoundPluginDevice, PluginDeviceLive, PluginInfo } from "../../lib/types";
+import type { ChosenPluginDevice, DeviceProblem, FoundPluginDevice, PluginDeviceLive, PluginInfo } from "../../lib/types";
+import { Hint } from "../ui/Hint";
+import { Toggle } from "../ui/Toggle";
 
 /** Whether a plugin is an enabled device plugin (it talks to a Bluetooth
  * device during a ride). */
@@ -63,6 +65,24 @@ export function pluginDeviceTrouble(d: PluginDeviceLive, t: Translator): { text:
 
 const CHOSEN = ["trainingChosenPluginDevices"];
 
+// Two devices can advertise exactly the same name: the end of the address
+// tells them apart, the same in the search's results and on the saved card
+// (a MAC, or the identifier macOS gives in its place).
+function DeviceSuffix({ address }: { address: string }) {
+  const hex = address.replace(/[:-]/g, "");
+  if (!/^(?:[a-f0-9]{12}|[a-f0-9]{32})$/i.test(hex)) return null;
+  return <bdi translate="no" className="shrink-0 font-mono text-xs text-muted">…{hex.slice(-4).toUpperCase()}</bdi>;
+}
+
+/** The devices connected ahead of a ride (#559), for the devices button: read
+ * from what the block before a ride keeps asking for, without a second poll.
+ * That block is mounted whenever no session is open (its panel is only
+ * hidden), so there is something to read. */
+export function useEarlyDevices() {
+  const { data } = useQuery({ queryKey: CHOSEN, queryFn: () => api.trainingChosenPluginDevices(), enabled: false });
+  return data?.flatMap((c) => c.early ? [c.early] : []) ?? [];
+}
+
 /** The device plugins' devices in the ride (#385): a card each, and a search
  * for one more. Shown only with a device plugin turned on, or a device in
  * the ride. `ahead` is the block before a ride: its cards are the devices
@@ -71,7 +91,14 @@ export function PluginDevices({ devices, ahead = false }: { devices: PluginDevic
   const t = useT();
   const qc = useQueryClient();
   const { data: plugins = [] } = useQuery({ queryKey: ["plugins"], queryFn: () => api.getPlugins() });
-  const { data: chosen = [], error: unread } = useQuery({ queryKey: CHOSEN, queryFn: () => api.trainingChosenPluginDevices(), enabled: ahead });
+  const { data: chosen = [], error: unread } = useQuery({
+    queryKey: CHOSEN,
+    queryFn: () => api.trainingChosenPluginDevices(),
+    enabled: ahead,
+    // A device connected ahead changes by itself (found, connected, lost): read again while one lives. Not
+    // otherwise: nothing changes but by what is done here, and that asks again itself.
+    refetchInterval: (query) => (ahead && query.state.data?.some((c) => c.early && !pluginDeviceOver(c.early)) ? 1000 : false),
+  });
   const scan = useMutation({ mutationFn: () => api.trainingScanPluginDevices() });
   const again = () => qc.invalidateQueries({ queryKey: CHOSEN });
   const add = useMutation({
@@ -84,13 +111,24 @@ export function PluginDevices({ devices, ahead = false }: { devices: PluginDevic
     },
   });
   const forget = useMutation({ mutationFn: (id: string) => api.trainingForgetPluginDevice(id), onSuccess: again });
+  const startup = useMutation({
+    mutationFn: ({ device, enabled }: { device: ChosenPluginDevice; enabled: boolean }) =>
+      api.trainingDeviceOnLaunch(device.plugin_id, device.address, enabled),
+    onSuccess: again,
+    onError: again,
+  });
   const waiting = ahead ? chosen : [];
   if (devices.length === 0 && waiting.length === 0 && !plugins.some(isDevicePlugin)) return null;
   // The last thing done says its error: each start clears the others'. With
   // none of them, that what is chosen could not be read (before a ride):
   // an empty block would say nothing is.
-  const error = scan.error ?? add.error ?? forget.error ?? (ahead ? unread : null);
-  const quiet = (keep: { reset: () => void }) => [scan, add, forget].forEach((m) => m !== keep && m.error != null && m.reset());
+  const error = scan.error ?? add.error ?? forget.error ?? (ahead ? startup.error ?? unread : null);
+  const quiet = (keep: { reset: () => void }) => [scan, add, forget, startup].forEach((m) => m !== keep && m.error != null && m.reset());
+  const setStartup = (device: ChosenPluginDevice, enabled: boolean) => {
+    quiet(startup);
+    startup.mutate({ device, enabled });
+  };
+  const busy = startup.isPending || forget.isPending || add.isPending;
   // One device per plugin: a plugin whose device is alive is not offered
   // another; one whose device is over may take another, which replaces it.
   // Before a ride a plugin may be given another device than the one chosen:
@@ -158,8 +196,44 @@ export function PluginDevices({ devices, ahead = false }: { devices: PluginDevic
                   {c.name}
                 </bdi>
               )}
+              <DeviceSuffix address={c.address} />
             </span>
-            <span className="text-xs text-muted">{t(seen(c) ? "training.devices.chosenSeen" : "training.devices.chosen")}</span>
+            {c.early ? (
+              <>
+                <span className={`text-xs ${pluginDeviceOver(c.early) ? "text-danger" : "text-muted"}`}>
+                  {pluginDeviceText(c.early, t)}
+                  {c.early.battery_pct != null && ` · ${c.early.battery_pct}%`}
+                </span>
+                {c.early.status === "ready" && c.early.label && (
+                  <span translate="no" className={`text-xs ${c.early.plugin_error ? "text-danger" : "text-muted"}`}>{c.early.label}</span>
+                )}
+              </>
+            ) : (
+              <span className="text-xs text-muted">{t(seen(c) ? "training.devices.chosenSeen" : "training.devices.chosen")}</span>
+            )}
+            <span className="mt-1 flex items-center gap-2 text-xs">
+              <Toggle
+                on={c.connect_on_launch}
+                onToggle={() => setStartup(c, !c.connect_on_launch)}
+                ariaLabel={`${t("training.devices.onLaunch")}: ${c.plugin_name}`}
+                disabled={busy}
+              />
+              <span>
+                {t("training.devices.onLaunch")}
+                <Hint text={t("training.devices.onLaunchHint")} />
+              </span>
+            </span>
+            {/* Opted in and not connected (a ride took it and ended, its link failed): asked for again by hand. */}
+            {c.connect_on_launch && (!c.early || pluginDeviceOver(c.early)) && (
+              <button
+                type="button"
+                className="self-start px-2 py-1 rounded-field border border-border-2 text-xs hover:bg-card-2 disabled:opacity-50"
+                disabled={busy}
+                onClick={() => setStartup(c, true)}
+              >
+                {t("training.devices.connectNow")}
+              </button>
+            )}
           </div>
           <div className="shrink-0">{forgetButton(c.plugin_id, c.plugin_name)}</div>
         </div>
@@ -170,6 +244,7 @@ export function PluginDevices({ devices, ahead = false }: { devices: PluginDevic
             <li key={`${f.plugin_id} ${f.address}`} className="flex items-center justify-between gap-3">
               <span className="text-sm min-w-0">
                 <span translate="no">{f.name ?? t("training.devices.unnamed")}</span>{" "}
+                <DeviceSuffix address={f.address} />{" "}
                 <span className="text-xs text-faint" translate="no">
                   {f.plugin_name}
                 </span>

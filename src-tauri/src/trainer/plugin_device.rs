@@ -182,19 +182,22 @@ pub(crate) mod tests {
         pub dropped: bool,
         /// Letting go takes a while (a link disconnecting).
         pub slow_drop: bool,
+        /// Asked for its events, it panics.
+        pub broken: bool,
     }
 
     pub struct FakeRadio(pub Arc<Mutex<Air>>);
 
     impl FakeRadio {
         pub fn new() -> (FakeRadio, Arc<Mutex<Air>>) {
-            let air = Arc::new(Mutex::new(Air { events: Vec::new(), writes: Vec::new(), status: Status::Searching, battery: None, dropped: false, slow_drop: false }));
+            let air = Arc::new(Mutex::new(Air { events: Vec::new(), writes: Vec::new(), status: Status::Searching, battery: None, dropped: false, slow_drop: false, broken: false }));
             (FakeRadio(air.clone()), air)
         }
     }
 
     impl DeviceRadio for FakeRadio {
         fn poll(&mut self) -> Vec<DeviceEvent> {
+            assert!(!self.0.lock().unwrap().broken, "the radio broke");
             std::mem::take(&mut self.0.lock().unwrap().events)
         }
         fn write(&mut self, write: Write) {
@@ -245,10 +248,11 @@ pub(crate) mod tests {
         DeviceEvent::Notification { characteristic: CH.into(), bytes: bytes.to_vec() }
     }
 
-    /// Polls until `done` or 5 s; the inputs seen meanwhile.
+    /// Polls until `done` or 30 s; the inputs seen meanwhile. (Long: a plugin's module loads slowly while many
+    /// tests load theirs, under coverage above all.)
     fn poll_until(d: &mut PluginDevice, done: impl Fn(&PluginDevice, &[Input]) -> bool) -> Vec<Input> {
         let (at, mut inputs) = (Instant::now(), d.poll());
-        while !done(d, &inputs) && at.elapsed() < Duration::from_secs(5) {
+        while !done(d, &inputs) && at.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
             inputs.extend(d.poll());
         }
