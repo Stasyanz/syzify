@@ -314,56 +314,56 @@ mod tests {
         let kept = |id: &str| (remembered(&conn, id).unwrap(), remembered_name(&conn, id).unwrap());
         let some = |s: &str| Some(s.to_string());
         assert_eq!(kept("com.dev"), (None, None));
-        remember(&conn, "com.dev", Some("AA-BB"), Some("Click R")).unwrap();
-        assert_eq!(kept("com.dev"), (some("AA-BB"), some("Click R")));
+        remember(&conn, "com.dev", Some("AA-BB"), Some("Shifter R")).unwrap();
+        assert_eq!(kept("com.dev"), (some("AA-BB"), some("Shifter R")));
         // Another device, which said no name: the first one's name is not left on it.
         remember(&conn, "com.dev", Some("CC-DD"), None).unwrap();
         assert_eq!(kept("com.dev"), (some("CC-DD"), None));
         // A name off the air is tidied: no control characters, no spaces at the ends, a card's line at most.
-        remember(&conn, "com.dev", Some("CC-DD"), Some("  Click\u{0}\n L\t ")).unwrap();
-        assert_eq!(kept("com.dev").1, some("Click L"));
+        remember(&conn, "com.dev", Some("CC-DD"), Some("  Shifter\u{0}\n L\t ")).unwrap();
+        assert_eq!(kept("com.dev").1, some("Shifter L"));
         remember(&conn, "com.dev", Some("CC-DD"), Some(&"é".repeat(NAME_MAX + 9))).unwrap();
         assert_eq!(kept("com.dev").1, some(&"é".repeat(NAME_MAX)));
         // And none of the marks that turn a line about or hide in it; an emoji's joiner stays.
-        remember(&conn, "com.dev", Some("CC-DD"), Some("\u{202E}Click\u{200B}\u{2066} L\u{2069}\u{2028}\u{FEFF} \u{1F468}\u{200D}\u{1F469}")).unwrap();
-        assert_eq!(kept("com.dev").1, some("Click L \u{1F468}\u{200D}\u{1F469}"));
+        remember(&conn, "com.dev", Some("CC-DD"), Some("\u{202E}Shifter\u{200B}\u{2066} L\u{2069}\u{2028}\u{FEFF} \u{1F468}\u{200D}\u{1F469}")).unwrap();
+        assert_eq!(kept("com.dev").1, some("Shifter L \u{1F468}\u{200D}\u{1F469}"));
         // Each of them by itself, and the characters next to each range are kept.
         for hidden in ['\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{202E}', '\u{2060}', '\u{2069}', '\u{FEFF}'] {
-            remember(&conn, "com.dev", Some("CC-DD"), Some(&format!("Cl{hidden}ick"))).unwrap();
-            assert_eq!(kept("com.dev").1, some("Click"), "{:04X}", hidden as u32);
+            remember(&conn, "com.dev", Some("CC-DD"), Some(&format!("Shi{hidden}fter"))).unwrap();
+            assert_eq!(kept("com.dev").1, some("Shifter"), "{:04X}", hidden as u32);
         }
         for shown in ['\u{00AE}', '\u{200C}', '\u{200D}', '\u{2027}', '\u{202F}', '\u{205F}', '\u{206A}'] {
-            remember(&conn, "com.dev", Some("CC-DD"), Some(&format!("Cl{shown}ick"))).unwrap();
-            assert_eq!(kept("com.dev").1, some(&format!("Cl{shown}ick")), "{:04X}", shown as u32);
+            remember(&conn, "com.dev", Some("CC-DD"), Some(&format!("Shi{shown}fter"))).unwrap();
+            assert_eq!(kept("com.dev").1, some(&format!("Shi{shown}fter")), "{:04X}", shown as u32);
         }
         // Nothing left of it is no name.
         remember(&conn, "com.dev", Some("CC-DD"), Some(" \n\u{200F} ")).unwrap();
         assert_eq!(kept("com.dev"), (some("CC-DD"), None));
         // One plugin's name is no other's device, whatever the other is called.
-        remember(&conn, "com.dev", Some("CC-DD"), Some("Click R")).unwrap();
+        remember(&conn, "com.dev", Some("CC-DD"), Some("Shifter R")).unwrap();
         for other in ["Name.com.dev", "name.com.dev", "com.dev.name"] {
             assert_eq!(kept(other), (None, None));
         }
         // Forgotten: both, and a name is not kept for no device.
-        remember(&conn, "com.dev", None, Some("Click R")).unwrap();
+        remember(&conn, "com.dev", None, Some("Shifter R")).unwrap();
         assert_eq!(kept("com.dev"), (None, None));
         // A write failing part of the way: said, and no device is left under another's name.
         let failing = |keys: &str| format!("CREATE TRIGGER failing BEFORE INSERT ON setting WHEN NEW.key LIKE '{keys}%' BEGIN SELECT RAISE(ABORT, 'no'); END;");
-        remember(&conn, "com.dev", Some("AA-BB"), Some("Click R")).unwrap();
+        remember(&conn, "com.dev", Some("AA-BB"), Some("Shifter R")).unwrap();
         // The name's: the new device is kept, without a name.
         conn.execute_batch(&failing(DEVICE_NAME)).unwrap();
-        assert!(remember(&conn, "com.dev", Some("EE-FF"), Some("Click L")).is_err());
+        assert!(remember(&conn, "com.dev", Some("EE-FF"), Some("Shifter L")).is_err());
         assert_eq!(kept("com.dev"), (some("EE-FF"), None));
         conn.execute_batch("DROP TRIGGER failing").unwrap();
         // The address's: the device before it stays, and its name is not known any more.
-        remember(&conn, "com.dev", Some("AA-BB"), Some("Click R")).unwrap();
+        remember(&conn, "com.dev", Some("AA-BB"), Some("Shifter R")).unwrap();
         conn.execute_batch(&failing(DEVICE)).unwrap();
-        assert!(remember(&conn, "com.dev", Some("EE-FF"), Some("Click L")).is_err());
+        assert!(remember(&conn, "com.dev", Some("EE-FF"), Some("Shifter L")).is_err());
         assert_eq!(kept("com.dev"), (some("AA-BB"), None));
         conn.execute_batch("DROP TRIGGER failing").unwrap();
         // The vault failing is said, for either of the two.
         conn.execute_batch("DROP TABLE setting").unwrap();
-        assert!(remember(&conn, "com.dev", Some("AA-BB"), Some("Click R")).is_err());
+        assert!(remember(&conn, "com.dev", Some("AA-BB"), Some("Shifter R")).is_err());
         assert!(remember(&conn, "com.dev", None, None).is_err());
         assert!(remembered_name(&conn, "com.dev").is_err());
     }

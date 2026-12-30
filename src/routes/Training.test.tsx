@@ -257,7 +257,7 @@ describe("Training before a session", () => {
     await act(async () => {});
     expect(screen.queryByRole("region", { name: "Plugin devices", hidden: true })).toBeNull();
     cleanup();
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R", connect_on_launch: false, early: null }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Shifter R", connect_on_launch: false, early: null }]);
     renderPage();
     const block = await screen.findByRole("region", { name: "Plugin devices", hidden: true });
     expect(block.textContent).toContain("Remote");
@@ -827,7 +827,7 @@ describe("Training during the ride", () => {
     };
     hook.live = live({ devices: [device] });
     // Chosen ahead too: in the ride the block is the ride's, which neither asks for that nor shows its card.
-    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R", connect_on_launch: false, early: null }]);
+    mocked.trainingChosenPluginDevices.mockResolvedValue([{ plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Shifter R", connect_on_launch: false, early: null }]);
     const page = renderPage();
     expect(corner().getAttribute("aria-label")).toContain("Remote: ");
     fireEvent.click(corner());

@@ -54,7 +54,7 @@ function device(over: Partial<PluginDeviceLive> = {}): PluginDeviceLive {
   };
 }
 
-const found: FoundPluginDevice = { plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Click R" };
+const found: FoundPluginDevice = { plugin_id: "com.remote", plugin_name: "Remote", address: "AA-BB", name: "Shifter R" };
 const unnamed: FoundPluginDevice = { plugin_id: "com.other", plugin_name: "Other", address: "CC-DD", name: null };
 /** `found` as the device chosen for its plugin: not connected ahead, unless said. */
 const chosen = (over: Partial<ChosenPluginDevice> = {}): ChosenPluginDevice => ({ ...found, connect_on_launch: false, early: null, ...over });
@@ -104,13 +104,13 @@ describe("PluginDevices", () => {
     const { again } = renderIt([]);
     const search = await screen.findByRole("button", { name: "Find devices" });
     fireEvent.click(search);
-    expect(await screen.findByText("Click R")).toBeTruthy();
+    expect(await screen.findByText("Shifter R")).toBeTruthy();
     const list = screen.getByRole("list", { name: "Devices found" });
     expect(list.textContent).toContain("Remote");
     expect(list.textContent).toContain("Unnamed device");
     fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
     await act(async () => {});
-    expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", "AA-BB", "Click R");
+    expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", "AA-BB", "Shifter R");
     await waitFor(() => expect(screen.queryByRole("list", { name: "Devices found" })).toBeNull());
     again([device({ label: "paired" })]);
     expect(screen.getByText("Connected")).toBeTruthy();
@@ -119,7 +119,7 @@ describe("PluginDevices", () => {
     // another plugin's still is.
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
     expect(await screen.findByText("Unnamed device")).toBeTruthy();
-    expect(screen.queryByText("Click R")).toBeNull();
+    expect(screen.queryByText("Shifter R")).toBeNull();
     // None left to offer: said so.
     mocked.trainingScanPluginDevices.mockResolvedValue([found]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
@@ -251,30 +251,30 @@ describe("PluginDevices", () => {
   it("before a ride chooses a device, shows it waiting, offers another and forgets it", async () => {
     renderIt([], true);
     fireEvent.click(await screen.findByRole("button", { name: "Find devices" }));
-    expect(await screen.findByText("Click R")).toBeTruthy();
+    expect(await screen.findByText("Shifter R")).toBeTruthy();
     expect(screen.queryByText("Joins when you connect the trainer")).toBeNull();
     // Chosen: asked for again, and its card says it waits for the ride.
     mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
     expect(await screen.findByText("Joins when you connect the trainer")).toBeTruthy();
-    expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", "AA-BB", "Click R");
+    expect(mocked.trainingAddPluginDevice).toHaveBeenCalledWith("com.remote", "AA-BB", "Shifter R");
     expect(screen.queryByRole("list", { name: "Devices found" })).toBeNull();
     // The card says which device: its plugin, and the name it was found by.
     const card = () => document.querySelector("[data-status='chosen']")!;
     expect(card().textContent).toContain("Remote");
-    expect(screen.getByTestId("chosen-name").textContent).toBe("Click R");
+    expect(screen.getByTestId("chosen-name").textContent).toBe("Shifter R");
     // The chosen device is not offered again; another of the same plugin is.
-    const other: FoundPluginDevice = { ...found, address: "EE-FF", name: "Click L" };
+    const other: FoundPluginDevice = { ...found, address: "EE-FF", name: "Shifter L" };
     mocked.trainingScanPluginDevices.mockResolvedValue([found, other]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    expect(await screen.findByText("Click L")).toBeTruthy();
-    expect(screen.getByRole("list", { name: "Devices found" }).textContent).not.toContain("Click R");
+    expect(await screen.findByText("Shifter L")).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Devices found" }).textContent).not.toContain("Shifter R");
     // Seen by that search, the chosen one's card says it is near.
     expect(screen.getByText("Nearby: joins when you connect the trainer")).toBeTruthy();
     // A search that sees it alone has found what it looked for: not "no device nearby".
     mocked.trainingScanPluginDevices.mockResolvedValue([found]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    await waitFor(() => expect(screen.queryByText("Click L")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Shifter L")).toBeNull());
     expect(screen.getByText("Nearby: joins when you connect the trainer")).toBeTruthy();
     expect(screen.queryByText("No device of your plugins nearby. Wake it up and search again.")).toBeNull();
     // Asleep at the next search: the card says only that it waits, and the search that nothing is near.
@@ -285,11 +285,11 @@ describe("PluginDevices", () => {
     // Another of the plugin's devices chosen in its place: the card names that one.
     mocked.trainingScanPluginDevices.mockResolvedValue([other]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    expect(await screen.findByText("Click L")).toBeTruthy();
-    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ address: "EE-FF", name: "Click L" })]);
+    expect(await screen.findByText("Shifter L")).toBeTruthy();
+    mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ address: "EE-FF", name: "Shifter L" })]);
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
-    await waitFor(() => expect(screen.getByTestId("chosen-name").textContent).toBe("Click L"));
-    expect(mocked.trainingAddPluginDevice).toHaveBeenLastCalledWith("com.remote", "EE-FF", "Click L");
+    await waitFor(() => expect(screen.getByTestId("chosen-name").textContent).toBe("Shifter L"));
+    expect(mocked.trainingAddPluginDevice).toHaveBeenLastCalledWith("com.remote", "EE-FF", "Shifter L");
     expect(document.querySelectorAll("[data-status='chosen']")).toHaveLength(1);
     // Forgotten: asked for again, the card gone.
     mocked.trainingChosenPluginDevices.mockResolvedValue([]);
@@ -310,19 +310,19 @@ describe("PluginDevices", () => {
     // And a search in the ride offers nothing to the plugin whose device is alive, chosen or not.
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
     expect(await screen.findByText("Unnamed device")).toBeTruthy();
-    expect(screen.queryByText("Click R")).toBeNull();
+    expect(screen.queryByText("Shifter R")).toBeNull();
   });
 
   it("before a ride says a chosen device is nearby only when the search saw that very device", async () => {
     mocked.trainingChosenPluginDevices.mockResolvedValue([chosen()]);
     // The chosen one is asleep; another of the same plugin, and one of another plugin at the same address, are seen.
-    const left: FoundPluginDevice = { ...found, address: "EE-FF", name: "Click L" };
+    const left: FoundPluginDevice = { ...found, address: "EE-FF", name: "Shifter L" };
     const namesake: FoundPluginDevice = { ...unnamed, address: "AA-BB", name: "Namesake" };
     mocked.trainingScanPluginDevices.mockResolvedValue([left, namesake]);
     renderIt([], true);
     expect(await screen.findByText("Joins when you connect the trainer")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    expect(await screen.findByText("Click L")).toBeTruthy();
+    expect(await screen.findByText("Shifter L")).toBeTruthy();
     // Both are offered, and the card does not say the chosen one is near.
     expect(screen.getByText("Namesake")).toBeTruthy();
     expect(screen.getByText("Joins when you connect the trainer")).toBeTruthy();
@@ -337,7 +337,7 @@ describe("PluginDevices", () => {
     const first = renderIt([], true);
     expect(await screen.findByRole("button", { name: "Forget: Other" })).toBeTruthy();
     // One found without a name is chosen without one: its card names the plugin alone.
-    expect(screen.getAllByTestId("chosen-name").map((n) => n.textContent)).toEqual(["Click R"]);
+    expect(screen.getAllByTestId("chosen-name").map((n) => n.textContent)).toEqual(["Shifter R"]);
     expect(screen.getByRole("button", { name: "Forget: Remote" }).textContent).toBe("Forget");
     expect(screen.queryByRole("alert")).toBeNull();
     first.unmount();
@@ -415,7 +415,7 @@ describe("PluginDevices", () => {
   it("offers another device to a plugin whose device is over", async () => {
     renderIt([device({ status: "stopped", problem: "stopped_responding" })]);
     fireEvent.click(screen.getByRole("button", { name: "Find devices" }));
-    expect(await screen.findByText("Click R")).toBeTruthy();
+    expect(await screen.findByText("Shifter R")).toBeTruthy();
   });
 
   it("says the last error, not an older one", async () => {

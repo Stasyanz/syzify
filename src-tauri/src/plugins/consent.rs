@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(list(&conn, &format!("{NEW}com.p")).unwrap().unwrap(), ["net:host=a.example.com", "read:monitoring", "read:hrv"]);
         // read:monitoring is not in the manifest (a later update dropped it).
         assert_eq!(marked(&conn, &p).unwrap(), ["net:host=a.example.com", "read:hrv"]);
-        crate::plugins::devices::remember(&conn, "com.p", Some("AA"), Some("Click")).unwrap();
+        crate::plugins::devices::remember(&conn, "com.p", Some("AA"), Some("Shifter")).unwrap();
         forget(&conn, "com.p").unwrap();
         assert!(marked(&conn, &p).unwrap().is_empty());
         assert!(agreed(&conn).is_none());

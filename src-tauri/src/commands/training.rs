@@ -1886,16 +1886,16 @@ mod tests {
         let chosen = |address: &str, name: &str| vec![ChosenPluginDevice { plugin_id: "com.dev".into(), plugin_name: "Remote".into(), address: address.into(), name: Some(name.into()), connect_on_launch: false, early: None }];
         assert_eq!(remembered().as_deref(), Some("OLD"), "a refused add remembers nothing");
         assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("OLD", "Old one"));
-        let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone());
+        let no_ride = training_add_plugin_device("com.dev".into(), "AA".into(), Some("Shifter R".into()), handle.clone());
         // No ride: the device is chosen for the next one, and no link started.
         #[cfg(radios)]
         {
             no_ride.unwrap();
-            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("AA", "Click R"));
+            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("AA", "Shifter R"));
             // Another one, found without a name: it has none, not the first one's.
             training_add_plugin_device("com.dev".into(), "A2".into(), None, handle.clone()).unwrap();
             assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap()[0].name, None);
-            training_add_plugin_device("com.dev".into(), "AA".into(), Some("Click R".into()), handle.clone()).unwrap();
+            training_add_plugin_device("com.dev".into(), "AA".into(), Some("Shifter R".into()), handle.clone()).unwrap();
         }
         #[cfg(not(radios))]
         {
@@ -1957,13 +1957,13 @@ mod tests {
             p.manifest = manifest.clone();
             // Chosen in a ride: the device joins it over the link started for it, and is remembered.
             #[cfg(radios)]
-            choose_device(&handle, &p, "BB", Some("Click L"), |_, address| { assert_eq!(address, "BB"); Box::new(radio) }).unwrap();
+            choose_device(&handle, &p, "BB", Some("Shifter L"), |_, address| { assert_eq!(address, "BB"); Box::new(radio) }).unwrap();
             #[cfg(not(radios))]
             tell(&handle, Order::AddDevice(Box::new(crate::trainer::plugin_device::PluginDevice::start(&p, "AA", Box::new(radio))))).unwrap();
             clock.stop_at.store(u64::MAX, Ordering::SeqCst);
             wait_for(&app, |l| l.devices.len() == 1);
             #[cfg(radios)]
-            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("BB", "Click L"));
+            assert_eq!(training_chosen_plugin_devices(handle.clone()).unwrap(), chosen("BB", "Shifter L"));
             training_forget_plugin_device("com.dev".into(), handle.clone()).unwrap();
             wait_for(&app, |l| l.devices.is_empty());
             // Let go off the ride's loop: waited for, up to 5 s.
@@ -1972,7 +1972,7 @@ mod tests {
             // a plugin with nothing chosen is given no link.
             #[cfg(radios)]
             {
-                crate::plugins::devices::remember(&app.state::<AppState>().db.lock().unwrap(), "com.dev", Some("AHEAD"), Some("Click R")).unwrap();
+                crate::plugins::devices::remember(&app.state::<AppState>().db.lock().unwrap(), "com.dev", Some("AHEAD"), Some("Shifter R")).unwrap();
                 add_remembered_devices(&handle, link);
                 wait_for(&app, |l| l.devices.len() == 1);
                 assert_eq!(*linked.borrow(), ["AHEAD"]);
