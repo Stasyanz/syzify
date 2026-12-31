@@ -220,7 +220,7 @@ export function PluginDevices({ devices, ahead = false }: { devices: PluginDevic
               />
               <span>
                 {t("training.devices.onLaunch")}
-                <Hint text={t("training.devices.onLaunchHint")} />
+                <Hint text={t("training.devices.onLaunchHint")} over />
               </span>
             </span>
             {/* Opted in and not connected (a ride took it and ended, its link failed): asked for again by hand. */}

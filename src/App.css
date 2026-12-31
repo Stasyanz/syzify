@@ -573,6 +573,23 @@ body {
   animation: hintIn 0.12s ease-out 0.15s backwards;
 }
 @keyframes hintIn { from { opacity: 0; } to { opacity: 1; } }
+/* A hint in a panel that scrolls (the devices' one): a popup that is a part
+   of the panel counts for its scrolling, and both scrollbars come with it.
+   Fixed, it is nobody's content and lies over the panel's edge. Where: at
+   the icon's place in the window, which Hint gives as it opens and, with
+   the focus, at whatever scrolls (--tip-x, --tip-y); with no offsets a
+   fixed popup stands where the icon was before the panel was scrolled.
+   Above the icon: nothing scrolls a fixed popup
+   into view, and under the last row of a full panel the window's bottom
+   would cut it, while above there are the rows before it. Mostly to the
+   left: such a panel is at the window's right. */
+.hint.hint-over[data-tip]::after {
+  position: fixed;
+  left: var(--tip-x, auto);
+  top: var(--tip-y, auto);
+  margin-top: -7px;
+  transform: translate(-60%, -100%);
+}
 /* The power ring past its end (#551): a beat a second, its marks from Z7's
    dark red (--beat, set by the ring) to the ink's color and thicker, the
    ring a little larger at the beat. Still for one who asked for less motion. */

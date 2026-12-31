@@ -150,6 +150,8 @@ describe("PluginDevices", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     // What the option costs is said with it: the device looked for, its plugin running, while the app is open.
     expect(screen.getByRole("note").getAttribute("aria-label")).toContain("keeps its plugin running for as long as Syzify is open");
+    // The block stands in the devices' panel, which scrolls: its hint is laid over the panel, not counted in it.
+    expect(screen.getByRole("note").classList.contains("hint-over")).toBe(true);
     expect(screen.queryByRole("button", { name: "Connect now" })).toBeNull();
     mocked.trainingChosenPluginDevices.mockResolvedValue([chosen({ connect_on_launch: true, early: device({ label: "Shift key", battery_pct: 81 }) })]);
     fireEvent.click(toggle);
