@@ -447,6 +447,34 @@ mod tests {
     }
 
     #[test]
+    fn a_second_plugin_s_device_is_polled_by_the_worker_that_is_there() {
+        let _alone = alone();
+        let vault = ScratchDir::new("early_two");
+        let app = setup(&vault);
+        let h = app.handle();
+        install(&app, &vault, OTHER, "1", "CC");
+        let training = app.state::<TrainingState>();
+        let first = start(&app, ID, "AA");
+        // A worker is there, and stays while it has a link: the second device comes while it polls, and is polled
+        // all the same. (That no second worker starts is not seen from here.)
+        assert!(training.early().polling);
+        let second = start(&app, OTHER, "CC");
+        assert_eq!(training.early().links.len(), 2);
+        for air in [&first, &second] {
+            air.lock().unwrap().events.extend([connected(), DeviceEvent::Tick]);
+        }
+        let heard = |id: &str, address: &str| training.early().live(id, address).is_some_and(|d| d.label.as_deref() == Some("heard 2"));
+        until(|| heard(ID, "AA") && heard(OTHER, "CC"));
+        // Each is let go by itself, and the worker ends with the last.
+        device_on_launch(h, ID, "AA", false, |_, _| panic!("turned off")).unwrap();
+        gone(&first);
+        assert!(held(&second));
+        device_on_launch(h, OTHER, "CC", false, |_, _| panic!("turned off")).unwrap();
+        gone(&second);
+        until(|| !training.early().polling);
+    }
+
+    #[test]
     fn the_link_follows_the_saved_choice() {
         let _alone = alone();
         let vault = ScratchDir::new("early_choice");
