@@ -1592,6 +1592,55 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   expect(freed).toBe(2);
 });
 
+it("stands the rider out of the saddle on a steep climb at a low cadence, its picture in the road with it, and seats them as the legs quicken (#562)", async () => {
+  const bytes = await builtModels("rider.glb");
+  h.riderUrl = "/assets/rider.glb";
+  // A tenth up for every metre on.
+  const steep: CourseSample[] = Array.from({ length: 61 }, (_, i) => ({ distance_m: i * 5, lat: toLat(f, 0), lon: toLon(f, i * 5), elevation_m: 100 + i / 2, grade_pct: 10 }));
+  const world = fakeWorld();
+  (world as { road: unknown }).road = layRoad(steep, f);
+  builds(world);
+  const mine = vi.fn(async (_url: string) => bytes);
+  const riding = (cadence_rpm: number) => <World3D points={steep} window={span} rider={{ distance_m: 150, speed_kmh: 10, cadence_rpm }} onFail={() => {}} fetchModels={mine} />;
+  const view = render(riding(90));
+  await settle();
+  await step(16);
+  await vi.waitFor(() => expect(bike().getObjectByName("pelvis")).toBeDefined());
+  const hips = bike().getObjectByName("pelvis")!;
+  const figure = bike().children[0];
+  for (let i = 0; i < 20; i++) await step(100);
+  // Spinning up the climb: seated, the bike upright under the rider.
+  const seated = hips.position.clone();
+  expect(Math.abs(figure.rotation.z)).toBe(0);
+  view.rerender(riding(60));
+  // They rise over frames, not at once: a tenth of a second on, a third of the way.
+  await step(100);
+  await step(100);
+  const rising = hips.position.distanceTo(seated);
+  expect(rising).toBeGreaterThan(0.02);
+  for (let i = 0; i < 20; i++) await step(100);
+  // Grinding up it: the hips forward and up, all the way after two seconds, and the bike rocking.
+  expect(hips.position.distanceTo(seated)).toBeGreaterThan(0.15);
+  expect(rising).toBeLessThan(hips.position.distanceTo(seated) * 0.7);
+  const rocked: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    await step(100);
+    rocked.push(figure.rotation.z);
+  }
+  expect(Math.max(...rocked)).toBeGreaterThan(0.02);
+  expect(Math.min(...rocked)).toBeLessThan(-0.02);
+  expect(glass().getObjectByName("pelvis")!.position.distanceTo(hips.position)).toBeLessThan(1e-9);
+  // A little quicker and still up; past the margin, down again.
+  view.rerender(riding(75));
+  for (let i = 0; i < 20; i++) await step(100);
+  expect(hips.position.distanceTo(seated)).toBeGreaterThan(0.15);
+  view.rerender(riding(85));
+  for (let i = 0; i < 30; i++) await step(100);
+  expect(hips.position.distanceTo(seated)).toBeLessThan(0.005);
+  expect(Math.abs(figure.rotation.z)).toBeLessThan(0.001);
+  view.unmount();
+});
+
 it("keeps the figure of shapes where the rider's model does not come, and says why in development (#470)", async () => {
   h.riderUrl = "/assets/rider.glb";
   builds(fakeWorld());

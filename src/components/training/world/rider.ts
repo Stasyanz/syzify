@@ -66,6 +66,23 @@ export function crankRate(rpm: number | null | undefined, speedKmh: number): num
   return ((rpm ?? USUAL_RPM) * 2 * Math.PI) / 60;
 }
 
+/** Out of the saddle (#562): on a climb this steep (a rise over a run), the
+ * cranks turning slower than this. Seated again only when the climb or the
+ * cadence has eased past these by a margin: at one threshold for both ways a
+ * rider on a 6 % climb would be up and down with every metre. */
+const STAND = { grade: 0.06, rpm: 70 };
+const SIT = { grade: 0.045, rpm: 78 };
+/** How quickly the rider rises and sits: this much a second of what is left. */
+export const RISE_RATE = 4;
+
+/** Whether the rider stands out of the saddle, having `stood` or sat till
+ * now. One who is not pedalling sits, and so does one whose cadence no
+ * sensor tells: what they would stand for is not known. */
+export function stands(stood: boolean, grade: number, rpm: number | null | undefined, speedKmh: number): boolean {
+  if (speedKmh < STANDING_KMH || !rpm) return false;
+  return stood ? grade > SIT.grade && rpm < SIT.rpm : grade >= STAND.grade && rpm < STAND.rpm;
+}
+
 /** Where a pedal's axle is, the crank `angle` on from the top and going
  * forward over it. */
 export function pedalAt(angle: number): Side {
@@ -171,8 +188,10 @@ export interface RiderModel {
   /** Faces −z, its wheels on y = 0. */
   group: Group;
   /** Set the cranks `crank` radians on from the top, and the wheels as
-   * after `rolled` metres of road. */
-  pose(crank: number, rolled: number): void;
+   * after `rolled` metres of road. `up` is how far out of the saddle the
+   * rider stands, 0…1 (#562): the modelled rider's; the figure that stands
+   * in for it sits. */
+  pose(crank: number, rolled: number, up?: number): void;
   dispose(): void;
 }
 

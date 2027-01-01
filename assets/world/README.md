@@ -135,12 +135,27 @@ the app's to know:
 
 - its bones, by name: `pelvis`, `spine`, `chest`, `neck`, `head`, and a side
   (`_R`, `_L`) `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`;
-- the app turns the legs' (`thigh`, `shin`, `foot`) and leaves the rest as
-  they rest: a body without one of those six is not read;
+- the app turns the legs' (`thigh`, `shin`, `foot`) with the cranks, and, as
+  the rider stands out of the saddle, the `pelvis`, the `spine`, the `neck`
+  and the arms': a body without one of these is not read, nor one whose
+  leg's or arm's bones do not hang one from another, or whose `spine` does
+  not hang from the `pelvis`. The `chest` goes with the `spine`, and the
+  `neck` and the arms hang from it;
+- the hands rest on the bars: the app keeps them where they rest, and bends
+  the elbows to the side they rest bent to;
 - the legs rest, both, as the right leg is with the cranks `REST` radians on
   from the top: the knee bent midway between its most and its least. The app
   turns a bone from how it rests, so the body must be drawn as its bones rest;
 - a corner follows four bones at most.
+
+The trunk and the legs are one skin (`weld` in the script): drawn as shells
+that run into one another, they are joined where they meet, the groove there
+eased out, and the bones' shares passed by degrees across the join. Two shells
+that only cut one another show a line there, and as the thigh turns under the
+hips it moves. A joint is drawn as a curve through it, over several rings
+(the knee, the elbow), not as a corner: a corner folds when it is bent
+further. And no two rings are drawn a few millimetres apart: turned
+differently, they make an edge one sees as a shadow.
 
 The budget: the rider and the bike together stay under 16 000 triangles, and
 the file uncompressed (see above).

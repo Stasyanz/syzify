@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
-import { Bone, BufferGeometry, Color, Group, Mesh, SkinnedMesh, Vector3, type MeshLambertMaterial, type Object3D } from "three";
+import { Bone, BufferGeometry, Color, Group, Mesh, Quaternion, SkinnedMesh, Vector3, type MeshLambertMaterial, type Object3D } from "three";
 import { expect, it, vi } from "vitest";
 import { builtModels, glb } from "../../../test/glb";
 import { CRANK, SHIN, THIGH, kneeAt, pedalAt, type Side } from "./rider";
-import { KIT, MEASURES, PAINT, PARTS, ankleAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
+import { BACK_UP, BODY_STAYS, HEAD_KEPT, HIPS_UP, HIP_UP, KIT, MEASURES, PAINT, PARTS, PULL, ROCK, ankleAt, bendAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
 
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const built = async () => readRider(await builtModels("rider.glb"));
@@ -205,6 +205,19 @@ it("will not read a file that is none, or that lacks a part, what a part is draw
   await expect(readRider(await renamed(["shin_R", "temp_R"], ["foot_R", "shin_R"], ["temp_R", "foot_R"]))).rejects.toThrow("the rider's file lacks a bone of the leg R");
   // The shin's too hangs from its own leg's thigh: here the thighs are named each as the other.
   await expect(readRider(await renamed(["thigh_R", "temp__R"], ["thigh_L", "thigh_R"], ["temp__R", "thigh_L"]))).rejects.toThrow("the rider's file lacks a bone of the leg R");
+  // Nor one without a bone that is turned as the rider stands out of the saddle, or whose arm's bones hang from the other arm.
+  await expect(readRider(await renamed(["neck", "nape"]))).rejects.toThrow("the rider's file lacks the bone neck");
+  // With no back, the neck and the arms are carried by the hips, which are turned and are not the back.
+  await expect(readRider(await renamed(["spine", "spinx"]))).rejects.toThrow("the rider's file lacks the bone spine, the bone neck, the bone upper_arm_R, the bone upper_arm_L");
+  await expect(readRider(await renamed(["hand_L", "hand_X"]))).rejects.toThrow("the rider's file lacks the bone hand_L");
+  // Nor one whose back and thighs hang from what is not the hips, or with nothing turned over the neck and the arms at all.
+  await expect(readRider(await renamed(["pelvis", "hipsxx"]))).rejects.toThrow("the rider's file lacks the bone pelvis, the bone spine, the bone thigh_R, the bone thigh_L");
+  await expect(readRider(await renamed(["pelvis", "hipsxx"], ["spine", "spinx"]))).rejects.toThrow(
+    "the rider's file lacks the bone pelvis, the bone spine, the bone thigh_R, the bone thigh_L, the bone neck, the bone upper_arm_R, the bone upper_arm_L",
+  );
+  await expect(readRider(await renamed(["forearm_R", "forearm_X"], ["forearm_L", "forearm_R"], ["forearm_X", "forearm_L"]))).rejects.toThrow(
+    "the rider's file lacks the bone forearm_R, the bone hand_R, the bone forearm_L, the bone hand_L",
+  );
 });
 
 it("puts the parts together: two wheels, the cranks, a pedal a side, and the body on a skeleton of its own (#470, #562)", async () => {
@@ -354,7 +367,7 @@ it("moves the legs with the cranks: every joint where the bones meet, the foot o
   // The back, the arms and the head are not turned: they rest, whatever the cranks do.
   for (const name of ["pelvis", "spine", "chest", "neck", "head", "upper_arm_R", "forearm_L", "hand_R"]) {
     const rest = new Vector3().setFromMatrixPosition(shapes.skeleton.getObjectByName(name)!.matrixWorld);
-    expect(where(name).distanceTo(rest)).toBeLessThan(1e-9);
+    expect(where(name).distanceTo(rest)).toBeLessThan(1e-6);
   }
   model.dispose();
 });
@@ -389,6 +402,225 @@ it("moves the legs the same wherever the rider stands: on the road, far from whe
   }
   here.dispose();
   there.dispose();
+});
+
+it("finds where a limb of two bones bends: each bone its own length, the bend to the side asked, a limb too short or too long put straight (#562)", () => {
+  const a = new Vector3(0, 1, 0);
+  const b = new Vector3(0, 0.4, 0.3);
+  const aside = new Vector3(1, 0, 0);
+  const bend = bendAt(new Vector3(), a, b, 0.4, 0.5, aside);
+  expect(bend.distanceTo(a)).toBeCloseTo(0.4, 9);
+  expect(bend.distanceTo(b)).toBeCloseTo(0.5, 9);
+  // To the side asked, and to no other: it is in the plane of the limb's ends and that side.
+  expect(bend.x).toBeGreaterThan(0.1);
+  expect(new Vector3().subVectors(bend, a).dot(new Vector3().subVectors(b, a).cross(aside))).toBeCloseTo(0, 9);
+  expect(bendAt(new Vector3(), a, b, 0.4, 0.5, aside.clone().negate()).x).toBeCloseTo(-bend.x, 9);
+  // A side that leans along the limb is taken for what of it stands off the limb.
+  expect(bendAt(new Vector3(), a, b, 0.4, 0.5, new Vector3(1, -0.6, 0.3)).distanceTo(bend)).toBeLessThan(1e-9);
+  // Ends further apart than the bones are long: the bend on the line between them, the first bone's length on.
+  const far = new Vector3(0, -1, 0);
+  const straight = bendAt(new Vector3(), a, far, 0.4, 0.5, aside);
+  expect(straight.distanceTo(new Vector3(0, 0.6, 0))).toBeLessThan(1e-6);
+  // Ends nearer than the bones' lengths differ by: folded flat, the bend beyond the far end.
+  const near = new Vector3(0, 0.95, 0);
+  const folded = bendAt(new Vector3(), a, near, 0.5, 0.4, aside);
+  expect(folded.distanceTo(new Vector3(0, 0.5, 0))).toBeLessThan(1e-6);
+  // Ends at one place: folded, the bend to the side asked; a place of numbers whatever the bones' lengths.
+  expect(bendAt(new Vector3(), a, a.clone(), 0.4, 0.4, aside).distanceTo(new Vector3(0.4, 1, 0))).toBeLessThan(1e-9);
+  expect(bendAt(new Vector3(), a, a.clone(), 0.5, 0.4, aside).distanceTo(a)).toBeLessThan(1e-6);
+});
+
+it("keeps every bone where the bone it hangs from has it, seated, rising and out of the saddle; and leans each part of the body its own way (#562)", async () => {
+  const model = modelledRider(await built());
+  const body = part(model, "body") as SkinnedMesh;
+  const bone = (name: string) => body.skeleton.bones.find((b) => b.name === name)!;
+  // A skeleton does not stretch: whatever the pose, a bone is at the same place in the bone it hangs from.
+  // The hips hang from none, and go where the pose has them.
+  const hung = body.skeleton.bones.filter((b) => b.parent instanceof Bone);
+  expect(hung.length).toBe(body.skeleton.bones.length - 1);
+  model.pose(0, 0);
+  const rests = hung.map((b) => b.position.clone());
+  for (const up of [0, 0.5, 1]) {
+    for (let crank = 0; crank < 2 * Math.PI; crank += 0.25) {
+      model.pose(crank, 0, up);
+      hung.forEach((b, i) => expect(b.position.distanceTo(rests[i]), `${b.name} at ${crank}, ${up}`).toBeLessThan(1e-6));
+    }
+  }
+  /** How a bone is turned, on the road (`null`) or in the rider's own space, which rocks with the bike. */
+  const turnedIn = (name: string, space: "road" | "rider") => {
+    const whole = bone(name).getWorldQuaternion(new Quaternion());
+    return space === "road" ? whole : model.group.getWorldQuaternion(new Quaternion()).invert().multiply(whole);
+  };
+  const placeIn = (name: string) => model.group.worldToLocal(bone(name).getWorldPosition(new Vector3()));
+  model.pose(0, 0);
+  model.group.updateMatrixWorld(true);
+  const names = ["pelvis", "spine", "head"];
+  const seated = Object.fromEntries(names.map((name) => [name, { rider: turnedIn(name, "rider"), road: turnedIn(name, "road") }]));
+  const about = (axis: [number, number, number], angle: number) => new Quaternion().setFromAxisAngle(new Vector3(...axis), angle);
+  const RIGHT: [number, number, number] = [1, 0, 0];
+  const UPRIGHT: [number, number, number] = [0, 1, 0];
+  const BEHIND: [number, number, number] = [0, 0, 1];
+  for (let crank = 0; crank < 2 * Math.PI; crank += 0.25) {
+    model.pose(crank, 0, 1);
+    model.group.updateMatrixWorld(true);
+    const push = Math.sin(crank);
+    const rock = ROCK * push;
+    // The body goes only a fifth of the way with the bike: in the bike's space it is leant back by the rest.
+    const back = about(BEHIND, -BODY_STAYS * rock);
+    // The hips: more upright, by `HIPS_UP`.
+    expect(turnedIn("pelvis", "rider").angleTo(back.clone().multiply(about(RIGHT, HIPS_UP)).multiply(seated.pelvis.rider))).toBeLessThan(1e-3);
+    // The back: more upright by `BACK_UP`, less than the hips; and its shoulders turned, the one over the pedal pushed down going back.
+    expect(turnedIn("spine", "rider").angleTo(about(UPRIGHT, -PULL * push).multiply(back).multiply(about(RIGHT, BACK_UP)).multiply(seated.spine.rider))).toBeLessThan(1e-3);
+    // The head, on the road: level whatever the bike leans, and raised by what the neck lets through of the back's rise.
+    expect(turnedIn("head", "road").angleTo(about(RIGHT, BACK_UP * (1 - HEAD_KEPT)).multiply(seated.head.road))).toBeLessThan(1e-3);
+    // And the same in plain sight. How each has turned on the road from how it sat:
+    const since = (name: string) => turnedIn(name, "road").multiply(seated[name].road.clone().invert());
+    // the hips' own right has risen with the bike by a fifth of its rocking, and no more;
+    expect(new Vector3(1, 0, 0).applyQuaternion(since("pelvis")).y).toBeCloseTo(Math.sin((1 - BODY_STAYS) * rock), 4);
+    // what was upright in the hips leans back, further than what was upright in the back does;
+    const risen = (name: string) => -new Vector3(0, 1, 0).applyQuaternion(about(BEHIND, -rock).multiply(turnedIn(name, "road")).multiply(seated[name].road.clone().invert())).z;
+    expect(risen("pelvis")).toBeCloseTo(-Math.sin(HIPS_UP), 2);
+    expect(risen("spine")).toBeLessThan(0);
+    expect(risen("spine")).toBeGreaterThan(risen("pelvis"));
+    // the head looks a little higher, not lower;
+    expect(new Vector3(0, 0, -1).applyQuaternion(since("head")).y).toBeCloseTo(Math.sin(BACK_UP * (1 - HEAD_KEPT)), 4);
+    // and the right shoulder is behind the left as the right pedal is pushed down, ahead of it as the left is.
+    const ahead = placeIn("upper_arm_L").z - placeIn("upper_arm_R").z;
+    if (Math.abs(push) > 0.3) expect(ahead * Math.sign(push)).toBeLessThan(-0.005);
+  }
+  // Further out of the saddle than out of it there is nothing, nor further into it than seated.
+  const all = () => body.skeleton.bones.map((b) => [b.position.clone(), b.quaternion.clone()] as const);
+  model.pose(1, 0, 1);
+  const out = all();
+  model.pose(1, 0, 0);
+  const sat = all();
+  model.pose(1, 0, 2.5);
+  all().forEach(([at, how], i) => expect(at.distanceTo(out[i][0]) + how.angleTo(out[i][1])).toBeLessThan(1e-3));
+  expect(model.group.rotation.z).toBeCloseTo(ROCK * Math.sin(1), 12);
+  model.pose(1, 0, -3);
+  all().forEach(([at, how], i) => expect(at.distanceTo(sat[i][0]) + how.angleTo(sat[i][1])).toBeLessThan(1e-3));
+  // And the two are not one pose.
+  expect(Math.max(...out.map(([at], i) => at.distanceTo(sat[i][0])))).toBeGreaterThan(0.01);
+  expect(Math.abs(model.group.rotation.z)).toBe(0);
+  model.dispose();
+});
+
+it("stands the rider out of the saddle: the hips over the bracket, the hands kept on the bars, the feet on the pedals, the bike rocked under a head kept level (#562)", async () => {
+  const shapes = await built();
+  const model = modelledRider(shapes);
+  const body = part(model, "body") as SkinnedMesh;
+  const { HIP, HIP_OUT, PEDAL_OUT } = MEASURES;
+  const bone = (name: string) => body.skeleton.bones.find((b) => b.name === name)!;
+  /** Where a bone is, and how it is turned, in the rider's own space: the bike's, that rocks. */
+  const inRider = (name: string) => {
+    const at = new Vector3();
+    const turned = new Quaternion();
+    model.group.matrixWorld.clone().invert().multiply(bone(name).matrixWorld).decompose(at, turned, new Vector3());
+    return { at, turned };
+  };
+  const place = (p: Side, out: number) => new Vector3(out, p[1], -p[0]);
+  model.pose(0, 0);
+  model.group.updateMatrixWorld(true);
+  const names = ["pelvis", "spine", "chest", "neck", "head", ...["R", "L"].flatMap((s) => [`upper_arm_${s}`, `forearm_${s}`, `hand_${s}`])];
+  const seated = Object.fromEntries(names.map((name) => [name, inRider(name)]));
+  const long = (a: string, b: string) => seated[a].at.distanceTo(seated[b].at);
+  const elbows: number[] = [];
+  for (let crank = 0; crank < 2 * Math.PI; crank += 0.25) {
+    model.pose(crank, 0, 1);
+    model.group.updateMatrixWorld(true);
+    // The bike rocks away from the pedal pushed down: the right one goes down ahead in the turn's first half.
+    expect(model.group.rotation.z).toBeCloseTo(ROCK * Math.sin(crank), 9);
+    // The hips' bone is turned about the point between the hips, which is over the bracket and a little
+    // higher than the saddle had it; it rises and sinks twice a turn.
+    const hips = inRider("pelvis");
+    const lifted = hips.at.clone().sub(seated.pelvis.at);
+    expect(-lifted.z).toBeGreaterThan(HIP_UP[0] - HIP[0] - 0.05);
+    expect(-lifted.z).toBeLessThan(HIP_UP[0] - HIP[0] + 0.05);
+    expect(lifted.y).toBeGreaterThan(0);
+    // The hips stand more upright than the back, and the back than it was.
+    const upright = (name: string) => 2 * Math.acos(Math.min(1, Math.abs(seated[name].turned.clone().invert().multiply(inRider(name).turned).w)));
+    expect(upright("pelvis")).toBeGreaterThan(HIPS_UP - 0.08);
+    expect(upright("pelvis")).toBeLessThan(HIPS_UP + 0.08);
+    expect(upright("spine")).toBeLessThan(BACK_UP + PULL + 0.08);
+    for (const [side, letter] of [[1, "R"], [-1, "L"]] as const) {
+      // The hands are where they were, on the bars, and turned as they were.
+      const hand = inRider(`hand_${letter}`);
+      expect(hand.at.distanceTo(seated[`hand_${letter}`].at)).toBeLessThan(1e-6);
+      expect(hand.turned.angleTo(seated[`hand_${letter}`].turned)).toBeLessThan(1e-3);
+      // The arm's bones are as long as they are drawn, and the elbow is bent: never put straight.
+      const shoulder = inRider(`upper_arm_${letter}`).at;
+      const elbow = inRider(`forearm_${letter}`).at;
+      const upper = long(`upper_arm_${letter}`, `forearm_${letter}`);
+      const fore = long(`forearm_${letter}`, `hand_${letter}`);
+      expect(shoulder.distanceTo(elbow)).toBeCloseTo(upper, 6);
+      expect(elbow.distanceTo(hand.at)).toBeCloseTo(fore, 6);
+      const reach = shoulder.distanceTo(hand.at) / (upper + fore);
+      expect(reach).toBeLessThan(0.98);
+      expect(reach).toBeGreaterThan(0.85);
+      if (letter === "R") elbows.push(reach);
+      // It bends to the side it is drawn bent to: out and down, not forward.
+      const rest = seated[`forearm_${letter}`].at.clone().sub(seated[`upper_arm_${letter}`].at.clone().lerp(seated[`hand_${letter}`].at, 0.5));
+      expect(elbow.clone().sub(shoulder.clone().lerp(hand.at, 0.5)).dot(rest)).toBeGreaterThan(0);
+      // The shoulder went with the back: forward of where the saddle had it.
+      expect(-shoulder.z).toBeGreaterThan(-seated[`upper_arm_${letter}`].at.z + 0.05);
+      // The feet are on their pedals still, and the thighs hang from hips that stayed with the body.
+      const angle = side > 0 ? crank : crank + Math.PI;
+      const ankle = ankleAt(pedalAt(angle), footPitch(angle));
+      expect(inRider(`foot_${letter}`).at.distanceTo(place(ankle, side * PEDAL_OUT))).toBeLessThan(1e-6);
+      const thigh = inRider(`thigh_${letter}`).at;
+      expect(thigh.distanceTo(hips.at)).toBeLessThan(HIP_OUT + 0.08);
+      expect(Math.sign(thigh.x - hips.at.x)).toBe(side);
+    }
+    // The head is level on the road whatever the bike leans: its bone's own right is the road's right.
+    const right = new Vector3(1, 0, 0).applyQuaternion(bone("head").getWorldQuaternion(new Quaternion()));
+    const was = new Vector3(1, 0, 0).applyQuaternion(seated.head.turned);
+    expect(right.y).toBeCloseTo(was.y, 6);
+    expect(right.z).toBeCloseTo(was.z, 6);
+  }
+  // The arms pull in turn: the right one is bent most and least at different places of the turn.
+  expect(Math.max(...elbows) - Math.min(...elbows)).toBeGreaterThan(0.01);
+  // Half out of the saddle the hips are half way, and the bike rocks half as far; seated again, all is as it was.
+  model.pose(Math.PI / 2, 0, 0.5);
+  model.group.updateMatrixWorld(true);
+  expect(model.group.rotation.z).toBeCloseTo(ROCK / 2, 9);
+  const half = inRider("pelvis").at.clone().sub(seated.pelvis.at);
+  expect(-half.z).toBeGreaterThan((HIP_UP[0] - HIP[0]) / 2 - 0.04);
+  expect(-half.z).toBeLessThan((HIP_UP[0] - HIP[0]) / 2 + 0.04);
+  model.pose(0, 0);
+  model.group.updateMatrixWorld(true);
+  expect(Math.abs(model.group.rotation.z)).toBe(0);
+  for (const name of names) {
+    expect(inRider(name).at.distanceTo(seated[name].at)).toBeLessThan(1e-6);
+    expect(inRider(name).turned.angleTo(seated[name].turned)).toBeLessThan(1e-3);
+  }
+  model.dispose();
+});
+
+it("joins the legs and the trunk in one skin: every corner of it follows a bone, and none is torn from those beside it when the rider stands (#562)", async () => {
+  const shapes = await built();
+  const weight = shapes.body.getAttribute("skinWeight");
+  for (let i = 0; i < weight.count; i++) expect(weight.getX(i) + weight.getY(i) + weight.getZ(i) + weight.getW(i)).toBeCloseTo(1, 4);
+  const model = modelledRider(shapes);
+  const body = part(model, "body") as SkinnedMesh;
+  const drawn = (i: number) => body.getVertexPosition(i, new Vector3());
+  const rested = (i: number) => new Vector3().fromBufferAttribute(shapes.body.getAttribute("position"), i);
+  const index = shapes.body.index!;
+  for (const crank of [0.4, 2.2, 4.1, 5.6]) {
+    model.pose(crank, 0, 1);
+    model.group.updateMatrixWorld(true);
+    let longest = 0;
+    for (let k = 0; k < index.count; k += 3) {
+      for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) {
+        const i = index.getX(k + a);
+        const j = index.getX(k + b);
+        longest = Math.max(longest, drawn(i).distanceTo(drawn(j)) - rested(i).distanceTo(rested(j)));
+      }
+    }
+    // An edge of the skin grows by no more than a few centimetres: a corner left behind by its bones would
+    // draw its edges out by the hips' whole way.
+    expect(longest).toBeLessThan(0.06);
+  }
+  model.dispose();
 });
 
 it("numbers the bones as the file numbers them, not as they are come upon in the skeleton (#562)", async () => {

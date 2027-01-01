@@ -5,15 +5,17 @@ import { CRANK, SHIN, THIGH, kneeAt, pedalAt, type RiderLook, type RiderModel, t
 // The rider as the asset build models it (#470): a road bike in parts
 // (assets/world/rider.py makes them, each about the joint it turns at), put
 // together and moved here, and a rider in kit on it: one body on a skeleton
-// (#562), whose legs' bones are turned here. The figure of a few shapes in
+// (#562), whose bones are turned here. The figure of a few shapes in
 // rider.ts stands in until the file is read, and where it is not.
 
 /** The parts the file holds, by their names in it. */
 export const PARTS = ["bike", "wheel", "cranks", "pedal", "body"] as const;
 export type Part = (typeof PARTS)[number];
-/** The bones of the body's skeleton that are turned here, a leg's: each has `_R` or `_L` after its name. The
- * skeleton has more (the back, the arms, the head), which stay as they rest. */
+/** The bones of the body's skeleton that are turned with the cranks, a leg's: each has `_R` or `_L` after
+ * its name. */
 export const LEG_BONES = ["thigh", "shin", "foot"] as const;
+/** And an arm's, turned as the rider stands out of the saddle (#562), with the hips' and the neck's. */
+export const ARM_BONES = ["upper_arm", "forearm", "hand"] as const;
 /** A part's shape as the file has it: a normal and a colour of four parts at every corner; the body's has the
  * bones each corner follows too. And the body's skeleton at rest, with nothing drawn on it, and its bones'
  * names in the order the body's corners number them. */
@@ -70,8 +72,42 @@ function legBones(skeleton: Object3D, side: "R" | "L"): Bone[] {
   return found.filter((bone, i): bone is Bone => bone instanceof Bone && (i === 0 || bone.parent === found[i - 1]));
 }
 
+const SIDES = ["R", "L"] as const;
+/** Every bone that is turned here. */
+const TURNED_BONES: ReadonlySet<string> = new Set(["pelvis", "spine", "neck", ...SIDES.flatMap((side) => [...LEG_BONES, ...ARM_BONES].map((name) => `${name}_${side}`))]);
+
+/** The bones a skeleton lacks of those turned as the rider stands out of the saddle: the ones that are not
+ * there, or do not hang as the pose takes them to. The back and the thighs hang from the hips; the neck and
+ * the arms are carried by the back, with no bone that is turned between; an arm's bones hang one from another. */
+function stoodLacking(skeleton: Object3D): string[] {
+  const bone = (name: string) => {
+    const found = skeleton.getObjectByName(name);
+    return found instanceof Bone ? found : undefined;
+  };
+  const hangs = (name: string, from: string) => {
+    const hung = bone(name);
+    return hung !== undefined && hung.parent === bone(from);
+  };
+  const carried = (name: string) => {
+    for (let over = bone(name)?.parent; over; over = over.parent) if (TURNED_BONES.has(over.name)) return over.name === "spine";
+    return false;
+  };
+  const held: [string, boolean][] = [
+    ["pelvis", bone("pelvis") !== undefined],
+    ["spine", hangs("spine", "pelvis")],
+    ...SIDES.map((side): [string, boolean] => [`thigh_${side}`, hangs(`thigh_${side}`, "pelvis")]),
+    ["neck", carried("neck")],
+    ...SIDES.flatMap((side): [string, boolean][] => [
+      [`upper_arm_${side}`, carried(`upper_arm_${side}`)],
+      [`forearm_${side}`, hangs(`forearm_${side}`, `upper_arm_${side}`)],
+      [`hand_${side}`, hangs(`hand_${side}`, `forearm_${side}`)],
+    ]),
+  ];
+  return held.filter(([, as]) => !as).map(([name]) => name);
+}
+
 /** Read the rider's parts from the bytes of their file (binary glTF).
- * Throws if the file is none, or lacks a part, or a bone of a leg. */
+ * Throws if the file is none, or lacks a part, or a bone the app turns. */
 export async function readRider(bytes: ArrayBuffer): Promise<RiderShapes> {
   const gltf = await new GLTFLoader().parseAsync(bytes, "");
   const found = new Map<string, Mesh>();
@@ -83,7 +119,10 @@ export async function readRider(bytes: ArrayBuffer): Promise<RiderShapes> {
   const body = found.get("body");
   if (!lacking.includes("body")) {
     if (!(body instanceof SkinnedMesh) || !drawn("body", ["skinIndex", "skinWeight"])) lacking.push("the body's skeleton");
-    else for (const side of ["R", "L"] as const) if (legBones(gltf.scene, side).length < LEG_BONES.length) lacking.push(`a bone of the leg ${side}`);
+    else {
+      for (const side of ["R", "L"] as const) if (legBones(gltf.scene, side).length < LEG_BONES.length) lacking.push(`a bone of the leg ${side}`);
+      lacking.push(...stoodLacking(gltf.scene).map((name) => `the bone ${name}`));
+    }
   }
   if (lacking.length > 0) {
     for (const mesh of found.values()) mesh.geometry.dispose();
@@ -126,18 +165,47 @@ function painted(shape: BufferGeometry, kit: Color, paint: Color): BufferGeometr
   return out;
 }
 
+/** Out of the saddle (#562): where the hips are then, forward of the bike's
+ * middle and up: over the bracket, as high as a leg nearly straight lets them. */
+export const HIP_UP: Side = [-0.03, 1.13];
+/** The back is this much more upright then, radians; the head less of it,
+ * to keep looking down the road. */
+export const BACK_UP = 0.1;
+/** This much of it the head does not follow. */
+export const HEAD_KEPT = 0.7;
+/** The hips are this much more upright then, radians: more than the back, which bends forward over them to the bars. */
+export const HIPS_UP = 0.15;
+/** The hips rise and sink this far with each push on a pedal, metres. */
+const BOB = 0.004;
+/** The bike rocks this far to a side under a rider out of the saddle,
+ * radians: away from the pedal that is pushed down. */
+export const ROCK = 0.05;
+/** This much of the rocking the body does not follow: it stays nearly upright over a bike that rocks. */
+export const BODY_STAYS = 0.8;
+/** The shoulders turn this far about the upright, radians: the one over the pedal pushed down goes back,
+ * its arm pulling on the bars, and the other arm reaches. */
+export const PULL = 0.08;
+
 const RIGHT = new Vector3(1, 0, 0);
+const UPRIGHT = new Vector3(0, 1, 0);
+const BEHIND = new Vector3(0, 0, 1);
+const STILL = new Quaternion();
 const local = new Matrix4();
+const under = new Matrix4();
 const turn = new Quaternion();
 const from = new Vector3();
 const to = new Vector3();
 const way = new Vector3();
+const aside = new Vector3();
 
-/** A bone that is turned: how it rests, in the rider's own space. */
+/** A bone that is turned: where and how it rests, in the rider's own
+ * space, and how the bone it hangs from rests. */
 interface Turned {
   bone: Bone;
+  home: Vector3;
   rest: Quaternion;
   scale: Vector3;
+  hung: Matrix4;
 }
 
 /** Put a bone at `at`, turned by `by` from how it rests: both in the
@@ -146,6 +214,29 @@ interface Turned {
 function turned({ bone, rest, scale }: Turned, under: Matrix4, at: Vector3, by: Quaternion, into: Matrix4): void {
   into.compose(at, turn.copy(by).multiply(rest), scale);
   local.copy(under).invert().multiply(into).decompose(bone.position, bone.quaternion, bone.scale);
+}
+
+/** Where a limb of two bones bends, its ends at `a` and `b`: the bones
+ * `first` and `second` long, the bend to the side `toward` points to. A
+ * limb too short to reach is stretched straight, and no further; one whose
+ * ends are at one place is folded, its bend `toward`. */
+export function bendAt(into: Vector3, a: Vector3, b: Vector3, first: number, second: number, toward: Vector3): Vector3 {
+  way.subVectors(b, a);
+  const far = way.length();
+  // Ends at one place have no line between them: none is taken, not one of no numbers.
+  way.divideScalar(far || 1);
+  const reach = Math.min(first + second, Math.max(Math.abs(first - second), far));
+  const along = reach > 0 ? (first * first - second * second + reach * reach) / (2 * reach) : 0;
+  // `toward`, less what of it lies along the limb.
+  aside.copy(toward).addScaledVector(way, -toward.dot(way)).normalize();
+  return into.copy(a).addScaledVector(way, along).addScaledVector(aside, Math.sqrt(Math.max(0, first * first - along * along)));
+}
+
+/** Which way a limb's bend stands off the line between its ends. */
+function bendOff(a: Vector3, bend: Vector3, b: Vector3): Vector3 {
+  const line = new Vector3().subVectors(b, a).normalize();
+  const off = new Vector3().subVectors(bend, a);
+  return off.addScaledVector(line, -off.dot(line)).normalize();
 }
 
 /** The side view's point, `out` metres to the rider's right. */
@@ -196,14 +287,47 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
   const restPitch = footPitch(REST);
   const restAnkle = ankleAt(pedalAt(REST), restPitch);
   const restKnee = kneeAt(HIP, restAnkle);
+  /** A bone as it rests. The skeleton stands in the rider's own space, and has been told where it is. */
+  const resting = (bone: Bone): Turned => {
+    const joint = { bone, home: new Vector3(), rest: new Quaternion(), scale: new Vector3(), hung: bone.parent!.matrixWorld.clone() };
+    bone.matrixWorld.decompose(joint.home, joint.rest, joint.scale);
+    return joint;
+  };
+  const named = (name: string) => resting(skeleton.getObjectByName(name) as Bone);
+  // The hips carry the back, the head and the arms' roots: whatever moves the hips moves those as one.
+  const hips = named("pelvis");
+  const hipsRested = hips.bone.matrixWorld.clone().invert();
+  const hipsAt = new Matrix4();
+  /** How the hips have moved from their rest. */
+  const moved = new Matrix4();
+  // The back carries the chest, and that the head and the arms' roots.
+  const spine = named("spine");
+  const spineRested = spine.bone.matrixWorld.clone().invert();
+  const spineAt = new Matrix4();
+  /** How the back has moved from its rest. */
+  const carried = new Matrix4();
+  const lean = new Quaternion();
+  const neck = named("neck");
+  const arms = (["R", "L"] as const).map((letter) => {
+    const [upper, fore, hand] = ARM_BONES.map((name) => named(`${name}_${letter}`));
+    return {
+      upper,
+      fore,
+      hand,
+      upperRest: new Vector3().subVectors(fore.home, upper.home).normalize(),
+      foreRest: new Vector3().subVectors(hand.home, fore.home).normalize(),
+      /** The elbow bends to the side it rests on: off the line from the shoulder to the hand. */
+      toward: bendOff(upper.home, fore.home, hand.home),
+      shoulder: new Vector3(),
+      elbow: new Vector3(),
+      upperAt: new Matrix4(),
+      foreAt: new Matrix4(),
+    };
+  });
+  const spare = new Matrix4();
+  const by = new Quaternion();
   const legs = ([[1, "right", "R"], [-1, "left", "L"]] as const).map(([side, which, letter]) => {
-    const [thigh, shin, foot] = legBones(skeleton, letter).map((bone): Turned => {
-      const rest = new Quaternion();
-      const scale = new Vector3();
-      // The skeleton stands in the rider's own space, and has been told where it is.
-      bone.matrixWorld.decompose(from, rest, scale);
-      return { bone, rest, scale };
-    });
+    const [thigh, shin, foot] = legBones(skeleton, letter).map(resting);
     const out = side * PEDAL_OUT;
     return {
       side,
@@ -211,8 +335,6 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
       thigh,
       shin,
       foot,
-      /** Where the bone the thigh hangs from is: it is not turned. */
-      hips: thigh.bone.parent!.matrixWorld.clone(),
       /** The ways the thigh and the shin rest. */
       thighRest: placed(new Vector3(), restKnee, out).sub(placed(from, HIP, side * HIP_OUT)).normalize(),
       shinRest: placed(new Vector3(), restAnkle, out).sub(placed(from, restKnee, out)).normalize(),
@@ -223,25 +345,61 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
     };
   });
 
-  const pose = (crank: number, rolled: number) => {
+  const pose = (crank: number, rolled: number, raised = 0) => {
+    const up = Math.min(1, Math.max(0, raised));
     // The top of a wheel that rolls forward goes forward, to −z; so does a crank over the top.
     for (const wheel of wheels) wheel.rotation.x = -rolled / WHEEL;
     cranks.rotation.x = -crank;
+    // Out of the saddle the bike rocks under the rider, away from the pedal pushed down (the right one's side
+    // comes up as it goes down ahead); the hips are over the bracket, rising and sinking with each push, and
+    // the back more upright about them.
+    const rock = up * ROCK * Math.sin(crank);
+    group.rotation.z = rock;
+    // The body does not go all the way with the bike: it is leant back about the line the wheels stand on.
+    const back = -BODY_STAYS * rock;
+    const hip: Side = [HIP[0] + (HIP_UP[0] - HIP[0]) * up, HIP[1] + (HIP_UP[1] - HIP[1]) * up - BOB * up * Math.cos(2 * crank)];
+    lean.setFromAxisAngle(BEHIND, back).multiply(by.setFromAxisAngle(RIGHT, HIPS_UP * up));
+    turned(hips, hips.hung, placed(from, hip, 0).applyAxisAngle(BEHIND, back), lean, hipsAt);
+    moved.multiplyMatrices(hipsAt, hipsRested);
+    // The shoulders turn over hips that do not: the arm on the side of the pedal pushed down pulls.
+    by.setFromAxisAngle(UPRIGHT, -PULL * up * Math.sin(crank)).multiply(lean.setFromAxisAngle(BEHIND, back)).multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up));
+    turned(spine, hipsAt, from.copy(spine.home).applyMatrix4(moved), by, spineAt);
+    carried.multiplyMatrices(spineAt, spineRested);
+    // The head keeps level and looking down the road: the neck takes back all of the bike's rocking, and most
+    // of what the back was raised by.
+    turned(neck, under.multiplyMatrices(carried, neck.hung), from.copy(neck.home).applyMatrix4(carried), by.setFromAxisAngle(BEHIND, -rock).multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up * (1 - HEAD_KEPT))), spare);
+    for (const arm of arms) {
+      // The hand stays on the bars, where it rests; the shoulder went with the back; the elbow bends between.
+      arm.shoulder.copy(arm.upper.home).applyMatrix4(carried);
+      bendAt(arm.elbow, arm.shoulder, arm.hand.home, arm.upper.home.distanceTo(arm.fore.home), arm.fore.home.distanceTo(arm.hand.home), arm.toward);
+      turned(arm.upper, under.multiplyMatrices(carried, arm.upper.hung), arm.shoulder, by.setFromUnitVectors(arm.upperRest, way.subVectors(arm.elbow, arm.shoulder).normalize()), arm.upperAt);
+      turned(arm.fore, arm.upperAt, arm.elbow, by.setFromUnitVectors(arm.foreRest, way.subVectors(arm.hand.home, arm.elbow).normalize()), arm.foreAt);
+      turned(arm.hand, arm.foreAt, arm.hand.home, STILL, spare);
+    }
     for (const leg of legs) {
       // The right crank leads; the left is half a turn on.
       const angle = leg.side > 0 ? crank : crank + Math.PI;
       const axle = pedalAt(angle);
       const pitch = footPitch(angle);
       const ankle = ankleAt(axle, pitch);
-      const knee = kneeAt(HIP, ankle);
       const out = leg.side * PEDAL_OUT;
       leg.pedal.position.set(out, axle[1], -axle[0]);
       leg.pedal.rotation.x = -pitch;
       // The thigh from the hip to the knee, the shin from the knee to the ankle, the foot about the ankle:
       // each bone turned from how it rests to where the pedalling has it.
-      placed(from, HIP, leg.side * HIP_OUT);
-      placed(to, knee, out);
-      turned(leg.thigh, leg.hips, from, leg.by.setFromUnitVectors(leg.thighRest, way.subVectors(to, from).normalize()), leg.thighAt);
+      placed(from, hip, leg.side * HIP_OUT).applyAxisAngle(BEHIND, back);
+      // The knee is between a hip that stayed with the body and a foot that went with the bike: half way
+      // between them to the side, and there as far from each as its bone is long. Seated, that is the
+      // pedal's own plane, and the bones in it as long as the leg is measured.
+      const kneeOut = out + (from.x - leg.side * HIP_OUT) / 2;
+      const knee = kneeAt(
+        [-from.z, from.y],
+        ankle,
+        Math.sqrt(THIGH * THIGH + (out - leg.side * HIP_OUT) ** 2 - (kneeOut - from.x) ** 2),
+        Math.sqrt(SHIN * SHIN - (kneeOut - out) ** 2),
+      );
+      placed(to, knee, kneeOut);
+      turned(leg.thigh, under.multiplyMatrices(moved, leg.thigh.hung), from, leg.by.setFromUnitVectors(leg.thighRest, way.subVectors(to, from).normalize()), leg.thighAt);
       placed(from, ankle, out);
       turned(leg.shin, leg.thighAt, to, leg.by.setFromUnitVectors(leg.shinRest, way.subVectors(from, to).normalize()), leg.shinAt);
       turned(leg.foot, leg.shinAt, from, leg.by.setFromAxisAngle(RIGHT, restPitch - pitch), leg.footAt);

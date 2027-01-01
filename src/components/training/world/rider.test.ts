@@ -2,7 +2,7 @@ import { Mesh, Vector3, type Object3D } from "three";
 import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, toLat, toLon } from "./geo";
-import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, leanQuick, pedalAt, riderModel, roadBend, roadPitch, sprung, type Side } from "./rider";
+import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, leanQuick, pedalAt, riderModel, roadBend, roadPitch, sprung, stands, type Side } from "./rider";
 import { layRoad } from "./road";
 
 const f = frameAt(45, 7);
@@ -14,6 +14,29 @@ function course(points: [number, number, number][]): CourseSample[] {
   });
 }
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+it("stands the rider out of the saddle on a steep climb at a low cadence, and seats them only when either has eased well past that (#562)", () => {
+  // Steep and slow of leg: up. Either alone: seated.
+  expect(stands(false, 0.06, 69, 12)).toBe(true);
+  expect(stands(false, 0.1, 55, 9)).toBe(true);
+  expect(stands(false, 0.059, 60, 12)).toBe(false);
+  expect(stands(false, 0.08, 70, 12)).toBe(false);
+  expect(stands(false, -0.08, 60, 40)).toBe(false);
+  // Up, the rider stays up a while as the climb eases or the legs quicken: no bobbing at the threshold.
+  expect(stands(true, 0.05, 75, 12)).toBe(true);
+  expect(stands(true, 0.0451, 60, 12)).toBe(true);
+  expect(stands(true, 0.045, 60, 12)).toBe(false);
+  expect(stands(true, 0.08, 77.9, 12)).toBe(true);
+  expect(stands(true, 0.08, 78, 12)).toBe(false);
+  // And one seated does not rise at what only keeps a rider up.
+  expect(stands(false, 0.05, 75, 12)).toBe(false);
+  // Not pedalling, stopped, or with no sensor to tell the cadence: seated, whatever the climb.
+  expect(stands(true, 0.1, 0, 12)).toBe(false);
+  expect(stands(true, 0.1, 60, 0.4)).toBe(false);
+  expect(stands(false, 0.1, 60, 0.5)).toBe(true);
+  expect(stands(false, 0.1, null, 12)).toBe(false);
+  expect(stands(true, 0.1, undefined, 12)).toBe(false);
+});
 
 it("turns the cranks at the cadence; a rider who stands or coasts does not pedal (#435)", () => {
   expect(crankRate(60, 25)).toBeCloseTo(2 * Math.PI, 9);

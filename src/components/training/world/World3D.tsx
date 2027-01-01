@@ -33,7 +33,7 @@ import type { PlacesFetch } from "./places";
 import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
-import { bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung } from "./rider";
+import { RISE_RATE, bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung, stands } from "./rider";
 import { letGoOf, modelledRider, readRider } from "./riderParts";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
@@ -496,6 +496,9 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let camY: number | null = null;
     let shown: Followed | null = null;
     let crank = 0;
+    // Out of the saddle (#562), and how far on the way there.
+    let stood = false;
+    let up = 0;
     let tilt: { pitch: number; bank: { at: number; rate: number } } | null = null;
     let last = performance.now();
     let flight = 0;
@@ -588,8 +591,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       bike.rotation.x = tilt.pitch;
       bike.rotation.z = tilt.bank.at;
       crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
-      model.pose(crank, d - window.start);
-      twin.pose(crank, d - window.start);
+      stood = stands(stood, Math.tan(tilt.pitch), flying ? undefined : report.current.cadence, speedKmh);
+      up = eased(up, stood ? 1 : 0, RISE_RATE, dt);
+      model.pose(crank, d - window.start, up);
+      twin.pose(crank, d - window.start, up);
       // What of the road is under snow has no pools, and mirrors nothing.
       layMirror(glass, told, bike, road, d, here, damp, world.snow(d), drops, rainClock);
 

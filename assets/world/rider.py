@@ -272,6 +272,116 @@ class Part:
         return made
 
 
+def weld(made: bpy.types.Object, onto: list[range], limbs: list[range]) -> None:
+    """Make one skin of shells that run into one another: the `limbs` and what they are joined `onto`, both
+    as ranges of the object's points. What of each was inside the other is gone, and where they met the
+    skin is smooth across: no line shows there, as it does between two shells that only cut one another."""
+    mesh = made.data
+    of_limb = {i for r in limbs for i in r}
+    of_any = of_limb | {i for r in onto for i in r}
+    for polygon in mesh.polygons:
+        polygon.hide = not all(v in of_any for v in polygon.vertices)
+        polygon.select = not polygon.hide and all(v in of_limb for v in polygon.vertices)
+    for vertex in mesh.vertices:
+        vertex.hide = vertex.index not in of_any
+        vertex.select = vertex.index in of_limb
+    for edge in mesh.edges:
+        edge.hide = not all(v in of_any for v in edge.vertices)
+        edge.select = all(v in of_limb for v in edge.vertices)
+    before = len(mesh.polygons)
+    bpy.context.view_layer.objects.active = made
+    made.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.intersect_boolean(operation="UNION", use_self=True, solver="EXACT")
+    bpy.ops.mesh.reveal(select=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    made.select_set(False)
+    assert len(mesh.polygons) != before, "the shells were not joined"
+    # The points made where the shells met follow no bone yet: each is given what the points round it follow,
+    # the four bones it follows most.
+    beside: dict[int, set[int]] = {}
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        beside.setdefault(a, set()).add(b)
+        beside.setdefault(b, set()).add(a)
+    boneless = {v.index for v in mesh.vertices if not v.groups}
+    seam = set(boneless)
+    # The join is of the trunk with both legs, not of one leg with the other only: shells drawn apart would
+    # pass for joined otherwise, and a Blender that gave the new points their bones would leave no join to ease.
+    whose = {group.index: group.name for group in made.vertex_groups}
+    met = [{whose[g.group] for g in mesh.vertices[j].groups} for i in sorted(seam) for j in sorted(beside[i] - seam)]
+    assert any(not by & {"thigh_R", "thigh_L"} for by in met), "the trunk is not in the join"
+    for thigh in ("thigh_R", "thigh_L"):
+        assert any(thigh in by for by in met), f"the leg of {thigh} is not in the join"
+    while boneless:
+        found: dict[int, dict[int, float]] = {}
+        for i in sorted(boneless):
+            share: dict[int, float] = {}
+            for j in sorted(beside[i] - boneless):
+                for g in mesh.vertices[j].groups:
+                    share[g.group] = share.get(g.group, 0.0) + g.weight
+            if share:
+                found[i] = dict(sorted(share.items(), key=lambda item: (-item[1], item[0]))[:4])
+        assert found, "points of the joined skin are beside none that follows a bone"
+        for i, share in found.items():
+            whole = sum(share.values())
+            for group, weight in share.items():
+                made.vertex_groups[group].add([i], weight / whole, "REPLACE")
+        boneless -= set(found)
+    # Across the join the skin passes from the one shell's bones to the other's by degrees: the points within
+    # a few edges of it each take on part of what those round them follow, over and over. Left as they were,
+    # the two sides would pull apart at the join as the limb turns, and the skin between them tear into teeth.
+    near = set(seam)
+    for _ in range(3):
+        near |= {j for i in near for j in beside[i]}
+    # And the join itself is eased out: where two rounded shells met there was a groove, and the points by it
+    # are drawn toward the middle of those round them until it is a hollow with no edge.
+    # Only points in cloth of one colour are moved: an edge between two colours stays where it was drawn.
+    paint = mesh.color_attributes["Color"].data
+    worn: dict[int, set[tuple[float, ...]]] = {}
+    for polygon in mesh.polygons:
+        for corner in polygon.loop_indices:
+            worn.setdefault(mesh.loops[corner].vertex_index, set()).add(tuple(round(c, 3) for c in paint[corner].color))
+    plain = {i for i in near if len(worn[i]) == 1}
+    # A step toward the middle, then a step back from it, a little longer: the first alone would draw every
+    # rounded shape in with the groove, and the second gives the shapes back what the first took.
+    for step in range(16):
+        at_rest = {i: mesh.vertices[i].co.copy() for i in near | {j for i in near for j in beside[i]}}
+        for i in sorted(plain):
+            middle = sum((at_rest[j] for j in sorted(beside[i])), Vector((0, 0, 0))) / len(beside[i])
+            mesh.vertices[i].co = at_rest[i].lerp(middle, 0.5 if step % 2 == 0 else -0.53)
+    # Down the middle, where the two thighs met one another, the groove is filled besides: steps toward the
+    # middle only, the stronger the nearer the middle. A deep, sharp cleft there takes the shadow of the one
+    # side and shows it as a dark wedge.
+    cleft = 0.035
+    for _ in range(10):
+        at_rest = {i: mesh.vertices[i].co.copy() for i in near | {j for i in near for j in beside[i]}}
+        for i in sorted(plain):
+            if abs(at_rest[i].x) < cleft:
+                middle = sum((at_rest[j] for j in sorted(beside[i])), Vector((0, 0, 0))) / len(beside[i])
+                mesh.vertices[i].co = at_rest[i].lerp(middle, 0.6 * (1 - abs(at_rest[i].x) / cleft))
+    follows = {i: {g.group: g.weight for g in mesh.vertices[i].groups} for i in near | {j for i in near for j in beside[i]}}
+    for _ in range(14):
+        eased = {}
+        for i in sorted(near):
+            share = {group: weight / 2 for group, weight in follows[i].items()}
+            for j in sorted(beside[i]):
+                for group, weight in follows[j].items():
+                    share[group] = share.get(group, 0.0) + weight / (2 * len(beside[i]))
+            eased[i] = share
+        follows.update(eased)
+    for i in sorted(near):
+        kept = dict(sorted(follows[i].items(), key=lambda item: (-item[1], item[0]))[:4])
+        whole = sum(kept.values())
+        for group in made.vertex_groups:
+            if group.index in kept:
+                group.add([i], kept[group.index] / whole, "REPLACE")
+            else:
+                group.remove([i])
+    for polygon in mesh.polygons:
+        polygon.use_smooth = True
+
+
 def bike() -> None:
     part = Part()
     lean = (Vector(at(HEAD_TOP)) - Vector(at(HEAD_LOW))).normalized()
@@ -439,8 +549,8 @@ def arm(side: int) -> tuple[Vector, Vector, Vector]:
 
 
 # The spine from the hips to the neck's root, and the body's girth at each of its points.
-SPINE: list[Side] = [(-0.262, 1.065), (-0.225, 1.115), (-0.17, 1.175), (-0.1, 1.245), (-0.02, 1.32), (0.07, 1.39), (0.15, 1.445), (0.2, 1.482), (0.225, 1.502), (0.245, 1.52)]
-GIRTH = [(0.118, 0.085), (0.158, 0.118), (0.156, 0.118), (0.146, 0.108), (0.15, 0.11), (0.166, 0.116), (0.186, 0.112), (0.172, 0.09), (0.095, 0.066), (0.064, 0.062)]
+SPINE: list[Side] = [(-0.238, 1.094), (-0.225, 1.115), (-0.17, 1.175), (-0.1, 1.245), (-0.02, 1.32), (0.07, 1.39), (0.15, 1.445), (0.2, 1.482), (0.225, 1.502), (0.245, 1.52)]
+GIRTH = [(0.06, 0.045), (0.122, 0.088), (0.148, 0.11), (0.146, 0.108), (0.15, 0.11), (0.166, 0.116), (0.186, 0.112), (0.172, 0.09), (0.095, 0.066), (0.064, 0.062)]
 NECK: list[Side] = [(0.225, 1.5), (0.275, 1.548), (0.31, 1.588)]
 # The legs are modelled, and their bones rest, as the right leg is with the cranks this far on from the top:
 # the knee is then bent midway between its most and its least, and no turn of the cranks pulls the skin far.
@@ -470,7 +580,8 @@ def hung(start: Vector, end: Vector) -> Matrix:
 
 def bones() -> list[tuple[str, Vector, Vector, str | None]]:
     """The skeleton: a bone's name, where it starts and ends at rest, and the bone it hangs from. The names
-    and the rest are the app's to know (riderParts.ts): it moves the legs' bones, and the rest stay."""
+    and the rest are the app's to know (riderParts.ts): it turns the legs' bones with the cranks, and the
+    hips', the back's, the neck's and the arms' as the rider stands out of the saddle."""
     out: list[tuple[str, Vector, Vector, str | None]] = [
         ("pelvis", at(HIP), at(SPINE[2]), None),
         ("spine", at(SPINE[2]), at(SPINE[5]), "pelvis"),
@@ -503,7 +614,10 @@ def body() -> None:
         return TRIM if stretch > 7 else KIT
 
     back: list[Skin] = [{"pelvis": 1}, {"pelvis": 1}, {"pelvis": 1, "spine": 1}, {"spine": 1}, {"spine": 1}, {"spine": 1, "chest": 1}, {"chest": 1}, {"chest": 1}, {"chest": 1, "neck": 1}, {"neck": 1}]
+    trunk = len(part.verts)
     part.tube([at(p) for p in SPINE], GIRTH, jersey, sides=20, skin=back)
+    joined = [range(trunk, len(part.verts))]
+    limbs: list[range] = []
     # The neck, and the head: a skull with a jaw under its front.
     part.tube([at(p) for p in NECK], [(0.05, 0.052), (0.045, 0.047), (0.045, 0.05)], SKIN, sides=10, caps="none", skin=[{"neck": 1}, {"neck": 1, "head": 1}, {"head": 1}])
     head: Skin = {"head": 1}
@@ -543,7 +657,18 @@ def body() -> None:
         s, e, h = arm(side)
         hem = s.lerp(e, 0.62)
         part.tube([s, s.lerp(e, 0.3), s.lerp(e, 0.54), hem], [(0.06, 0.064), (0.053, 0.056), (0.049, 0.051), (0.048, 0.05)], [KIT, KIT, TRIM], sides=12, skin=[{"chest": 1, upper: 1}, {upper: 1}, {upper: 1}, {upper: 1}])
-        part.tube([hem, s.lerp(e, 0.85), e, e.lerp(h, 0.3), e.lerp(h, 0.75), h], [0.044, 0.041, 0.04, 0.043, 0.034, 0.029], SKIN, sides=12, skin=[{upper: 1}, {upper: 3, fore: 1}, {upper: 1, fore: 1}, {upper: 1, fore: 3}, {fore: 1}, {fore: 1, fist: 1}])
+        # The elbow, as the knee: the arm's line curves through it, and the rings go over from the one bone
+        # to the other by degrees, so an arm bent further has no corner.
+        above, below = e + (s - e).normalized() * 0.06, e + (h - e).normalized() * 0.06
+        shares = (0.08, 0.29, 0.5, 0.71, 0.92)
+        elbow = [(1 - u) ** 2 * above + 2 * u * (1 - u) * e + u * u * below for u in shares]
+        part.tube(
+            [hem, *elbow, e.lerp(h, 0.42), e.lerp(h, 0.75), h],
+            [0.044, 0.0415, 0.041, 0.0405, 0.0415, 0.0425, 0.042, 0.034, 0.029],
+            SKIN,
+            sides=12,
+            skin=[{upper: 1}, *({upper: 1 - u, fore: u} for u in shares), {fore: 1}, {fore: 1}, {fore: 1, fist: 1}],
+        )
         # The glove: the hand closed round the hood.
         part.ball(at((hand_down[0] + 0.018, hand_down[1] - 0.012), side * HAND_OUT), (0.034, 0.048, 0.036), BLACK, around=12, rings=8, skin={fist: 1})
         part.tube([at((hand_down[0] + 0.02, hand_down[1] - 0.02), side * (HAND_OUT - 0.02)), at((hand_down[0] + 0.05, hand_down[1] - 0.045), side * (HAND_OUT - 0.012))], 0.013, BLACK, sides=6, skin={fist: 1})
@@ -554,32 +679,39 @@ def body() -> None:
         hip, knee, ankle, pitch = leg(REST, side)
         # The thigh: fullest a quarter down, the muscle to the front; shorts to three quarters. A ring is how far
         # down the thigh it is (a share of it), how far to the front, and its girth.
-        upper = [(0.0, 0.0, (0.082, 0.09)), (0.12, 0.006, (0.084, 0.095)), (0.3, 0.012, (0.08, 0.092)), (0.5, 0.012, (0.071, 0.082)), (0.7, 0.008, (0.062, 0.07)), (0.745, 0.007, (0.061, 0.068)), (0.76, 0.006, (0.057, 0.064))]
+        upper = [(0.0, -0.012, (0.08, 0.09)), (0.05, -0.013, (0.09, 0.103)), (0.13, -0.01, (0.094, 0.109)), (0.3, 0.002, (0.085, 0.098)), (0.5, 0.005, (0.075, 0.084)), (0.7, 0.004, (0.067, 0.073)), (0.745, 0.004, (0.066, 0.071))]
         # The hip's ball moves with the hips as much as with the thigh.
-        upper_skin: list[Skin] = [{"pelvis": 1, thigh: 1}, {"pelvis": 1, thigh: 4}] + [{thigh: 1}] * 5
+        upper_skin: list[Skin] = [{"pelvis": 2, thigh: 1}, {"pelvis": 1, thigh: 1}, {"pelvis": 1, thigh: 2}, {"pelvis": 1, thigh: 6}] + [{thigh: 1}] * 3
         # The knee: the leg's line does not turn a corner in it but curves from a hand above it to a hand under,
         # so its rings fan round the bend. It curves gently: bent more sharply than the leg is thick behind
         # it, the rings would cut one another there and the skin fold. The kneecap is the rings' own front,
         # drawn fuller. Ring by ring the skin passes from the thigh's bone to the shin's.
-        reach = 0.09
+        reach = 0.1
+        # The curve is drawn only part of the way in from the bones' own corner: all the way in, a leg put
+        # straight has a bump above the knee and a hollow under it, where the curve was.
+        tuck = 0.55
         above = knee + (hip - knee).normalized() * reach
         under = knee + (ankle - knee).normalized() * reach
         bend, bend_girth, bend_skin, cap = [], [], [], []
         for step, shin_share in enumerate((0.04, 0.16, 0.32, 0.5, 0.68, 0.84, 0.96)):
             u = step / 6
-            bend.append(above * (1 - u) ** 2 + knee * (2 * u * (1 - u)) + under * u**2)
-            bend_girth.append((0.055 + (0.051 - 0.055) * u + 0.002 * math.sin(math.pi * u), 0.06 + (0.057 - 0.06) * u))
+            curved = above * (1 - u) ** 2 + knee * (2 * u * (1 - u)) + under * u**2
+            straight = above.lerp(knee, 2 * u) if u < 0.5 else knee.lerp(under, 2 * u - 1)
+            bend.append(straight.lerp(curved, tuck))
+            bend_girth.append((0.0645 + (0.051 - 0.0645) * u, 0.069 + (0.057 - 0.069) * u))
             bend_skin.append({thigh: 1 - shin_share, shin: shin_share})
-            cap.append(0.3 * math.sin(math.pi * u) ** 2)
+            cap.append(0.1 * math.sin(math.pi * u) ** 2)
         # The shin: the calf behind it, fullest a third down and drawn in sharply to the heel's cord; the sock
         # over the ankle. A ring is how far down the shin, how far to the front (the calf is behind), its girth.
-        lower = [(0.24, -0.02, (0.053, 0.064)), (0.32, -0.027, (0.055, 0.07)), (0.4, -0.026, (0.053, 0.067)), (0.48, -0.018, (0.047, 0.056)), (0.57, -0.01, (0.041, 0.047)), (0.69, -0.004, (0.036, 0.04)), (0.7, -0.004, (0.038, 0.042)), (0.85, 0.0, (0.034, 0.038)), (1.0, 0.0, (0.033, 0.037))]
+        lower = [(0.275, -0.007, (0.052, 0.059)), (0.34, -0.015, (0.054, 0.063)), (0.4, -0.018, (0.052, 0.062)), (0.48, -0.013, (0.047, 0.054)), (0.57, -0.01, (0.041, 0.047)), (0.69, -0.004, (0.036, 0.04)), (0.7, -0.004, (0.038, 0.042)), (0.85, 0.0, (0.034, 0.038)), (1.0, 0.0, (0.033, 0.037))]
         lower_skin: list[Skin] = [{shin: 1}] * 8 + [{shin: 1, foot: 1}]
-        path = [hung(hip, knee) @ Vector((0, fore_, -share)) for share, fore_, _ in upper] + bend + [hung(knee, ankle) @ Vector((0, fore_, -share)) for share, fore_, _ in lower]
+        path = [hung(hip, knee) @ Vector((-side * max(0.0, 0.024 - 0.08 * share), fore_, -share)) for share, fore_, _ in upper] + bend + [hung(knee, ankle) @ Vector((0, fore_, -share)) for share, fore_, _ in lower]
         girth = [g for _, _, g in upper] + bend_girth + [g for _, _, g in lower]
         # Bib shorts to three quarters down the thigh, their hem darker; skin to the sock.
-        wears = [BIBS] * 4 + [TRIM] + [SKIN] * (len(path) - 9) + [WHITE] * 3
+        wears = [BIBS] * 5 + [TRIM] + [SKIN] * (len(path) - 10) + [WHITE] * 3
+        limb = len(part.verts)
         part.tube(path, girth, wears, sides=16, skin=upper_skin + bend_skin + lower_skin, fuller=[0.0] * len(upper) + cap + [0.0] * len(lower))
+        limbs.append(range(limb, len(part.verts)))
 
         # The foot in its shoe, drawn lying flat with the ankle at the origin and the pedal's axle under the
         # ball of the foot: how far forward, how wide, the sole and the top.
@@ -599,6 +731,7 @@ def body() -> None:
         part.tube([Vector((0, -0.004, 0.03)), Vector((0, 0, -0.01))], [(0.033, 0.037), (0.03, 0.034)], WHITE, sides=12, caps="none", skin={foot: 1})
         part.moved(first, Matrix.Translation(ankle) @ Matrix.Rotation(-pitch, 4, "X"))
     made = part.add("body")
+    weld(made, joined, limbs)
 
     # The skeleton, and the body hung on it.
     data = bpy.data.armatures.new("skeleton")
