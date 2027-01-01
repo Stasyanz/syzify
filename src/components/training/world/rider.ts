@@ -83,6 +83,19 @@ export function stands(stood: boolean, grade: number, rpm: number | null | undef
   return stood ? grade > SIT.grade && rpm < SIT.rpm : grade >= STAND.grade && rpm < STAND.rpm;
 }
 
+/** A sprint (#562): the power this many times the FTP with the legs this quick, and no longer one when the
+ * power has fallen to the second: a sprinter's power jumps about from one second to the next. The legs
+ * must be quick to begin one, or a grind up a wall would pass for it; and it is let go of well over the FTP,
+ * or the first push of a long hard effort would have all of it ridden as a sprint. */
+const SPRINT = { from: 1.5, rpm: 90, till: 1.3 };
+
+/** Whether the rider sprints, having `sprinted` or not till now; `effort` is the power as a share of the
+ * FTP. One who is not pedalling does not, nor one whose power, FTP or cadence is not known. */
+export function sprints(sprinted: boolean, effort: number | null | undefined, rpm: number | null | undefined, speedKmh: number): boolean {
+  if (speedKmh < STANDING_KMH || !rpm || effort == null) return false;
+  return sprinted ? effort > SPRINT.till : effort >= SPRINT.from && rpm >= SPRINT.rpm;
+}
+
 /** Where a pedal's axle is, the crank `angle` on from the top and going
  * forward over it. */
 export function pedalAt(angle: number): Side {
@@ -189,9 +202,10 @@ export interface RiderModel {
   group: Group;
   /** Set the cranks `crank` radians on from the top, and the wheels as
    * after `rolled` metres of road. `up` is how far out of the saddle the
-   * rider stands, 0…1 (#562): the modelled rider's; the figure that stands
-   * in for it sits. */
-  pose(crank: number, rolled: number, up?: number): void;
+   * rider stands, 0…1 (#562), and `low` how far into a sprint they are,
+   * low over the bars with the hands in the drops: the modelled rider's;
+   * the figure that stands in for it sits. */
+  pose(crank: number, rolled: number, up?: number, low?: number): void;
   dispose(): void;
 }
 

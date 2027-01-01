@@ -20,7 +20,10 @@ vi.mock("../../lib/tauri", () => ({
 /** The zone lists the panel was given, one a render. */
 const seen = vi.hoisted(() => ({ zones: [] as unknown[] }));
 vi.mock("./useSimTrack", () => ({ useSimTrack: () => ({ track: asked.track, error: null }) }));
-vi.mock("./RideMap", () => ({ RideMap: ({ fill, cadence }: { fill?: boolean; cadence?: number | null }) => <div data-testid="ride-map" data-fill={String(fill)} data-cadence={String(cadence)} /> }));
+vi.mock("./RideMap", () => ({ RideMap: ({ fill, cadence, effort }: { fill?: boolean; cadence?: number | null; effort?: number | null }) => (
+    <div data-testid="ride-map" data-fill={String(fill)} data-cadence={String(cadence)} data-effort={String(effort)} />
+  ),
+}));
 vi.mock("./MainData", () => ({
   MainData: ({ live, sim, ftp, weightKg, hrZones }: { live: TrainingLive; sim: SimLive; ftp: number | null; weightKg: number | null; hrZones: TimeInZone[] }) => {
     seen.zones.push(hrZones);
@@ -80,10 +83,13 @@ describe("RideFullscreen (#408)", () => {
     expect(map.dataset.fill).toBe("true");
     // The world's rider pedals at the rider's cadence.
     expect(map.dataset.cadence).toBe("88");
+    // And sprints by their power as a share of the FTP: not known until the FTP has come.
+    expect(map.dataset.effort).toBe("null");
     // Until the FTP and the weight have come, without them.
     expect(screen.getByTestId("main-data").dataset).toMatchObject({ watts: "210", at: "300", ftp: "null", weight: "null", zones: "[]" });
     await vi.waitFor(() => expect(screen.getByTestId("main-data").dataset).toMatchObject({ ftp: "250", weight: "70" }));
     expect(screen.getByTestId("peaks").dataset).toMatchObject({ peaks: "[300,220,null,null,null]", ftp: "250" });
+    expect(map.dataset.effort).toBe("0.84");
     // Laid over the map, they leave the map's buttons to be clicked; the map is under them all.
     const over = screen.getByTestId("main-data").closest(".pointer-events-none")!;
     expect(over.contains(screen.getByTestId("peaks"))).toBe(true);

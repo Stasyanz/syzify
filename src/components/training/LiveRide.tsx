@@ -6,7 +6,7 @@ import { errorText } from "../../lib/errors";
 import { formatDistance, formatDuration, formatHR, formatPower, formatSpeed, formatWhole } from "../../lib/format";
 import { formatPercent, useT } from "../../lib/i18n";
 import { windowFullscreen } from "../../lib/windowFullscreen";
-import { canBegin, offersRoute, powerZone, splitUnit } from "../../lib/training";
+import { canBegin, effortOf, offersRoute, powerZone, splitUnit } from "../../lib/training";
 import { confirmDialog } from "../../stores/confirmStore";
 import type { TrainingLive } from "../../lib/types";
 import { useFinished } from "./useFinished";
@@ -248,7 +248,7 @@ export function LiveRide({ live }: { live: TrainingLive }) {
   // Before the ride the page has the route's picker, above all this.
   const panels = !ending && (
     <>
-      {live.sim != null && <SimPanel sim={live.sim} cadence={live.cadence_rpm} />}
+      {live.sim != null && <SimPanel sim={live.sim} cadence={live.cadence_rpm} effort={effortOf(live.watts, ftp ?? null)} />}
       {live.sim == null && <ErgPanel live={live} ftp={ftp ?? null} />}
       {live.sim == null && (live.workout == null || live.workout.done) && <WorkoutPicker ftp={ftp ?? null} />}
       {!pairing && offersRoute(live) && <CoursePicker pairing={false} />}

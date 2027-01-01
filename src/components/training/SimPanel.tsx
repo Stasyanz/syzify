@@ -24,7 +24,7 @@ const VIEW_BUTTON = "px-2 py-1 rounded-field border border-border-2 text-xs hove
 /** The course under way (#366): where the rider is on the map and the
  * profile, the grade, the speed and what is left, the trainer's
  * difficulty, and the virtual gears (#384). */
-export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's cadence, rpm, for the map's rider. */ cadence?: number | null }) {
+export function SimPanel({ sim, cadence, effort }: { sim: SimLive; /** The rider's cadence, rpm, and their power as a share of the FTP, for the map's rider. */ cadence?: number | null; effort?: number | null }) {
   const t = useT();
   const course = useSimCourseStore((s) => s.course);
   const view3d = useRideViewStore((s) => s.view3d);
@@ -143,7 +143,7 @@ export function SimPanel({ sim, cadence }: { sim: SimLive; /** The rider's caden
             )}
           </div>
           {/* One map at a time: full screen has its own. */}
-          {!fullscreen && <RideMap sim={sim} course={course} cadence={cadence} />}
+          {!fullscreen && <RideMap sim={sim} course={course} cadence={cadence} effort={effort} />}
           <span className="text-xs text-muted">{t(simulated ? "training.view.keysFlat" : view3d && world ? "training.view.keysWorld" : "training.view.keys")}</span>
           <CourseProfile points={course.preview.points} window={course} at={at} label={t("training.course.profile")} />
         </>

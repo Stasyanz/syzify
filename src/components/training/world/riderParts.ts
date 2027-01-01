@@ -176,7 +176,7 @@ export const HEAD_KEPT = 0.7;
 /** The hips are this much more upright then, radians: more than the back, which bends forward over them to the bars. */
 export const HIPS_UP = 0.15;
 /** The hips rise and sink this far with each push on a pedal, metres. */
-const BOB = 0.004;
+export const BOB = 0.004;
 /** The bike rocks this far to a side under a rider out of the saddle,
  * radians: away from the pedal that is pushed down. */
 export const ROCK = 0.05;
@@ -186,10 +186,25 @@ export const BODY_STAYS = 0.8;
  * its arm pulling on the bars, and the other arm reaches. */
 export const PULL = 0.08;
 
+/** The sprint (#562): out of the saddle too, but low. Where the hips are then: ahead of the saddle and
+ * hardly higher than on it. */
+export const HIP_LOW: Side = [-0.1, 1.115];
+/** The hips are tipped this much forward then, radians, and the back this much lower over the bars. */
+export const HIPS_LOW = -0.1;
+export const BACK_LOW = -0.24;
+/** The bike is thrown this far to a side under a sprinting rider, radians, and the shoulders turn this far. */
+export const ROCK_LOW = 0.085;
+export const PULL_LOW = 0.06;
+/** The head is this much lower then, radians: the eyes stay on the road ahead, from under the brow. */
+export const HEAD_LOW = -0.08;
+/** The hands are in the drops then: this far from where they rest on the hoods, forward, up and out. */
+export const DROPS = { forward: -0.063, up: -0.182, out: 0.01 };
+
 const RIGHT = new Vector3(1, 0, 0);
 const UPRIGHT = new Vector3(0, 1, 0);
 const BEHIND = new Vector3(0, 0, 1);
 const STILL = new Quaternion();
+const held = new Quaternion();
 const local = new Matrix4();
 const under = new Matrix4();
 const turn = new Quaternion();
@@ -318,6 +333,11 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
       foreRest: new Vector3().subVectors(hand.home, fore.home).normalize(),
       /** The elbow bends to the side it rests on: off the line from the shoulder to the hand. */
       toward: bendOff(upper.home, fore.home, hand.home),
+      /** Where the hand is in the drops. */
+      drops: new Vector3(letter === "R" ? DROPS.out : -DROPS.out, DROPS.up, -DROPS.forward).add(hand.home),
+      grip: new Vector3(),
+      /** How the hand is turned in the drops, from how it rests on the hoods. */
+      dropsTurn: new Quaternion(),
       shoulder: new Vector3(),
       elbow: new Vector3(),
       upperAt: new Matrix4(),
@@ -345,36 +365,47 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
     };
   });
 
-  const pose = (crank: number, rolled: number, raised = 0) => {
-    const up = Math.min(1, Math.max(0, raised));
+  const pose = (crank: number, rolled: number, raised = 0, lowered = 0) => {
+    // The sprint takes of the climber's stance what it is itself: the two are shares of one rider.
+    const low = Math.min(1, Math.max(0, lowered));
+    const up = Math.min(1, Math.max(0, raised)) * (1 - low);
     // The top of a wheel that rolls forward goes forward, to −z; so does a crank over the top.
     for (const wheel of wheels) wheel.rotation.x = -rolled / WHEEL;
     cranks.rotation.x = -crank;
     // Out of the saddle the bike rocks under the rider, away from the pedal pushed down (the right one's side
     // comes up as it goes down ahead); the hips are over the bracket, rising and sinking with each push, and
     // the back more upright about them.
-    const rock = up * ROCK * Math.sin(crank);
+    const rock = (up * ROCK + low * ROCK_LOW) * Math.sin(crank);
     group.rotation.z = rock;
     // The body does not go all the way with the bike: it is leant back about the line the wheels stand on.
     const back = -BODY_STAYS * rock;
-    const hip: Side = [HIP[0] + (HIP_UP[0] - HIP[0]) * up, HIP[1] + (HIP_UP[1] - HIP[1]) * up - BOB * up * Math.cos(2 * crank)];
-    lean.setFromAxisAngle(BEHIND, back).multiply(by.setFromAxisAngle(RIGHT, HIPS_UP * up));
+    const hip: Side = [
+      HIP[0] + (HIP_UP[0] - HIP[0]) * up + (HIP_LOW[0] - HIP[0]) * low,
+      HIP[1] + (HIP_UP[1] - HIP[1]) * up + (HIP_LOW[1] - HIP[1]) * low - BOB * (up + low) * Math.cos(2 * crank),
+    ];
+    lean.setFromAxisAngle(BEHIND, back).multiply(by.setFromAxisAngle(RIGHT, HIPS_UP * up + HIPS_LOW * low));
     turned(hips, hips.hung, placed(from, hip, 0).applyAxisAngle(BEHIND, back), lean, hipsAt);
     moved.multiplyMatrices(hipsAt, hipsRested);
     // The shoulders turn over hips that do not: the arm on the side of the pedal pushed down pulls.
-    by.setFromAxisAngle(UPRIGHT, -PULL * up * Math.sin(crank)).multiply(lean.setFromAxisAngle(BEHIND, back)).multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up));
+    by.setFromAxisAngle(UPRIGHT, -(PULL * up + PULL_LOW * low) * Math.sin(crank))
+      .multiply(lean.setFromAxisAngle(BEHIND, back))
+      .multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up + BACK_LOW * low));
     turned(spine, hipsAt, from.copy(spine.home).applyMatrix4(moved), by, spineAt);
     carried.multiplyMatrices(spineAt, spineRested);
     // The head keeps level and looking down the road: the neck takes back all of the bike's rocking, and most
     // of what the back was raised by.
-    turned(neck, under.multiplyMatrices(carried, neck.hung), from.copy(neck.home).applyMatrix4(carried), by.setFromAxisAngle(BEHIND, -rock).multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up * (1 - HEAD_KEPT))), spare);
+    turned(neck, under.multiplyMatrices(carried, neck.hung), from.copy(neck.home).applyMatrix4(carried), by.setFromAxisAngle(BEHIND, -rock).multiply(turn.setFromAxisAngle(RIGHT, BACK_UP * up * (1 - HEAD_KEPT) + HEAD_LOW * low)), spare);
     for (const arm of arms) {
-      // The hand stays on the bars, where it rests; the shoulder went with the back; the elbow bends between.
+      // The hand stays on the bars: on the hoods, where it rests, or in the drops for a sprint; the shoulder
+      // went with the back; the elbow bends between.
+      arm.grip.lerpVectors(arm.hand.home, arm.drops, low);
       arm.shoulder.copy(arm.upper.home).applyMatrix4(carried);
-      bendAt(arm.elbow, arm.shoulder, arm.hand.home, arm.upper.home.distanceTo(arm.fore.home), arm.fore.home.distanceTo(arm.hand.home), arm.toward);
+      bendAt(arm.elbow, arm.shoulder, arm.grip, arm.upper.home.distanceTo(arm.fore.home), arm.fore.home.distanceTo(arm.hand.home), arm.toward);
       turned(arm.upper, under.multiplyMatrices(carried, arm.upper.hung), arm.shoulder, by.setFromUnitVectors(arm.upperRest, way.subVectors(arm.elbow, arm.shoulder).normalize()), arm.upperAt);
-      turned(arm.fore, arm.upperAt, arm.elbow, by.setFromUnitVectors(arm.foreRest, way.subVectors(arm.hand.home, arm.elbow).normalize()), arm.foreAt);
-      turned(arm.hand, arm.foreAt, arm.hand.home, STILL, spare);
+      turned(arm.fore, arm.upperAt, arm.elbow, by.setFromUnitVectors(arm.foreRest, way.subVectors(arm.grip, arm.elbow).normalize()), arm.foreAt);
+      // On the hoods the hand is turned as it rests; in the drops it has come round, and is held so: a hand
+      // that went on turning with the forearm would twist on the bar with every push.
+      turned(arm.hand, arm.foreAt, arm.grip, held.slerpQuaternions(STILL, arm.dropsTurn, low), spare);
     }
     for (const leg of legs) {
       // The right crank leads; the left is half a turn on.
@@ -405,6 +436,9 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
       turned(leg.foot, leg.shinAt, from, leg.by.setFromAxisAngle(RIGHT, restPitch - pitch), leg.footAt);
     }
   };
+  // The hand comes round into the drops as the forearm does, in a sprint with neither pedal pushed.
+  pose(0, 0, 0, 1);
+  for (const arm of arms) arm.dropsTurn.setFromRotationMatrix(arm.foreAt).multiply(held.copy(arm.fore.rest).invert());
   pose(0, 0);
 
   return {

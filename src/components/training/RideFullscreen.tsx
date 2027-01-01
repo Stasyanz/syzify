@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n";
 import { api } from "../../lib/tauri";
+import { effortOf } from "../../lib/training";
 import type { PluginDeviceLive, SimLive, TimeInZone, TrainingLive } from "../../lib/types";
 import { useRideViewStore } from "../../stores/rideViewStore";
 import { useSimCourseStore, type RiddenCourse } from "../../stores/simCourseStore";
@@ -167,7 +168,7 @@ export function RideFullscreen({ live }: { live: TrainingLive }) {
       tabIndex={-1}
       data-ride-fullscreen=""
     >
-      {course && sim && <RideMap sim={sim} course={course} fill cadence={live.cadence_rpm} />}
+      {course && sim && <RideMap sim={sim} course={course} fill cadence={live.cadence_rpm} effort={effortOf(live.watts, ftp)} />}
       <div className="absolute inset-x-4 top-4 grid grid-cols-[14rem_minmax(0,1fr)_14rem] items-start gap-4 pointer-events-none">
         <PowerPeaks peakW={live.peak_w} ftp={ftp} />
         <div className="flex min-w-0 flex-col items-center gap-3">

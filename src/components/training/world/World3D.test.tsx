@@ -1592,6 +1592,50 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   expect(freed).toBe(2);
 });
 
+it("has the rider sprint as the power jumps over the FTP: the hands in the drops, its picture in the road with it, and back on the hoods as the power falls (#562)", async () => {
+  const bytes = await builtModels("rider.glb");
+  h.riderUrl = "/assets/rider.glb";
+  builds(fakeWorld());
+  const mine = vi.fn(async (_url: string) => bytes);
+  const riding = (effort: number | null, cadence_rpm: number | null = 100) => <World3D points={points} window={span} rider={{ distance_m: 50, speed_kmh: 20, cadence_rpm, effort }} onFail={() => {}} fetchModels={mine} />;
+  const view = render(riding(1));
+  await settle();
+  await step(16);
+  await vi.waitFor(() => expect(bike().getObjectByName("hand_R")).toBeDefined());
+  // How high the right hand is over the road, in the bike's own space.
+  const handHigh = (of: Object3D = bike()) => of.worldToLocal(of.getObjectByName("hand_R")!.getWorldPosition(new Vector3())).y;
+  const wait = async (seconds: number) => {
+    for (let i = 0; i < seconds * 10; i++) await step(100);
+  };
+  await wait(1);
+  const hoods = handHigh();
+  // Half as much again as the FTP: down into the drops, over frames.
+  view.rerender(riding(1.6));
+  await step(100);
+  await step(100);
+  const going = hoods - handHigh();
+  await wait(2);
+  expect(hoods - handHigh()).toBeGreaterThan(0.15);
+  expect(going).toBeGreaterThan((hoods - handHigh()) * 0.35);
+  expect(going).toBeLessThan((hoods - handHigh()) * 0.7);
+  expect(handHigh(glass())).toBeCloseTo(handHigh(), 9);
+  // A little less and still sprinting; well under, and the hands are back on the hoods.
+  view.rerender(riding(1.4));
+  await wait(2);
+  expect(hoods - handHigh()).toBeGreaterThan(0.15);
+  view.rerender(riding(1.1));
+  await wait(3);
+  expect(Math.abs(hoods - handHigh())).toBeLessThan(0.005);
+  // With the power or the cadence not known there is no sprint to see.
+  view.rerender(riding(null));
+  await wait(2);
+  expect(Math.abs(hoods - handHigh())).toBeLessThan(0.005);
+  view.rerender(riding(2, null));
+  await wait(2);
+  expect(Math.abs(hoods - handHigh())).toBeLessThan(0.005);
+  view.unmount();
+});
+
 it("stands the rider out of the saddle on a steep climb at a low cadence, its picture in the road with it, and seats them as the legs quicken (#562)", async () => {
   const bytes = await builtModels("rider.glb");
   h.riderUrl = "/assets/rider.glb";

@@ -33,7 +33,7 @@ import type { PlacesFetch } from "./places";
 import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "./camera";
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
-import { RISE_RATE, bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung, stands } from "./rider";
+import { RISE_RATE, bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprints, sprung, stands } from "./rider";
 import { letGoOf, modelledRider, readRider } from "./riderParts";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
@@ -151,7 +151,14 @@ export interface FlightReport {
 export interface World3DProps {
   points: CourseSample[];
   window: { start: number; finish: number };
-  rider: { distance_m: number; speed_kmh: number; /** Null or left out where no sensor tells it. */ cadence_rpm?: number | null };
+  rider: {
+    distance_m: number;
+    speed_kmh: number;
+    /** Null or left out where no sensor tells it. */
+    cadence_rpm?: number | null;
+    /** The power as a share of the FTP; null or left out where either is not known. */
+    effort?: number | null;
+  };
   /** The whole screen, edge to edge; else a card on a page. */
   fill?: boolean;
   /** It cannot be drawn here (no WebGL), and why. */
@@ -210,13 +217,13 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
   // The time of day and the weather change the light and not the world: read every frame.
   const time = useRef({ daytime, weather, clock });
   time.current = { daytime, weather, clock };
-  const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: performance.now() });
+  const report = useRef({ distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, effort: rider.effort, at: performance.now() });
   useEffect(() => {
-    // The cadence comes four times a second, the place once: a new cadence
+    // The cadence and the power come four times a second, the place once: a new one of those
     // alone is no new report of the place, and does not start its clock again.
     const same = report.current.distance === rider.distance_m && report.current.speed === rider.speed_kmh;
-    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, at: same ? report.current.at : performance.now() };
-  }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm]);
+    report.current = { distance: rider.distance_m, speed: rider.speed_kmh, cadence: rider.cadence_rpm, effort: rider.effort, at: same ? report.current.at : performance.now() };
+  }, [rider.distance_m, rider.speed_kmh, rider.cadence_rpm, rider.effort]);
 
   // The camera's keys (#482) are the view's and not a world's: a world built anew for another style finds the
   // camera where it was. And its wheel (#551), a mouse's or two fingers' on a touchpad: full screen it moves the
@@ -496,9 +503,11 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
     let camY: number | null = null;
     let shown: Followed | null = null;
     let crank = 0;
-    // Out of the saddle (#562), and how far on the way there.
+    // Out of the saddle (#562), and how far on the way there; and the same of a sprint.
     let stood = false;
     let up = 0;
+    let sprinted = false;
+    let low = 0;
     let tilt: { pitch: number; bank: { at: number; rate: number } } | null = null;
     let last = performance.now();
     let flight = 0;
@@ -593,8 +602,10 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
       crank += crankRate(flying ? undefined : report.current.cadence, speedKmh) * dt;
       stood = stands(stood, Math.tan(tilt.pitch), flying ? undefined : report.current.cadence, speedKmh);
       up = eased(up, stood ? 1 : 0, RISE_RATE, dt);
-      model.pose(crank, d - window.start, up);
-      twin.pose(crank, d - window.start, up);
+      sprinted = !flying && sprints(sprinted, report.current.effort, report.current.cadence, speedKmh);
+      low = eased(low, sprinted ? 1 : 0, RISE_RATE, dt);
+      model.pose(crank, d - window.start, up, low);
+      twin.pose(crank, d - window.start, up, low);
       // What of the road is under snow has no pools, and mirrors nothing.
       layMirror(glass, told, bike, road, d, here, damp, world.snow(d), drops, rainClock);
 

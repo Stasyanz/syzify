@@ -4,7 +4,7 @@ import { Bone, BufferGeometry, Color, Group, Mesh, Quaternion, SkinnedMesh, Vect
 import { expect, it, vi } from "vitest";
 import { builtModels, glb } from "../../../test/glb";
 import { CRANK, SHIN, THIGH, kneeAt, pedalAt, type Side } from "./rider";
-import { BACK_UP, BODY_STAYS, HEAD_KEPT, HIPS_UP, HIP_UP, KIT, MEASURES, PAINT, PARTS, PULL, ROCK, ankleAt, bendAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
+import { BACK_LOW, BACK_UP, BOB, BODY_STAYS, DROPS, HEAD_KEPT, HEAD_LOW, HIPS_LOW, HIPS_UP, HIP_LOW, HIP_UP, KIT, MEASURES, PAINT, PARTS, PULL, PULL_LOW, ROCK, ROCK_LOW, ankleAt, bendAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
 
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const built = async () => readRider(await builtModels("rider.glb"));
@@ -593,6 +593,118 @@ it("stands the rider out of the saddle: the hips over the bracket, the hands kep
     expect(inRider(name).at.distanceTo(seated[name].at)).toBeLessThan(1e-6);
     expect(inRider(name).turned.angleTo(seated[name].turned)).toBeLessThan(1e-3);
   }
+  model.dispose();
+});
+
+it("sprints: out of the saddle and low over the bars, the hands in the drops, the bike thrown further; and the sprint takes the climber's stance over (#562)", async () => {
+  const model = modelledRider(await built());
+  const body = part(model, "body") as SkinnedMesh;
+  const { HIP, PEDAL_OUT } = MEASURES;
+  const bone = (name: string) => body.skeleton.bones.find((b) => b.name === name)!;
+  const hung = body.skeleton.bones.filter((b) => b.parent instanceof Bone);
+  model.pose(0, 0);
+  const rests = hung.map((b) => b.position.clone());
+  // No bone leaves the bone it hangs from, on the way into the sprint or in it, or between it and the climber's stance.
+  for (const [up, low] of [[0, 0.5], [0, 1], [1, 0.5]]) {
+    for (let crank = 0; crank < 2 * Math.PI; crank += 0.25) {
+      model.pose(crank, 0, up, low);
+      hung.forEach((b, i) => expect(b.position.distanceTo(rests[i]), `${b.name} at ${crank}, ${up}, ${low}`).toBeLessThan(1e-6));
+    }
+  }
+  const road = (name: string) => bone(name).getWorldQuaternion(new Quaternion());
+  const inRider = (name: string) => {
+    const at = new Vector3();
+    const turned = new Quaternion();
+    model.group.matrixWorld.clone().invert().multiply(bone(name).matrixWorld).decompose(at, turned, new Vector3());
+    return { at, turned };
+  };
+  model.pose(0, 0);
+  model.group.updateMatrixWorld(true);
+  const names = ["pelvis", "spine", "head", ...["R", "L"].flatMap((s) => [`upper_arm_${s}`, `forearm_${s}`, `hand_${s}`])];
+  const seated = Object.fromEntries(names.map((name) => [name, { ...inRider(name), road: road(name) }]));
+  const about = (axis: [number, number, number], angle: number) => new Quaternion().setFromAxisAngle(new Vector3(...axis), angle);
+  const RIGHT: [number, number, number] = [1, 0, 0];
+  const grips: Record<string, Quaternion> = {};
+  for (let crank = 0; crank < 2 * Math.PI; crank += 0.25) {
+    model.pose(crank, 0, 0, 1);
+    model.group.updateMatrixWorld(true);
+    const push = Math.sin(crank);
+    // The bike is thrown further than a climber rocks it.
+    expect(ROCK_LOW).toBeGreaterThan(ROCK);
+    expect(model.group.rotation.z).toBeCloseTo(ROCK_LOW * push, 9);
+    const back = about([0, 0, 1], -BODY_STAYS * ROCK_LOW * push);
+    // The hips: off the saddle and forward of it, hardly higher; tipped forward.
+    const hips = inRider("pelvis");
+    const moved = hips.at.clone().sub(seated.pelvis.at);
+    expect(-moved.z).toBeGreaterThan(HIP_LOW[0] - HIP[0] - 0.03);
+    expect(-moved.z).toBeLessThan(HIP_LOW[0] - HIP[0] + 0.03);
+    expect(moved.y).toBeGreaterThan(HIP_LOW[1] - HIP[1] - 0.03);
+    expect(moved.y).toBeLessThan(HIP_LOW[1] - HIP[1] + 0.03);
+    // With neither pedal pushed they are at their lowest, and that is over the saddle, not on it.
+    if (crank === 0) expect(moved.y).toBeCloseTo(HIP_LOW[1] - HIP[1] - BOB, 4);
+    expect(HIP_LOW[1] - BOB).toBeGreaterThan(HIP[1] + 0.01);
+    expect(hips.turned.angleTo(back.clone().multiply(about(RIGHT, HIPS_LOW)).multiply(seated.pelvis.turned))).toBeLessThan(1e-3);
+    // The back: lower over the bars, its shoulders turning with the pedal pushed down.
+    expect(inRider("spine").turned.angleTo(about([0, 1, 0], -PULL_LOW * push).multiply(back).multiply(about(RIGHT, BACK_LOW)).multiply(seated.spine.turned))).toBeLessThan(1e-3);
+    // The head, on the road: level, and a little lower, not higher.
+    expect(road("head").angleTo(about(RIGHT, HEAD_LOW).multiply(seated.head.road))).toBeLessThan(1e-3);
+    expect(new Vector3(0, 0, -1).applyQuaternion(road("head").multiply(seated.head.road.clone().invert())).y).toBeCloseTo(Math.sin(HEAD_LOW), 4);
+    for (const [side, letter] of [[1, "R"], [-1, "L"]] as const) {
+      // The hands are in the drops: under the hoods and a little behind and outside them.
+      const hand = inRider(`hand_${letter}`);
+      const was = seated[`hand_${letter}`];
+      expect(hand.at.distanceTo(was.at.clone().add(new Vector3(side * DROPS.out, DROPS.up, -DROPS.forward)))).toBeLessThan(1e-6);
+      expect(hand.at.y).toBeLessThan(was.at.y - 0.15);
+      // Each has come round from how it lay on the hoods, and is held so on the bar: it does not twist
+      // there as the arm over it works.
+      expect(hand.turned.angleTo(was.turned)).toBeGreaterThan(0.2);
+      grips[letter] ??= hand.turned.clone();
+      expect(hand.turned.angleTo(grips[letter])).toBeLessThan(1e-3);
+      // How it is held: as it came round with the forearm, in a sprint with neither pedal pushed.
+      if (crank === 0) {
+        const round = (now: Quaternion, then: Quaternion) => now.clone().multiply(then.clone().invert());
+        expect(round(hand.turned, was.turned).angleTo(round(inRider(`forearm_${letter}`).turned, seated[`forearm_${letter}`].turned))).toBeLessThan(1e-3);
+      }
+      // The shoulders are down with the back, the elbows bent.
+      const shoulder = inRider(`upper_arm_${letter}`).at;
+      expect(shoulder.y).toBeLessThan(seated[`upper_arm_${letter}`].at.y - 0.05);
+      const long = seated[`upper_arm_${letter}`].at.distanceTo(seated[`forearm_${letter}`].at) + seated[`forearm_${letter}`].at.distanceTo(was.at);
+      expect(shoulder.distanceTo(hand.at) / long).toBeLessThan(0.97);
+      expect(shoulder.distanceTo(hand.at) / long).toBeGreaterThan(0.6);
+      // The feet are on their pedals.
+      const angle = side > 0 ? crank : crank + Math.PI;
+      const ankle = ankleAt(pedalAt(angle), footPitch(angle));
+      expect(inRider(`foot_${letter}`).at.distanceTo(new Vector3(side * PEDAL_OUT, ankle[1], -ankle[0]))).toBeLessThan(1e-6);
+    }
+  }
+  // The hips rise and sink with each push as a climber's do: highest as a pedal goes down ahead.
+  const hipsHigh = (crank: number) => {
+    model.pose(crank, 0, 0, 1);
+    model.group.updateMatrixWorld(true);
+    return inRider("pelvis").at.y;
+  };
+  expect(hipsHigh(Math.PI / 2) - hipsHigh(0)).toBeGreaterThan(0.003);
+  // Half way into the sprint the hands are half way down.
+  model.pose(1, 0, 0, 0.5);
+  model.group.updateMatrixWorld(true);
+  expect(inRider("hand_R").at.y).toBeCloseTo(seated.hand_R.at.y + DROPS.up / 2, 6);
+  // A sprint is all of the rider: the climber's stance has what the sprint leaves of them.
+  const all = () => [model.group.rotation.z, ...body.skeleton.bones.flatMap((b) => [...b.position.toArray(), ...b.quaternion.toArray()])];
+  const same = (a: number[], b: number[]) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i], 6));
+  model.pose(1, 0, 0, 1);
+  const sprint = all();
+  model.pose(1, 0, 1, 1);
+  same(all(), sprint);
+  model.pose(1, 0, 1, 0.5);
+  expect(model.group.rotation.z).toBeCloseTo(((ROCK + ROCK_LOW) / 2) * Math.sin(1), 9);
+  // Further into a sprint than in it there is nothing, nor less of one than none.
+  model.pose(1, 0, 0, 3);
+  same(all(), sprint);
+  model.pose(1, 0, 0);
+  const sat = all();
+  model.pose(1, 0, 0, -2);
+  same(all(), sat);
+  expect(Math.max(...sprint.map((v, i) => Math.abs(v - sat[i])))).toBeGreaterThan(0.01);
   model.dispose();
 });
 

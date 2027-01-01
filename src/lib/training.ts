@@ -10,6 +10,11 @@ export function powerZone(watts: number | null, ftp: number | null): number | nu
   return i < 0 ? 7 : i + 1;
 }
 
+/** The power as a share of the FTP: 1 is riding at it. Null without either. */
+export function effortOf(watts: number | null, ftp: number | null): number | null {
+  return watts == null || ftp == null || ftp <= 0 ? null : watts / ftp;
+}
+
 /** Riding a trainer needs the radios, which are on macOS and Linux (#359). */
 export function trainingSupported(userAgent: string = navigator.userAgent): boolean {
   return userAgent.includes("Mac") || userAgent.includes("Linux");

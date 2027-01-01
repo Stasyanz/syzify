@@ -2,7 +2,7 @@ import { Mesh, Vector3, type Object3D } from "three";
 import { expect, it } from "vitest";
 import type { CourseSample } from "../../../lib/types";
 import { frameAt, toLat, toLon } from "./geo";
-import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, leanQuick, pedalAt, riderModel, roadBend, roadPitch, sprung, stands, type Side } from "./rider";
+import { CRANK, MAX_BANK, SHIN, THIGH, USUAL_RPM, bankFor, crankRate, eased, kneeAt, leanQuick, pedalAt, riderModel, roadBend, roadPitch, sprints, sprung, stands, type Side } from "./rider";
 import { layRoad } from "./road";
 
 const f = frameAt(45, 7);
@@ -14,6 +14,24 @@ function course(points: [number, number, number][]): CourseSample[] {
   });
 }
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+it("has the rider sprint when the power is half as much again as the FTP, and till it has fallen well under that (#562)", () => {
+  expect(sprints(false, 1.5, 90, 45)).toBe(true);
+  expect(sprints(false, 1.49, 100, 45)).toBe(false);
+  // A grind is no sprint, whatever the power.
+  expect(sprints(false, 2, 89, 45)).toBe(false);
+  // Sprinting, they go on through a second of less, and as the legs slow: down to three tenths over the FTP.
+  expect(sprints(true, 1.31, 70, 45)).toBe(true);
+  expect(sprints(true, 1.3, 100, 45)).toBe(false);
+  // Not pedalling, stopped, or with the power, the FTP or the cadence not known: no sprint.
+  expect(sprints(true, 2, 0, 45)).toBe(false);
+  expect(sprints(true, 2, null, 45)).toBe(false);
+  expect(sprints(true, 2, undefined, 45)).toBe(false);
+  expect(sprints(true, 2, 100, 0.4)).toBe(false);
+  expect(sprints(false, 2, 100, 0.5)).toBe(true);
+  expect(sprints(true, null, 100, 45)).toBe(false);
+  expect(sprints(true, undefined, 100, 45)).toBe(false);
+});
 
 it("stands the rider out of the saddle on a steep climb at a low cadence, and seats them only when either has eased well past that (#562)", () => {
   // Steep and slow of leg: up. Either alone: seated.

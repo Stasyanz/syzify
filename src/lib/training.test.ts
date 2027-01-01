@@ -4,7 +4,7 @@ import { en } from "../locales/en";
 import { ru } from "../locales/ru";
 import { it as it_ } from "../locales/it";
 import { describe, it, expect } from "vitest";
-import { canBegin, devicesFor, firstTarget, MAX_TARGET, pedalAddresses, powerZone, splitUnit, stepTarget, trainingSupported } from "./training";
+import { canBegin, devicesFor, effortOf, firstTarget, MAX_TARGET, pedalAddresses, powerZone, splitUnit, stepTarget, trainingSupported } from "./training";
 
 describe("the ANT+ stick's refusal on Linux", () => {
   it("sends the user to a README section that is there, in every language", () => {
@@ -27,6 +27,17 @@ describe("ERG targets", () => {
   });
 });
 import type { FoundDevice, TrainingLive } from "./types";
+
+describe("effortOf", () => {
+  it("is the power as a share of the FTP, and nothing without either", () => {
+    expect(effortOf(381, 254)).toBeCloseTo(1.5, 9);
+    expect(effortOf(0, 254)).toBe(0);
+    expect(effortOf(null, 254)).toBeNull();
+    expect(effortOf(200, null)).toBeNull();
+    expect(effortOf(200, 0)).toBeNull();
+    expect(effortOf(200, -5)).toBeNull();
+  });
+});
 
 describe("powerZone", () => {
   it("is the Coggan zone at the FTP, a ceiling in its own zone", () => {

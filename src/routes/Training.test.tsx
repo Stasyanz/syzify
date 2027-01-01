@@ -13,7 +13,9 @@ import { useSimCourseStore } from "../stores/simCourseStore";
 
 const hook = vi.hoisted(() => ({ live: undefined as TrainingLive | null | undefined }));
 vi.mock("../components/training/world/World3D", () => ({
-  default: ({ rider, fill }: { rider: { cadence_rpm?: number | null }; fill?: boolean }) => <div data-testid="world" data-cadence={String(rider.cadence_rpm)} data-fill={String(fill)} />,
+  default: ({ rider, fill }: { rider: { cadence_rpm?: number | null; effort?: number | null }; fill?: boolean }) => (
+    <div data-testid="world" data-cadence={String(rider.cadence_rpm)} data-effort={String(rider.effort)} data-fill={String(fill)} />
+  ),
 }));
 vi.mock("../hooks/useTrainingLive", () => ({ useTrainingLive: () => hook.live }));
 
@@ -1367,25 +1369,29 @@ describe("A route (#366)", () => {
     expect(screen.queryByRole("region", { name: "Ride a route" })).toBeNull();
   });
 
-  it("gives the world's rider the ride's cadence, in the panel and full screen (#435)", async () => {
+  it("gives the world's rider the ride's cadence, and the power as a share of the FTP, in the panel and full screen (#435, #562)", async () => {
     // The generated world chosen, a course under way.
     useRideViewStore.setState({ view3d: true, world: true });
     const points = [0, 1_000, 2_000].map((d) => ({ distance_m: d, lat: 45 + d / 111_320, lon: 7, elevation_m: 100, grade_pct: 0 }));
     useSimCourseStore.setState({ course: { preview: { name: "Col", total_m: 2_000, has_elevation: true, simulated: false, points }, start: 0, finish: 2_000 } });
-    hook.live = live({ sim: routeLive, cadence_rpm: 93 });
+    hook.live = live({ sim: routeLive, cadence_rpm: 93, watts: 366, trainer_watts: 300 });
     const { again } = renderPage();
     const inPanel = await screen.findByTestId("world");
     expect(inPanel.dataset.cadence).toBe("93");
     expect(inPanel.dataset.fill).toBe("false");
-    hook.live = live({ sim: routeLive, cadence_rpm: null });
+    // The power the ride counts, not the trainer's own beside it; once the FTP has come.
+    await vi.waitFor(() => expect(screen.getByTestId("world").dataset.effort).toBe("1.5"));
+    hook.live = live({ sim: routeLive, cadence_rpm: null, watts: null });
     again();
     expect(screen.getByTestId("world").dataset.cadence).toBe("null");
-    hook.live = live({ sim: routeLive, cadence_rpm: 71 });
+    expect(screen.getByTestId("world").dataset.effort).toBe("null");
+    hook.live = live({ sim: routeLive, cadence_rpm: 71, watts: 183 });
     act(() => useRideViewStore.setState({ fullscreen: true }));
     again();
     const full = await screen.findByTestId("world");
     expect(full.dataset.fill).toBe("true");
     expect(full.dataset.cadence).toBe("71");
+    await vi.waitFor(() => expect(screen.getByTestId("world").dataset.effort).toBe("0.75"));
     act(() => useRideViewStore.setState({ fullscreen: false, view3d: false, world: false }));
     useSimCourseStore.setState({ course: null });
   });
