@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
-import { BufferGeometry, Color, Mesh, Vector3, type MeshLambertMaterial } from "three";
-import { expect, it } from "vitest";
+import { Bone, BufferGeometry, Color, Group, Mesh, SkinnedMesh, Vector3, type MeshLambertMaterial, type Object3D } from "three";
+import { expect, it, vi } from "vitest";
 import { builtModels, glb } from "../../../test/glb";
 import { CRANK, SHIN, THIGH, kneeAt, pedalAt, type Side } from "./rider";
-import { KIT, MEASURES, PAINT, PARTS, ankleAt, footPitch, modelledRider, readRider, type RiderShapes } from "./riderParts";
+import { KIT, MEASURES, PAINT, PARTS, ankleAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
 
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const built = async () => readRider(await builtModels("rider.glb"));
@@ -30,7 +30,7 @@ it("is measured as the asset build measures it: one bike, one leg, in both (#470
     const numbers = line[1].replace("WHEEL", String(MEASURES.WHEEL)).match(/-?\d+(?:\.\d+)?/g)!.map(Number);
     return line[1].startsWith("(") ? numbers : numbers[0];
   };
-  expect(Object.keys(MEASURES).length).toBe(11);
+  expect(Object.keys(MEASURES).length).toBe(12);
   for (const [name, value] of Object.entries(MEASURES)) expect([name, said(name)]).toEqual([name, value]);
   // The foot's ankling too.
   expect(script).toContain("return 0.3 + 0.17 * math.cos(crank - 3.9)");
@@ -73,7 +73,7 @@ it("reaches every pedal with a bent leg: nearly straight at the bottom, folded a
 
 it("reads the rider's parts as built: each with a normal and a colour of four parts at every corner (#470)", async () => {
   const shapes = await built();
-  expect(Object.keys(shapes).sort()).toEqual([...PARTS].sort());
+  expect(Object.keys(shapes).sort()).toEqual([...PARTS, "joints", "skeleton"].sort());
   let triangles = 0;
   for (const name of PARTS) {
     const shape = shapes[name];
@@ -101,17 +101,6 @@ it("reads the rider's parts as built: each with a normal and a colour of four pa
   expect(box("wheel").max.z).toBeCloseTo(MEASURES.WHEEL, 2);
   expect(box("cranks").max.y).toBeGreaterThan(CRANK);
   expect(box("cranks").min.y).toBeLessThan(-CRANK);
-  // A thigh and a shin hang from their joints, as long as the leg's bones.
-  expect(box("thigh").max.y).toBeLessThan(0.1);
-  expect(box("thigh").min.y).toBeLessThan(-THIGH);
-  expect(box("thigh").min.y).toBeGreaterThan(-THIGH - 0.07);
-  expect(box("shin").min.y).toBeLessThan(-SHIN);
-  expect(box("shin").min.y).toBeGreaterThan(-SHIN - 0.05);
-  // A shoe lies flat, its toe forward (−z) of the ankle, its sole on the pedal: a little over the axle.
-  expect(box("foot").min.z).toBeLessThan(-0.17);
-  expect(box("foot").max.z).toBeLessThan(0.1);
-  expect(box("foot").min.y).toBeGreaterThan(-MEASURES.ANKLE[1] - 0.01);
-  expect(box("foot").min.y).toBeLessThan(-MEASURES.ANKLE[1] + 0.03);
   // The right arm of the cranks is the one up: its far end is the pedal's axle at the top of the turn.
   const corners = (name: (typeof PARTS)[number]) => {
     const at = shapes[name].getAttribute("position");
@@ -135,114 +124,293 @@ it("reads the rider's parts as built: each with a normal and a colour of four pa
   // The right pedal's axle reaches in, toward its crank.
   expect(Math.min(...corners("pedal").map((p) => p.x))).toBeLessThan(-0.035);
   expect(Math.max(...corners("pedal").map((p) => p.x))).toBeLessThan(0.03);
-  // The body is over the saddle: the head the highest of it, ahead of the hips.
-  expect(box("rider").max.y).toBeGreaterThan(1.65);
-  expect(box("rider").max.y).toBeLessThan(1.8);
-  expect(box("rider").min.y).toBeGreaterThan(0.9);
-  for (const shape of Object.values(shapes)) shape.dispose();
+  // The body is on the bike, whole: the head the highest of it, the feet the lowest, by the pedals; as wide
+  // to the left as to the right.
+  expect(box("body").max.y).toBeGreaterThan(1.65);
+  expect(box("body").max.y).toBeLessThan(1.8);
+  expect(box("body").min.y).toBeGreaterThan(0.1);
+  expect(box("body").min.y).toBeLessThan(0.4);
+  expect(box("body").min.x + box("body").max.x).toBeCloseTo(0, 3);
+  letGoOf(shapes);
 });
 
-it("will not read a file that is none, or that lacks a part or what a part is drawn by (#470)", async () => {
+it("reads the body on a skeleton: every corner follows its bones wholly, the legs' bones rest where the legs are drawn (#562)", async () => {
+  const shapes = await built();
+  const bones: Bone[] = [];
+  shapes.skeleton.traverse((node) => {
+    if (node instanceof Bone) bones.push(node);
+  });
+  expect(bones.map((b) => b.name).sort()).toEqual(
+    ["chest", "foot_L", "foot_R", "forearm_L", "forearm_R", "hand_L", "hand_R", "head", "neck", "pelvis", "shin_L", "shin_R", "spine", "thigh_L", "thigh_R", "upper_arm_L", "upper_arm_R"],
+  );
+  // Their names are kept in the order the body's corners number them: every one, once.
+  expect([...shapes.joints].sort()).toEqual(bones.map((b) => b.name).sort());
+  // Nothing is drawn in the skeleton: the shapes were taken out of it.
+  let meshes = 0;
+  shapes.skeleton.traverse((node) => {
+    if (node instanceof Mesh) meshes++;
+  });
+  expect(meshes).toBe(0);
+  const index = shapes.body.getAttribute("skinIndex");
+  const weight = shapes.body.getAttribute("skinWeight");
+  expect(index.count).toBe(shapes.body.getAttribute("position").count);
+  const followed = new Set<number>();
+  for (let i = 0; i < weight.count; i++) {
+    const shares = [weight.getX(i), weight.getY(i), weight.getZ(i), weight.getW(i)];
+    expect(shares.reduce((a, b) => a + b)).toBeCloseTo(1, 5);
+    [index.getX(i), index.getY(i), index.getZ(i), index.getW(i)].forEach((bone, k) => shares[k] > 0 && followed.add(bone));
+  }
+  // No bone is idle: each has corners of its own.
+  expect(followed.size).toBe(17);
+  // The legs rest as the right one is with the cranks `REST` on, and the left as the right.
+  const { HIP, HIP_OUT, PEDAL_OUT, REST } = MEASURES;
+  const ankle = ankleAt(pedalAt(REST), footPitch(REST));
+  const knee = kneeAt(HIP, ankle);
+  shapes.skeleton.updateMatrixWorld(true);
+  const at = (name: string) => new Vector3().setFromMatrixPosition(shapes.skeleton.getObjectByName(name)!.matrixWorld);
+  for (const [side, letter] of [[1, "R"], [-1, "L"]] as const) {
+    expect(at(`thigh_${letter}`).distanceTo(new Vector3(side * HIP_OUT, HIP[1], -HIP[0]))).toBeLessThan(1e-5);
+    expect(at(`shin_${letter}`).distanceTo(new Vector3(side * PEDAL_OUT, knee[1], -knee[0]))).toBeLessThan(1e-5);
+    expect(at(`foot_${letter}`).distanceTo(new Vector3(side * PEDAL_OUT, ankle[1], -ankle[0]))).toBeLessThan(1e-5);
+  }
+  letGoOf(shapes);
+});
+
+/** The bytes of the built rider, with names in its file written as others as long: each pair in turn. */
+const renamed = async (...pairs: [from: string, to: string][]) => {
+  const bytes = new Uint8Array((await builtModels("rider.glb")).slice(0));
+  for (const [from, to] of pairs) {
+    const at = new TextDecoder("latin1").decode(bytes).indexOf(`"${from}"`);
+    expect(at).toBeGreaterThan(0);
+    expect(to.length).toBe(from.length);
+    bytes.set(new TextEncoder().encode(`"${to}"`), at);
+  }
+  return bytes.buffer;
+};
+
+it("will not read a file that is none, or that lacks a part, what a part is drawn by, or the body's bones (#470, #562)", async () => {
   await expect(readRider(new Uint8Array([1, 2, 3]).buffer)).rejects.toThrow();
   const corner = { position: [0, 0, 0, 1, 0, 0, 0, 0, -1], normal: [0, 1, 0, 0, 1, 0, 0, 1, 0], color: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] };
   const all = PARTS.map((name) => ({ name, ...corner }));
-  const plain = await readRider(glb(all));
-  expect(Object.keys(plain).length).toBe(8);
-  // A file whose corners are not shared has no index, and neither has what is drawn of it.
-  expect(plain.bike.index).toBeNull();
-  const drawn = modelledRider(plain);
-  expect((drawn.group.getObjectByName("bike") as Mesh).geometry.index).toBeNull();
-  expect((drawn.group.getObjectByName("bike") as Mesh).geometry.getAttribute("position").count).toBe(3);
-  drawn.dispose();
-  await expect(readRider(glb(all.filter((m) => m.name !== "shin" && m.name !== "foot")))).rejects.toThrow("the rider's file lacks shin, foot");
+  await expect(readRider(glb(all.filter((m) => m.name !== "pedal" && m.name !== "body")))).rejects.toThrow("the rider's file lacks pedal, body");
   await expect(readRider(glb(all.map((m) => (m.name === "wheel" ? { ...m, normal: undefined } : m))))).rejects.toThrow("the rider's file lacks wheel");
   await expect(readRider(glb(all.map((m) => (m.name === "bike" ? { ...m, color: undefined } : m))))).rejects.toThrow("the rider's file lacks bike");
+  // A body that is a shape and no more has no bones to turn.
+  await expect(readRider(glb(all))).rejects.toThrow("the rider's file lacks the body's skeleton");
+  // Nor one whose skeleton has not a leg's bone, whichever.
+  await expect(readRider(await renamed(["shin_L", "shin_X"]))).rejects.toThrow("the rider's file lacks a bone of the leg L");
+  await expect(readRider(await renamed(["foot_R", "foot_X"]))).rejects.toThrow("the rider's file lacks a bone of the leg R");
+  // Nor one whose leg's bones do not hang one from another, the thigh's, the shin's, the foot's: here the
+  // foot's is named the shin's and the shin's the foot's.
+  await expect(readRider(await renamed(["shin_R", "temp_R"], ["foot_R", "shin_R"], ["temp_R", "foot_R"]))).rejects.toThrow("the rider's file lacks a bone of the leg R");
+  // The shin's too hangs from its own leg's thigh: here the thighs are named each as the other.
+  await expect(readRider(await renamed(["thigh_R", "temp__R"], ["thigh_L", "thigh_R"], ["temp__R", "thigh_L"]))).rejects.toThrow("the rider's file lacks a bone of the leg R");
 });
 
-it("puts the parts together: two wheels, the cranks, a leg a side, the left one the right one mirrored (#470)", async () => {
+it("puts the parts together: two wheels, the cranks, a pedal a side, and the body on a skeleton of its own (#470, #562)", async () => {
   const shapes = await built();
   const model = modelledRider(shapes);
   expect(model.group.name).toBe("rider");
   const names = model.group.children.map((c) => c.name);
-  expect(names.sort()).toEqual(["bike", "body", "cranks", "foot-left", "foot-right", "pedal-left", "pedal-right", "shin-left", "shin-right", "thigh-left", "thigh-right", "wheel-front", "wheel-rear"]);
-  // One material for it all, and a shape a kind of part: the two wheels share theirs, the two legs theirs.
-  const meshes = model.group.children as Mesh[];
+  expect(names.sort()).toEqual(["bike", "body", "cranks", "pedal-left", "pedal-right", "skeleton", "wheel-front", "wheel-rear"]);
+  // One material for it all, and a shape a kind of part: the two wheels share theirs, the two pedals theirs.
+  const meshes = model.group.children.filter((c): c is Mesh => c instanceof Mesh);
+  expect(meshes.length).toBe(7);
   expect(new Set(meshes.map((m) => m.material)).size).toBe(1);
-  expect(new Set(meshes.map((m) => m.geometry)).size).toBe(8);
+  expect(new Set(meshes.map((m) => m.geometry)).size).toBe(5);
   expect((meshes[0].material as MeshLambertMaterial).vertexColors).toBe(true);
   expect(meshes.every((m) => m.castShadow)).toBe(true);
   expect(part(model, "wheel-rear").geometry).toBe(part(model, "wheel-front").geometry);
   expect(part(model, "wheel-rear").position.toArray()).toEqual([0, 0.34, 0.5]);
   expect(part(model, "wheel-front").position.toArray()).toEqual([0, 0.34, -0.52]);
   expect(part(model, "cranks").position.toArray()).toEqual([0, 0.29, 0.06]);
-  for (const kind of ["pedal", "thigh", "shin", "foot"]) {
-    expect(part(model, `${kind}-left`).geometry).toBe(part(model, `${kind}-right`).geometry);
-    expect(part(model, `${kind}-left`).scale.x).toBe(-1);
-    expect(part(model, `${kind}-right`).scale.x).toBe(1);
-    expect(part(model, `${kind}-left`).position.x).toBeLessThan(0);
-    expect(part(model, `${kind}-right`).position.x).toBeGreaterThan(0);
-  }
+  expect(part(model, "pedal-left").geometry).toBe(part(model, "pedal-right").geometry);
+  expect(part(model, "pedal-left").scale.x).toBe(-1);
+  expect(part(model, "pedal-right").scale.x).toBe(1);
+  expect(part(model, "pedal-left").position.x).toBeLessThan(0);
+  expect(part(model, "pedal-right").position.x).toBeGreaterThan(0);
   // The shapes read are not the shapes drawn: the caller may let go of its own.
   for (const name of PARTS) expect(meshes.some((m) => m.geometry === shapes[name])).toBe(false);
+  // The body follows bones, all the skeleton's, and they are this rider's: another has its own, and the
+  // file's are no one's.
+  const body = part(model, "body") as SkinnedMesh;
+  expect(body).toBeInstanceOf(SkinnedMesh);
+  expect(body.skeleton.bones.length).toBe(17);
+  expect(body.frustumCulled).toBe(false);
+  const other = modelledRider(shapes);
+  const theirs = (part(other, "body") as SkinnedMesh).skeleton.bones;
+  expect(body.skeleton.bones.some((bone) => theirs.includes(bone))).toBe(false);
+  let read = 0;
+  shapes.skeleton.traverse((node) => {
+    if (body.skeleton.bones.includes(node as Bone)) read++;
+  });
+  expect(read).toBe(0);
+  // They are in the model, under its skeleton, and numbered as the file numbers them.
+  const under: Object3D[] = [];
+  model.group.getObjectByName("skeleton")!.traverse((node) => under.push(node));
+  expect(body.skeleton.bones.every((bone) => under.includes(bone))).toBe(true);
+  expect(body.skeleton.bones.map((bone) => bone.name)).toEqual(shapes.joints);
   model.dispose();
+  other.dispose();
 });
 
-it("moves the legs with the cranks: every joint where the bones meet, the foot on its pedal, all the way round (#470)", async () => {
-  const model = modelledRider(await built());
-  const { HIP, HIP_OUT, PEDAL_OUT, BRACKET } = MEASURES;
+it("moves the legs with the cranks: every joint where the bones meet, the foot on its pedal, all the way round (#470, #562)", async () => {
+  const shapes = await built();
+  const model = modelledRider(shapes);
+  const body = part(model, "body") as SkinnedMesh;
+  const { HIP, HIP_OUT, PEDAL_OUT, BRACKET, REST } = MEASURES;
+  const bone = (name: string) => body.skeleton.bones.find((b) => b.name === name)!;
+  const where = (name: string) => new Vector3().setFromMatrixPosition(bone(name).matrixWorld);
+  const place = (p: Side, out: number) => new Vector3(out, p[1], -p[0]);
+  /** The corners that follow one bone alone, some of them: where each is drawn at rest. */
+  const own = (name: string) => {
+    const index = shapes.body.getAttribute("skinIndex");
+    const weight = shapes.body.getAttribute("skinWeight");
+    const which = body.skeleton.bones.indexOf(bone(name));
+    const all: number[] = [];
+    for (let i = 0; i < index.count; i++) if (index.getX(i) === which && weight.getX(i) > 0.999) all.push(i);
+    expect(all.length).toBeGreaterThan(40);
+    return all.filter((_, k) => k % 7 === 0);
+  };
+  const rested = (i: number) => new Vector3().fromBufferAttribute(shapes.body.getAttribute("position"), i);
+  const drawn = (i: number) => body.getVertexPosition(i, new Vector3());
+  const restPitch = footPitch(REST);
+  const restAxle = pedalAt(REST);
+  const restAnkle = ankleAt(restAxle, restPitch);
+  const restKnee = kneeAt(HIP, restAnkle);
   for (let crank = 0; crank < 2 * Math.PI; crank += 0.3) {
     model.pose(crank, 0);
+    model.group.updateMatrixWorld(true);
     // The right arm of the cranks is at the right pedal's axle.
     const arm = on(part(model, "cranks"), 0, CRANK, 0);
     const axle = pedalAt(crank);
     expect(arm.y).toBeCloseTo(axle[1], 6);
     expect(-arm.z).toBeCloseTo(axle[0], 6);
-    for (const [side, which] of [[1, "right"], [-1, "left"]] as const) {
+    for (const [side, which, letter] of [[1, "right", "R"], [-1, "left", "L"]] as const) {
       const angle = side > 0 ? crank : crank + Math.PI;
       const pedal = pedalAt(angle);
-      const ankle = ankleAt(pedal, footPitch(angle));
+      const pitch = footPitch(angle);
+      const ankle = ankleAt(pedal, pitch);
       const knee = kneeAt(HIP, ankle);
-      const thigh = part(model, `thigh-${which}`);
-      const shin = part(model, `shin-${which}`);
-      const foot = part(model, `foot-${which}`);
-      expect(thigh.position.toArray()).toEqual([side * HIP_OUT, HIP[1], -HIP[0]]);
-      // The thigh's far end, as long as it hangs: the knee, where the shin begins. It slants out to the pedal's line.
-      const slant = Math.hypot(THIGH, PEDAL_OUT - HIP_OUT);
-      expect(on(thigh, 0, -slant, 0).distanceTo(shin.position)).toBeLessThan(1e-6);
-      expect(shin.position.x).toBeCloseTo(side * PEDAL_OUT, 9);
-      expect(shin.position.y).toBeCloseTo(knee[1], 9);
-      expect(-shin.position.z).toBeCloseTo(knee[0], 9);
-      // The shin's far end is the ankle, where the foot turns.
-      expect(on(shin, 0, -SHIN, 0).distanceTo(foot.position)).toBeLessThan(1e-6);
-      expect(foot.position.y).toBeCloseTo(ankle[1], 9);
-      // The foot's point over the axle is over the axle, whatever its pitch; so is the pedal.
-      const ball = on(foot, 0, -MEASURES.ANKLE[1], MEASURES.ANKLE[0]);
-      expect(ball.y).toBeCloseTo(pedal[1], 6);
-      expect(-ball.z).toBeCloseTo(pedal[0], 6);
-      expect(part(model, `pedal-${which}`).position.toArray()).toEqual([side * PEDAL_OUT, pedal[1], -pedal[0]]);
-      expect(part(model, `pedal-${which}`).rotation.x).toBe(foot.rotation.x);
-      // The toe points down, and forward: to −z.
-      const toe = on(foot, 0, 0, -0.1);
-      expect(toe.y).toBeLessThan(foot.position.y);
-      expect(toe.z).toBeLessThan(foot.position.z);
+      const out = side * PEDAL_OUT;
+      // The thigh's bone turns at the hip, the shin's at the knee, the foot's at the ankle.
+      expect(where(`thigh_${letter}`).distanceTo(place(HIP, side * HIP_OUT))).toBeLessThan(1e-6);
+      expect(where(`shin_${letter}`).distanceTo(place(knee, out))).toBeLessThan(1e-6);
+      expect(where(`foot_${letter}`).distanceTo(place(ankle, out))).toBeLessThan(1e-6);
+      // What is the thigh's alone is as far from the hip and from the knee as it is drawn at rest: it
+      // turned with its bone, whole. So the shin between the knee and the ankle.
+      for (const i of own(`thigh_${letter}`)) {
+        expect(drawn(i).distanceTo(place(HIP, side * HIP_OUT))).toBeCloseTo(rested(i).distanceTo(place(HIP, side * HIP_OUT)), 5);
+        expect(drawn(i).distanceTo(place(knee, out))).toBeCloseTo(rested(i).distanceTo(place(restKnee, out)), 5);
+      }
+      for (const i of own(`shin_${letter}`)) {
+        expect(drawn(i).distanceTo(place(knee, out))).toBeCloseTo(rested(i).distanceTo(place(restKnee, out)), 5);
+        expect(drawn(i).distanceTo(place(ankle, out))).toBeCloseTo(rested(i).distanceTo(place(restAnkle, out)), 5);
+        // It turns in the bike's own plane: no corner goes to a side.
+        expect(drawn(i).x).toBeCloseTo(rested(i).x, 5);
+      }
+      // The foot stays on its pedal, whatever its pitch: as far from the axle as it is drawn, and from the ankle.
+      for (const i of own(`foot_${letter}`)) {
+        expect(drawn(i).distanceTo(place(pedal, out))).toBeCloseTo(rested(i).distanceTo(place(restAxle, out)), 5);
+        expect(drawn(i).distanceTo(place(ankle, out))).toBeCloseTo(rested(i).distanceTo(place(restAnkle, out)), 5);
+        expect(drawn(i).x).toBeCloseTo(rested(i).x, 5);
+      }
+      expect(part(model, `pedal-${which}`).position.toArray()).toEqual([out, pedal[1], -pedal[0]]);
+      expect(part(model, `pedal-${which}`).rotation.x).toBe(-pitch);
+      // The toe points down, and forward: the shoe's foremost corner is under the ankle and ahead of it (−z).
+      const toe = own(`foot_${letter}`).map(drawn).reduce((a, b) => (b.z < a.z ? b : a));
+      expect(toe.y).toBeLessThan(ankle[1]);
+      expect(-toe.z).toBeGreaterThan(ankle[0] + 0.1);
       // A knee is ahead of the line from hip to ankle, never behind.
       expect(knee[0]).toBeGreaterThan(Math.min(HIP[0], ankle[0]));
     }
   }
+  // The knee is one skin: a corner that is both bones' lies between where each alone would have it.
+  const index = shapes.body.getAttribute("skinIndex");
+  const weight = shapes.body.getAttribute("skinWeight");
+  const thigh = body.skeleton.bones.indexOf(bone("thigh_R"));
+  const shin = body.skeleton.bones.indexOf(bone("shin_R"));
+  let shared = 0;
+  for (let i = 0; i < index.count; i++) {
+    const two = [index.getX(i), index.getY(i)].sort();
+    if (two[0] === Math.min(thigh, shin) && two[1] === Math.max(thigh, shin) && weight.getY(i) > 0.1) shared++;
+  }
+  expect(shared).toBeGreaterThan(30);
   // Half a turn swaps the feet; the wheels roll with the road, their tops forward.
   model.pose(0, 0.34);
-  const up = part(model, "foot-right").position.clone();
-  expect(up.y).toBeGreaterThan(part(model, "foot-left").position.y + 0.25);
+  model.group.updateMatrixWorld(true);
+  const up = where("foot_R");
+  expect(up.y).toBeGreaterThan(where("foot_L").y + 0.25);
   expect(part(model, "wheel-rear").rotation.x).toBeCloseTo(-1, 6);
   expect(part(model, "wheel-front").rotation.x).toBeCloseTo(-1, 6);
   model.pose(Math.PI, 0);
-  expect(part(model, "foot-left").position.y).toBeCloseTo(up.y, 9);
-  expect(part(model, "foot-left").position.z).toBeCloseTo(up.z, 9);
-  expect(part(model, "foot-left").position.x).toBeCloseTo(-up.x, 9);
+  model.group.updateMatrixWorld(true);
+  expect(where("foot_L").y).toBeCloseTo(up.y, 9);
+  expect(where("foot_L").z).toBeCloseTo(up.z, 9);
+  expect(where("foot_L").x).toBeCloseTo(-up.x, 9);
   expect(part(model, "cranks").position.toArray()).toEqual([0, BRACKET[1], -BRACKET[0]]);
   expect(part(model, "cranks").rotation.x).toBeCloseTo(-Math.PI, 9);
   expect(part(model, "wheel-rear").rotation.x).toBeCloseTo(0, 9);
+  // The back, the arms and the head are not turned: they rest, whatever the cranks do.
+  for (const name of ["pelvis", "spine", "chest", "neck", "head", "upper_arm_R", "forearm_L", "hand_R"]) {
+    const rest = new Vector3().setFromMatrixPosition(shapes.skeleton.getObjectByName(name)!.matrixWorld);
+    expect(where(name).distanceTo(rest)).toBeLessThan(1e-9);
+  }
   model.dispose();
+});
+
+it("moves the legs the same wherever the rider stands: on the road, far from where the world begins, turned and leant (#562)", async () => {
+  const shapes = await built();
+  const here = modelledRider(shapes);
+  const there = modelledRider(shapes);
+  const place = new Group();
+  place.position.set(1200, 35, -800);
+  place.rotation.set(0.1, 2.2, -0.3);
+  place.add(there.group);
+  const { HIP, PEDAL_OUT } = MEASURES;
+  for (const crank of [0, 1.1, 2.7, 4.4]) {
+    for (const model of [here, there]) model.pose(crank, 0);
+    here.group.updateMatrixWorld(true);
+    place.updateMatrixWorld(true);
+    for (const model of [here, there]) model.pose(crank + 0.2, 0);
+    here.group.updateMatrixWorld(true);
+    place.updateMatrixWorld(true);
+    // Each bone is where its fellow is, within the rider: the place is not in it.
+    const bones = (model: typeof here) => (model.group.getObjectByName("body") as SkinnedMesh).skeleton.bones;
+    bones(there).forEach((bone, i) => {
+      expect(bone.position.toArray()).toEqual(bones(here)[i].position.toArray());
+      expect(bone.quaternion.toArray()).toEqual(bones(here)[i].quaternion.toArray());
+    });
+    // And in the world the knee is the rider's knee, put where the rider stands.
+    const ankle = ankleAt(pedalAt(crank + 0.2), footPitch(crank + 0.2));
+    const knee = kneeAt(HIP, ankle);
+    const seen = new Vector3().setFromMatrixPosition(there.group.getObjectByName("shin_R")!.matrixWorld);
+    expect(seen.distanceTo(new Vector3(PEDAL_OUT, knee[1], -knee[0]).applyMatrix4(there.group.matrixWorld))).toBeLessThan(1e-6);
+  }
+  here.dispose();
+  there.dispose();
+});
+
+it("numbers the bones as the file numbers them, not as they are come upon in the skeleton (#562)", async () => {
+  const shapes = await built();
+  // The same body with its bones numbered the other way round: the last the first, in the names and at every corner.
+  const last = shapes.joints.length - 1;
+  const round = shapes.body.clone();
+  const index = round.getAttribute("skinIndex");
+  for (let i = 0; i < index.count; i++) index.setXYZW(i, last - index.getX(i), last - index.getY(i), last - index.getZ(i), last - index.getW(i));
+  const usual = modelledRider(shapes);
+  const other = modelledRider({ ...shapes, body: round, joints: [...shapes.joints].reverse() });
+  const skinned = (model: typeof usual) => model.group.getObjectByName("body") as SkinnedMesh;
+  expect(skinned(other).skeleton.bones.map((bone) => bone.name)).toEqual([...shapes.joints].reverse());
+  for (const model of [usual, other]) {
+    model.pose(2.1, 0);
+    model.group.updateMatrixWorld(true);
+  }
+  // It is drawn the same: every corner follows the bones it followed.
+  for (let i = 0; i < index.count; i += 23) expect(skinned(other).getVertexPosition(i, new Vector3()).distanceTo(skinned(usual).getVertexPosition(i, new Vector3()))).toBeLessThan(1e-6);
+  round.dispose();
+  usual.dispose();
+  other.dispose();
 });
 
 it("paints the kit and the frame in the look's colours, and leaves the rest as modelled (#470)", async () => {
@@ -252,8 +420,7 @@ it("paints the kit and the frame in the look's colours, and leaves the rest as m
   // The jersey is the kit's colour, the frame the paint's; white as the file has them.
   expect(hues(part(usual, "body").geometry).has(hex(KIT))).toBe(true);
   expect(hues(part(usual, "bike").geometry).has(hex(PAINT))).toBe(true);
-  expect(hues(shapes.rider).has("ffffff")).toBe(true);
-  expect(hues(part(usual, "body").geometry).has("ffffff")).toBe(false);
+  expect(hues(shapes.body).has("ffffff")).toBe(true);
   const mine = modelledRider(shapes, { kit: 0x2040c0, frame: 0xc0c020 });
   const body = hues(part(mine, "body").geometry);
   const bike = hues(part(mine, "bike").geometry);
@@ -266,11 +433,11 @@ it("paints the kit and the frame in the look's colours, and leaves the rest as m
   expect(body.has(hex(0xc0c020))).toBe(false);
   // A trim is the kit's colour, darker: the same hue, less of each part.
   const kit = new Color(0x2040c0);
-  const trim = [...hues(part(mine, "thigh-right").geometry)].map((h) => new Color(`#${h}`)).find((c) => c.b > 0.05 && c.b < kit.b * 0.9 && Math.abs(c.r / c.b - kit.r / kit.b) < 0.02);
+  const trim = [...body].map((h) => new Color(`#${h}`)).find((c) => c.b > 0.05 && c.b < kit.b * 0.9 && Math.abs(c.r / c.b - kit.r / kit.b) < 0.02);
   expect(trim).toBeDefined();
   // What is no one's to paint is drawn as the file has it, corner for corner: skin, the bibs, the tyres.
   // And a painted corner is the file's own colour times the look's, part by part.
-  const drawn: [(typeof PARTS)[number], string][] = [["bike", "bike"], ["rider", "body"], ["wheel", "wheel-rear"], ["cranks", "cranks"], ["pedal", "pedal-left"], ["thigh", "thigh-right"], ["shin", "shin-left"], ["foot", "foot-right"]];
+  const drawn: [(typeof PARTS)[number], string][] = [["bike", "bike"], ["body", "body"], ["wheel", "wheel-rear"], ["cranks", "cranks"], ["pedal", "pedal-left"]];
   const tints = { kit: new Color(0x2040c0), frame: new Color(0xc0c020) };
   const counted = { own: 0, kit: 0, frame: 0 };
   for (const [name, as] of drawn) {
@@ -293,6 +460,12 @@ it("paints the kit and the frame in the look's colours, and leaves the rest as m
     expect(part(mine, as).geometry.index).not.toBe(shapes[name].index);
     expect(part(mine, as).geometry.index!.array).toEqual(shapes[name].index!.array);
   }
+  // The bones a corner follows are the body's alone, and drawn with it.
+  for (const what of ["skinIndex", "skinWeight"]) {
+    expect(part(mine, "body").geometry.getAttribute(what)).not.toBe(shapes.body.getAttribute(what));
+    expect(part(mine, "body").geometry.getAttribute(what).array).toEqual(shapes.body.getAttribute(what).array);
+    expect(part(mine, "bike").geometry.getAttribute(what)).toBeUndefined();
+  }
   expect(counted.own).toBeGreaterThan(3000);
   expect(counted.kit).toBeGreaterThan(300);
   expect(counted.frame).toBeGreaterThan(300);
@@ -301,15 +474,19 @@ it("paints the kit and the frame in the look's colours, and leaves the rest as m
   three.copy(shapes.pedal);
   const flat = new Float32Array(shapes.pedal.getAttribute("position").count * 3).fill(0.5);
   three.setAttribute("color", new (shapes.pedal.getAttribute("position").constructor as new (a: Float32Array, n: number) => never)(flat, 3));
-  const odd = modelledRider({ ...shapes, pedal: three } as RiderShapes, { kit: 0xff0000, frame: 0x00ff00 });
+  // And a shape whose corners are not shared has no index, and neither has what is drawn of it.
+  const apart = shapes.bike.toNonIndexed();
+  const odd = modelledRider({ ...shapes, pedal: three, bike: apart } as RiderShapes, { kit: 0xff0000, frame: 0x00ff00 });
   expect([...hues(part(odd, "pedal-right").geometry)]).toEqual([new Color(0.5, 0.5, 0.5).getHexString()]);
+  expect(part(odd, "bike").geometry.index).toBeNull();
+  expect(part(odd, "bike").geometry.getAttribute("position").count).toBe(apart.getAttribute("position").count);
   for (const model of [usual, mine, odd]) model.dispose();
 });
 
 it("makes a ghost that is seen through and casts no shadow, and lets go of what it drew and no more (#470)", async () => {
   const shapes = await built();
   const ghost = modelledRider(shapes, { ghost: true });
-  const meshes = ghost.group.children as Mesh[];
+  const meshes = ghost.group.children.filter((c): c is Mesh => c instanceof Mesh);
   expect(meshes.some((m) => m.castShadow)).toBe(false);
   const material = meshes[0].material as MeshLambertMaterial;
   expect([material.transparent, material.depthWrite]).toEqual([true, false]);
@@ -321,12 +498,17 @@ it("makes a ghost that is seen through and casts no shadow, and lets go of what 
   let read = 0;
   const drawn = new Set<{ addEventListener(type: "dispose", f: () => void): void }>([material, ...meshes.map((m) => m.geometry)]);
   for (const thing of drawn) thing.addEventListener("dispose", () => freed++);
-  for (const shape of Object.values(shapes)) shape.addEventListener("dispose", () => read++);
+  for (const name of PARTS) shapes[name].addEventListener("dispose", () => read++);
+  const bones = vi.spyOn((part(ghost, "body") as SkinnedMesh).skeleton, "dispose");
   ghost.dispose();
-  // Eight shapes and the material; the shapes read are the caller's still.
-  expect(drawn.size).toBe(9);
-  expect(freed).toBe(9);
+  // Five shapes and the material, and what the skeleton holds; the shapes read are the caller's still.
+  expect(drawn.size).toBe(6);
+  expect(freed).toBe(6);
+  expect(bones).toHaveBeenCalledTimes(1);
   expect(read).toBe(0);
+  // Until the caller lets go of them, every one.
+  letGoOf(shapes);
+  expect(read).toBe(5);
 });
 
 /** A shape's corners: where each is (across, angle round the axle from the top and forward, how far in

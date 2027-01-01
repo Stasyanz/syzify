@@ -1,4 +1,4 @@
-import { AlwaysStencilFunc, BackSide, BufferAttribute, BufferGeometry, InstancedMesh, Mesh, MeshBasicMaterial, NotEqualStencilFunc, ReplaceStencilOp, Vector3, type Material, type Object3D } from "three";
+import { AlwaysStencilFunc, BackSide, BufferAttribute, BufferGeometry, InstancedMesh, Mesh, MeshBasicMaterial, NotEqualStencilFunc, ReplaceStencilOp, SkinnedMesh, Vector3, type Material, type Object3D } from "three";
 
 /** Corners nearer than this, metres, are one corner of the shape. */
 const SAME = 1e-4;
@@ -65,6 +65,11 @@ export function inked(shape: BufferGeometry, width: number): BufferGeometry {
   }
   const hull = new BufferGeometry();
   hull.setAttribute("position", new BufferAttribute(position, 3));
+  // A shape on a skeleton: its hull follows the bones as it does.
+  for (const name of ["skinIndex", "skinWeight"]) {
+    const skin = shape.getAttribute(name);
+    if (skin) hull.setAttribute(name, skin.clone());
+  }
   hull.setIndex(index);
   return hull;
 }
@@ -100,6 +105,14 @@ export const FIGURE_LINE = 1 / 3;
 export const FIGURE_BIT = 0x80;
 /** A figure's lines are drawn after the figure is, all of it. */
 const AFTER_FIGURE = 2;
+
+/** A hull on the bones of the part it is the line of (#562): it bends as the part does. */
+function boned(part: SkinnedMesh, hull: BufferGeometry, material: Material): SkinnedMesh {
+  const line = new SkinnedMesh(hull, material);
+  line.bind(part.skeleton, part.bindMatrix);
+  line.frustumCulled = part.frustumCulled;
+  return line;
+}
 
 /** A line round a figure made of meshes (the rider), in `color`: a hull to
  * each of its meshes, moving as it moves. The line is round the figure as
@@ -147,7 +160,7 @@ export function inkFigure(figure: Object3D, width: number, color: string, plain:
     const shape = part.geometry as BufferGeometry;
     const hull = hulls.get(shape) ?? inked(shape, width);
     hulls.set(shape, hull);
-    const line = new Mesh(hull, material);
+    const line = part instanceof SkinnedMesh ? boned(part, hull, material) : new Mesh(hull, material);
     line.name = INK;
     line.renderOrder = AFTER_FIGURE;
     part.add(line);

@@ -1,4 +1,4 @@
-import { AlwaysStencilFunc, BackSide, BoxGeometry, NotEqualStencilFunc, ReplaceStencilOp, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial } from "three";
+import { AlwaysStencilFunc, BackSide, BoxGeometry, NotEqualStencilFunc, ReplaceStencilOp, BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Bone, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { expect, it, vi } from "vitest";
 import { FIGURE_BIT, FIGURE_LINE, INK, inkFigure, inkMaterial, inked, inkedInstances } from "./ink";
 
@@ -165,4 +165,52 @@ it("draws a line round a figure: a hull to each of its meshes, one a shape, and 
   expect(paint.stencilWrite).toBe(false);
   // A figure's line is a third of a style's.
   expect(FIGURE_LINE).toBeCloseTo(1 / 3, 9);
+});
+
+it("draws the line of a part on a skeleton on the part's own bones: it bends as the part does (#562)", () => {
+  // A box whose every corner follows the second of two bones.
+  const shape = new BoxGeometry(1, 1, 1);
+  const corners = shape.getAttribute("position").count;
+  shape.setAttribute("skinIndex", new BufferAttribute(new Uint16Array(corners * 4).map((_, i) => (i % 4 === 0 ? 1 : 0)), 4));
+  shape.setAttribute("skinWeight", new BufferAttribute(new Float32Array(corners * 4).map((_, i) => (i % 4 === 0 ? 1 : 0)), 4));
+  const root = new Bone();
+  const limb = new Bone();
+  root.add(limb);
+  const figure = new Group();
+  figure.add(root);
+  const part = new SkinnedMesh(shape, new MeshLambertMaterial());
+  part.frustumCulled = false;
+  figure.add(part);
+  figure.updateMatrixWorld(true);
+  part.bind(new Skeleton([root, limb]));
+  const plain = new Mesh(new BoxGeometry(1, 1, 1), part.material);
+  figure.add(plain);
+  // The line is drawn round a part whose bones are not at rest: bound as the part was, not as the bones are now.
+  limb.position.set(0, 0.7, 0);
+  figure.updateMatrixWorld(true);
+  const off = inkFigure(figure, 0.03, "#000000");
+  const line = part.children.find((c) => c.name === INK) as SkinnedMesh;
+  expect(line).toBeInstanceOf(SkinnedMesh);
+  // The part's bones, bound as the part is; and seen whenever the part is.
+  expect(line.skeleton).toBe(part.skeleton);
+  expect(line.bindMatrix.equals(part.bindMatrix)).toBe(true);
+  expect(line.frustumCulled).toBe(false);
+  // Its corners follow the bones the part's do, in numbers of its own: either shape may be let go of.
+  for (const what of ["skinIndex", "skinWeight"]) {
+    expect(line.geometry.getAttribute(what)).not.toBe(shape.getAttribute(what));
+    expect(line.geometry.getAttribute(what).array).toEqual(shape.getAttribute(what).array);
+  }
+  // A part on no skeleton has a line that is a shape and no more.
+  const other = plain.children.find((c) => c.name === INK) as Mesh;
+  expect(other).not.toBeInstanceOf(SkinnedMesh);
+  expect(other.geometry.getAttribute("skinIndex")).toBeUndefined();
+  // The bone moves, and the line's corner with the part's: the line's width further out.
+  limb.position.set(0, 2, 0);
+  figure.updateMatrixWorld(true);
+  const of = part.getVertexPosition(0, new Vector3());
+  const lined = line.getVertexPosition(0, new Vector3());
+  expect(of.y).toBeCloseTo(shape.getAttribute("position").getY(0) + 2, 6);
+  expect(lined.distanceTo(of)).toBeCloseTo(0.03, 6);
+  off();
+  expect(part.children.length).toBe(0);
 });

@@ -34,7 +34,7 @@ import { LOOK_OVER, NEAR_PLANE, cameraAt, cameraKeys, keptNear, lensFor } from "
 import { FIGURE_LINE, inkFigure } from "./ink";
 import { layMirror, mirrored, mirrorTold } from "./mirror";
 import { bankFor, crankRate, eased, leanQuick, riderModel, roadBend, roadPitch, sprung } from "./rider";
-import { modelledRider, readRider } from "./riderParts";
+import { letGoOf, modelledRider, readRider } from "./riderParts";
 import { placeAt } from "./road";
 import { mildAt, seasonAt, type SeasonPick } from "./seasons";
 import { sunAt, whenFor, type Daytime } from "./sun";
@@ -456,7 +456,7 @@ export default function World3D({ points, window, rider, fill = false, onFail, f
             glass.add(twin.group);
           }
           // The model drew its own shapes in its colours: the file's are done with.
-          for (const shape of Object.values(shapes)) shape.dispose();
+          letGoOf(shapes);
         })
         .catch((e: unknown) => {
           if (import.meta.env.DEV) console.warn(`The rider's model is not read: ${errorText(e)}`);

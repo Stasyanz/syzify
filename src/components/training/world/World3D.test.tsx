@@ -1548,19 +1548,19 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   // Until the file is read: the figure of a few shapes, on the road already.
   const holder = bike();
   expect(holder.children.length).toBe(1);
-  expect(holder.getObjectByName("thigh-left")).toBeUndefined();
+  expect(holder.getObjectByName("pedal-left")).toBeUndefined();
   expect(h.ridersFreed).toBe(0);
   come(bytes);
-  await vi.waitFor(() => expect(holder.getObjectByName("thigh-left")).toBeDefined());
+  await vi.waitFor(() => expect(holder.getObjectByName("pedal-left")).toBeDefined());
   // One rider on the bike's place, not two; the figure's shapes are let go of.
   expect(bike()).toBe(holder);
   expect(holder.children.length).toBe(1);
-  expect(holder.children[0].children.length).toBe(13);
+  expect(holder.children[0].children.length).toBe(8);
   expect(h.ridersFreed).toBe(1);
   // The road's picture is of the model too, drawn from shapes of its own: one figure, the stand-in let go of (#468).
   const picture = glass();
   expect(picture.children.length).toBe(1);
-  expect(picture.children[0].children.length).toBe(13);
+  expect(picture.children[0].children.length).toBe(8);
   expect(h.twinsFreed).toBe(1);
   const mirrored = picture.getObjectByName("bike") as Mesh;
   expect(mirrored.geometry).not.toBe((holder.getObjectByName("bike") as Mesh).geometry);
@@ -1573,17 +1573,18 @@ it("takes the modelled rider once its file is read, and lets go of the figure th
   const drawn = (holder.getObjectByName("bike") as Mesh).geometry;
   expect(drawn.getAttribute("color").itemSize).toBe(3);
   // The view moves the model it has now: the frame's pose reaches the legs.
-  const foot = holder.getObjectByName("foot-right")!;
-  const before = foot.position.clone();
+  const thigh = holder.getObjectByName("thigh_R")!;
+  const before = thigh.quaternion.clone();
   view.rerender(<World3D points={points} window={span} rider={{ distance_m: 0, speed_kmh: 25, cadence_rpm: 90 }} onFail={() => {}} fetchModels={mine} />);
   await step(100);
   await step(100);
-  expect(foot.position.distanceTo(before)).toBeGreaterThan(0.01);
+  expect(thigh.quaternion.angleTo(before)).toBeGreaterThan(0.01);
   // The model that came is on the rider's layer as the stand-in was: in the rider's shadow map, not in the
   // world's (#515).
   holder.traverse((part) => expect(part.layers.mask).toBe(2));
   // And the picture's legs with them.
-  expect(picture.getObjectByName("foot-right")!.position.distanceTo(foot.position)).toBe(0);
+  expect(picture.getObjectByName("thigh_R")).not.toBe(thigh);
+  expect(picture.getObjectByName("thigh_R")!.quaternion.toArray()).toEqual(thigh.quaternion.toArray());
   let freed = 0;
   drawn.addEventListener("dispose", () => freed++);
   mirrored.geometry.addEventListener("dispose", () => freed++);
@@ -1604,10 +1605,10 @@ it("keeps the figure of shapes where the rider's model does not come, and says w
     return bike();
   };
   // A file that does not come, and one that is no model.
-  expect((await at(async () => Promise.reject(new Error("offline")))).getObjectByName("thigh-left")).toBeUndefined();
+  expect((await at(async () => Promise.reject(new Error("offline")))).getObjectByName("pedal-left")).toBeUndefined();
   expect(warn).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith("The rider's model is not read: offline");
-  expect((await at(async () => new Uint8Array([1, 2, 3]).buffer)).getObjectByName("thigh-left")).toBeUndefined();
+  expect((await at(async () => new Uint8Array([1, 2, 3]).buffer)).getObjectByName("pedal-left")).toBeUndefined();
   expect(warn).toHaveBeenCalledTimes(2);
   expect(h.ridersFreed).toBe(1);
   // A view told to draw by rule asks for nothing.
@@ -1637,9 +1638,9 @@ it("takes no model that comes after the view is closed, and lets go of what was 
   expect(h.ridersFreed).toBe(1);
   const freed = vi.spyOn(BufferGeometry.prototype, "dispose");
   come(bytes);
-  await vi.waitFor(() => expect(freed.mock.calls.length).toBeGreaterThanOrEqual(8));
-  // The eight shapes read, and none drawn in their place.
-  expect(freed.mock.calls.length).toBe(8);
+  await vi.waitFor(() => expect(freed.mock.calls.length).toBeGreaterThanOrEqual(5));
+  // The five shapes read, and none drawn in their place.
+  expect(freed.mock.calls.length).toBe(5);
   expect(holder.children).toEqual([figure]);
   expect(h.ridersFreed).toBe(1);
   freed.mockRestore();
@@ -1821,16 +1822,16 @@ it("draws a line round the rider in a style that has one, a third of the style's
   ink.addEventListener("dispose", inkGone);
 
   come(bytes);
-  await vi.waitFor(() => expect(bike().getObjectByName("thigh-left")).toBeDefined());
+  await vi.waitFor(() => expect(bike().getObjectByName("pedal-left")).toBeDefined());
   // The stand-in's lines are let go of with it; the model has its own.
   expect(firstGone).toHaveBeenCalledTimes(1);
   expect(inkGone).toHaveBeenCalledTimes(1);
   for (const part of standIn) expect(lineOf(part)).toEqual([]);
   const model = meshes(bike());
-  expect(model.length).toBe(13);
+  expect(model.length).toBe(7);
   // Round the rider, not round the bike: a line makes a blot of a chain, and a wheel's is cut off by the road.
   const lined = model.filter((part) => lineOf(part).length > 0).map((part) => part.name);
-  expect(lined.sort()).toEqual(["body", "foot-left", "foot-right", "shin-left", "shin-right", "thigh-left", "thigh-right"]);
+  expect(lined).toEqual(["body"]);
   expect(model.filter((part) => lineOf(part).length === 0).map((part) => part.name).sort()).toEqual(["bike", "cranks", "pedal-left", "pedal-right", "wheel-front", "wheel-rear"]);
   for (const part of model) expect(lineOf(part).length).toBeLessThan(2);
   const body = bike().getObjectByName("body") as Mesh;

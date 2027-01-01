@@ -122,12 +122,28 @@ A model taken from a pack goes in only with its row there.
 ## The rider
 
 `rider.py` makes the rider and the road bike (#470), one for every style, into
-`src/assets/world/rider.glb`. It is in parts, each an object whose origin is
-the joint it turns about (the wheel, the cranks, a pedal, a thigh, a shin, a
-foot; the bike and the rider's body stand still), and the app puts them
-together and moves them (`src/components/training/world/riderParts.ts`). The
-measures of the bike and of the leg are in both, and a test holds them
-together: change one, change the other.
+`src/assets/world/rider.glb`. The bike is in parts, each an object whose origin
+is the joint it turns about (the wheel, the cranks, a pedal; the frame stands
+still), and the app puts them together and moves them
+(`src/components/training/world/riderParts.ts`). The measures of the bike and
+of the leg are in both, and a test holds them together: change one, change the
+other.
+
+The rider is one body on a skeleton (#562): a corner follows one bone, or at a
+joint the two that meet in it, so a knee bends with no seam. The skeleton is
+the app's to know:
+
+- its bones, by name: `pelvis`, `spine`, `chest`, `neck`, `head`, and a side
+  (`_R`, `_L`) `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`;
+- the app turns the legs' (`thigh`, `shin`, `foot`) and leaves the rest as
+  they rest: a body without one of those six is not read;
+- the legs rest, both, as the right leg is with the cranks `REST` radians on
+  from the top: the knee bent midway between its most and its least. The app
+  turns a bone from how it rests, so the body must be drawn as its bones rest;
+- a corner follows four bones at most.
+
+The budget: the rider and the bike together stay under 16 000 triangles, and
+the file uncompressed (see above).
 
 A colour's fourth part says whose the colour is: 1 the model's own, 0.5 the
 rider's kit, 0.25 the frame's paint. Those two are white in the file (grey for
