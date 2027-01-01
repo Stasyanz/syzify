@@ -1250,7 +1250,7 @@ export const it: Messages = {
   "training.devices.notShifting": "Attiva i rapporti virtuali per cambiare con questo",
   "training.devices.battery": "Batteria {pct}%",
   "training.devices.onLaunch": "Connetti all'avvio di Syzify",
-  "training.devices.onLaunchHint": "Per un dispositivo che altrimenti il rullo collegherebbe a sé, ad esempio un telecomando del cambio. Syzify si collega per primo: una volta avviato e aperto l'archivio, cerca il dispositivo e tiene in esecuzione il suo plugin finché Syzify resta aperto. Risveglia il dispositivo prima di accendere il rullo.",
+  "training.devices.onLaunchHint": "Per un dispositivo che altrimenti il rullo collegherebbe a sé, ad esempio un telecomando del cambio. Syzify si collega per primo: una volta avviato e aperto l'archivio, cerca il dispositivo e tiene in esecuzione il suo plugin finché Syzify resta aperto. Risveglia il dispositivo prima di accendere il rullo. La connessione resta attiva per tutto quel tempo e consuma la batteria di un dispositivo che ne ha una: chiudi Syzify quando non intendi pedalare.",
   "training.devices.connectNow": "Connetti ora",
   "training.devices.chosen": "Si collega insieme ai rulli",
   "training.devices.chosenSeen": "Vicino: si collega insieme ai rulli",

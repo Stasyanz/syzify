@@ -1282,7 +1282,7 @@ export const en = {
   "training.devices.notShifting": "Turn the virtual gears on to shift with it",
   "training.devices.battery": "Battery {pct}%",
   "training.devices.onLaunch": "Connect when Syzify starts",
-  "training.devices.onLaunchHint": "For a device that your trainer would otherwise connect to itself, a shifting remote for one. Syzify connects to it first: once it has started and its vault is open, it looks for the device and keeps its plugin running for as long as Syzify is open. Wake the device before you switch the trainer on.",
+  "training.devices.onLaunchHint": "For a device that your trainer would otherwise connect to itself, a shifting remote for one. Syzify connects to it first: once it has started and its vault is open, it looks for the device and keeps its plugin running for as long as Syzify is open. Wake the device before you switch the trainer on. The connection is held all that time, which uses the battery of a device that runs on one: close Syzify when you are not going to ride.",
   "training.devices.connectNow": "Connect now",
   "training.devices.chosen": "Joins when you connect the trainer",
   "training.devices.chosenSeen": "Nearby: joins when you connect the trainer",
