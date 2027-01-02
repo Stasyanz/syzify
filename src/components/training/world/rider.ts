@@ -28,9 +28,9 @@ export const SHIN = 0.48;
 const ANKLE = 0.06;
 /** The pedals and the hips, metres to each side. */
 const PEDAL_OUT = 0.12;
-const HIP_OUT = 0.09;
+const HIP_OUT = 0.113;
 const HAND_OUT = 0.19;
-const SHOULDER_OUT = 0.17;
+const SHOULDER_OUT = 0.216;
 
 /** A rider slower than this stands, km/h: the legs stop. */
 const STANDING_KMH = 0.5;

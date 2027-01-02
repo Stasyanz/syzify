@@ -18,5 +18,6 @@ mkdir -p "$out"
 for style in natural cyberpunk cartoon; do
   "$blender" -b --factory-startup --python-exit-code 1 -P "$here/build.py" -- "$out/$style.glb"
 done
-# The rider and the bike (#470): one for every style, in parts the app moves.
-"$blender" -b --factory-startup --python-exit-code 1 -P "$here/rider.py" -- "$out/rider.glb"
+# The rider and the bike (#470): one for every style, in parts the app moves. On one thread: the evening of
+# the hips' skin adds up otherwise on more, in the last digits, and the file would differ by the computer.
+"$blender" -b -t 1 --factory-startup --python-exit-code 1 -P "$here/rider.py" -- "$out/rider.glb"

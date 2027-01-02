@@ -4,7 +4,7 @@ import { Bone, BufferGeometry, Color, Group, Mesh, Quaternion, SkinnedMesh, Vect
 import { expect, it, vi } from "vitest";
 import { builtModels, glb } from "../../../test/glb";
 import { CRANK, SHIN, THIGH, kneeAt, pedalAt, type Side } from "./rider";
-import { BACK_LOW, BACK_UP, BOB, BODY_STAYS, DROPS, HEAD_KEPT, HEAD_LOW, HIPS_LOW, HIPS_UP, HIP_LOW, HIP_UP, KIT, MEASURES, PAINT, PARTS, PULL, PULL_LOW, ROCK, ROCK_LOW, ankleAt, bendAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
+import { BACK_LOW, BACK_UP, BOB, BODY_STAYS, DROPS, FIST, HEAD_KEPT, HEAD_LOW, HIPS_LOW, HIPS_UP, HIP_LOW, HIP_UP, KIT, MEASURES, PAINT, PARTS, PULL, PULL_LOW, ROCK, ROCK_LOW, ankleAt, bendAt, footPitch, letGoOf, modelledRider, readRider, type RiderShapes } from "./riderParts";
 
 const far = (a: Side, b: Side) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const built = async () => readRider(await builtModels("rider.glb"));
@@ -32,6 +32,9 @@ it("is measured as the asset build measures it: one bike, one leg, in both (#470
   };
   expect(Object.keys(MEASURES).length).toBe(12);
   for (const [name, value] of Object.entries(MEASURES)) expect([name, said(name)]).toEqual([name, value]);
+  // The closed hand too: the build holds its own numbers to the hand it closes.
+  const fist = /^FIST = \{"hollow": \((.+?)\), "runs": \((.+?)\)\}$/m.exec(script)!;
+  expect(fist.slice(1).map((numbers) => numbers.split(", ").map(Number))).toEqual([[...FIST.hollow], [...FIST.runs]]);
   // The foot's ankling too.
   expect(script).toContain("return 0.3 + 0.17 * math.cos(crank - 3.9)");
   expect(footPitch(3.9)).toBeCloseTo(0.47, 9);
@@ -83,10 +86,10 @@ it("reads the rider's parts as built: each with a normal and a colour of four pa
     expect(shape.getAttribute("color").itemSize).toBe(4);
     triangles += shape.index!.count / 3;
   }
-  // A rider one looks at all ride long, and one: some ten thousand triangles, and four thousand more for
-  // the rims, cut fine where the name stands on them.
+  // A rider one looks at all ride long, and one: a body of some twenty-five thousand triangles, its hands
+  // and face among them, the bike's ten thousand, and the rims cut fine where the name stands on them.
   expect(triangles).toBeGreaterThan(8000);
-  expect(triangles).toBeLessThan(16000);
+  expect(triangles).toBeLessThan(40000);
   const box = (name: (typeof PARTS)[number]) => {
     shapes[name].computeBoundingBox();
     return shapes[name].boundingBox!;
@@ -281,8 +284,8 @@ it("moves the legs with the cranks: every joint where the bones meet, the foot o
     const weight = shapes.body.getAttribute("skinWeight");
     const which = body.skeleton.bones.indexOf(bone(name));
     const all: number[] = [];
-    for (let i = 0; i < index.count; i++) if (index.getX(i) === which && weight.getX(i) > 0.999) all.push(i);
-    expect(all.length).toBeGreaterThan(40);
+    for (let i = 0; i < index.count; i++) if (index.getX(i) === which && weight.getX(i) > 0.9999) all.push(i);
+    expect(all.length).toBeGreaterThan(30);
     return all.filter((_, k) => k % 7 === 0);
   };
   const rested = (i: number) => new Vector3().fromBufferAttribute(shapes.body.getAttribute("position"), i);
@@ -555,7 +558,7 @@ it("stands the rider out of the saddle: the hips over the bracket, the hands kep
       expect(shoulder.distanceTo(elbow)).toBeCloseTo(upper, 6);
       expect(elbow.distanceTo(hand.at)).toBeCloseTo(fore, 6);
       const reach = shoulder.distanceTo(hand.at) / (upper + fore);
-      expect(reach).toBeLessThan(0.98);
+      expect(reach).toBeLessThan(0.99);
       expect(reach).toBeGreaterThan(0.85);
       if (letter === "R") elbows.push(reach);
       // It bends to the side it is drawn bent to: out and down, not forward.
@@ -650,21 +653,34 @@ it("sprints: out of the saddle and low over the bars, the hands in the drops, th
     expect(road("head").angleTo(about(RIGHT, HEAD_LOW).multiply(seated.head.road))).toBeLessThan(1e-3);
     expect(new Vector3(0, 0, -1).applyQuaternion(road("head").multiply(seated.head.road.clone().invert())).y).toBeCloseTo(Math.sin(HEAD_LOW), 4);
     for (const [side, letter] of [[1, "R"], [-1, "L"]] as const) {
-      // The hands are in the drops: under the hoods and a little behind and outside them.
+      // The hands are in the drops: the wrists under where the hoods had them.
       const hand = inRider(`hand_${letter}`);
       const was = seated[`hand_${letter}`];
-      expect(hand.at.distanceTo(was.at.clone().add(new Vector3(side * DROPS.out, DROPS.up, -DROPS.forward)))).toBeLessThan(1e-6);
-      expect(hand.at.y).toBeLessThan(was.at.y - 0.15);
+      expect(hand.at.y).toBeLessThan(was.at.y - 0.08);
       // Each has come round from how it lay on the hoods, and is held so on the bar: it does not twist
       // there as the arm over it works.
+      const round = hand.turned.clone().multiply(was.turned.clone().invert());
       expect(hand.turned.angleTo(was.turned)).toBeGreaterThan(0.2);
       grips[letter] ??= hand.turned.clone();
       expect(hand.turned.angleTo(grips[letter])).toBeLessThan(1e-3);
-      // How it is held: as it came round with the forearm, in a sprint with neither pedal pushed.
-      if (crank === 0) {
-        const round = (now: Quaternion, then: Quaternion) => now.clone().multiply(then.clone().invert());
-        expect(round(hand.turned, was.turned).angleTo(round(inRider(`forearm_${letter}`).turned, seated[`forearm_${letter}`].turned))).toBeLessThan(1e-3);
-      }
+      // The closed hand's hollow is where the drops are held, and runs as the hand holds them.
+      const fist = (of: readonly [number, number, number]) => new Vector3(side * of[2], of[1], -of[0]);
+      expect(fist(FIST.hollow).applyQuaternion(round).add(hand.at).distanceTo(new Vector3(side * DROPS.out, DROPS.at[1], -DROPS.at[0]))).toBeLessThan(1e-6);
+      expect(fist(FIST.runs).applyQuaternion(round).angleTo(new Vector3(0, DROPS.along[1], -DROPS.along[0]))).toBeLessThan(1e-3);
+      // The bar is there, to either hand: the middle of the eight points that go round it nearest the
+      // hollow is in the hand's own line, and a finger's thickness back from the hollow, to the palm.
+      const held = new Vector3(side * DROPS.out, DROPS.at[1], -DROPS.at[0]);
+      const drawn = part(model, "bike").geometry.getAttribute("position");
+      const points = new Map(Array.from({ length: drawn.count }, (_, i) => new Vector3().fromBufferAttribute(drawn, i)).map((p) => [p.toArray().join(), p]));
+      const ring = [...points.values()].sort((a, b) => a.distanceTo(held) - b.distanceTo(held)).slice(0, 8);
+      const off = held.clone().sub(ring.reduce((sum, p) => sum.add(p), new Vector3()).divideScalar(8));
+      expect(Math.abs(off.x)).toBeLessThan(0.004);
+      const past = off.dot(new Vector3(0, DROPS.along[0], DROPS.along[1]).normalize());
+      expect(past).toBeGreaterThan(0.007);
+      expect(past).toBeLessThan(0.015);
+      // The wrist is not broken: the hand goes on as the forearm comes, within thirty-five degrees.
+      const forearm = hand.at.clone().sub(inRider(`forearm_${letter}`).at);
+      expect(fist(FIST.hollow).applyQuaternion(round).angleTo(forearm)).toBeLessThan(0.6);
       // The shoulders are down with the back, the elbows bent.
       const shoulder = inRider(`upper_arm_${letter}`).at;
       expect(shoulder.y).toBeLessThan(seated[`upper_arm_${letter}`].at.y - 0.05);
@@ -684,10 +700,15 @@ it("sprints: out of the saddle and low over the bars, the hands in the drops, th
     return inRider("pelvis").at.y;
   };
   expect(hipsHigh(Math.PI / 2) - hipsHigh(0)).toBeGreaterThan(0.003);
-  // Half way into the sprint the hands are half way down.
+  // Half way into the sprint the hands are half way down, and half way round.
   model.pose(1, 0, 0, 0.5);
   model.group.updateMatrixWorld(true);
-  expect(inRider("hand_R").at.y).toBeCloseTo(seated.hand_R.at.y + DROPS.up / 2, 6);
+  const halfWay = inRider("hand_R").at.clone();
+  const halfRound = inRider("hand_R").turned.clone();
+  model.pose(1, 0, 0, 1);
+  model.group.updateMatrixWorld(true);
+  expect(halfWay.distanceTo(inRider("hand_R").at.clone().lerp(seated.hand_R.at, 0.5))).toBeLessThan(1e-6);
+  expect(halfRound.angleTo(inRider("hand_R").turned.clone().slerp(seated.hand_R.turned, 0.5))).toBeLessThan(1e-3);
   // A sprint is all of the rider: the climber's stance has what the sprint leaves of them.
   const all = () => [model.group.rotation.z, ...body.skeleton.bones.flatMap((b) => [...b.position.toArray(), ...b.quaternion.toArray()])];
   const same = (a: number[], b: number[]) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i], 6));

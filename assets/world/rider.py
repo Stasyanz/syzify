@@ -1,9 +1,11 @@
 """The 3D world's rider and road bike (#470), built by Blender without its window:
 
-    blender -b --python-exit-code 1 -P assets/world/rider.py -- <out.glb>
+    blender -b -t 1 --factory-startup --python-exit-code 1 -P assets/world/rider.py -- <out.glb>
 
-or `npm run build:assets`. Made here, by rule, from nothing, as the world's
-other models are (see build.py): the file is the repository's own.
+or `npm run build:assets`. The bike is made here, by rule, from nothing, as
+the world's other models are (see build.py). The rider's body is a human's,
+made by human.py (which see) and kept beside this as human.glb: it is read
+here, dressed and seated.
 
 The bike is in parts, each an object whose origin is the joint it turns
 about, drawn as it lies at rest; the rider is one body on a skeleton (#562),
@@ -29,11 +31,12 @@ is also put together and a picture of it rendered, to look at.
 """
 
 import math
+import os
 import sys
 
 import bmesh
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 Rgba = tuple[float, float, float, float]
 Side = tuple[float, float]
@@ -49,10 +52,11 @@ BIBS: Rgba = (0.012, 0.012, 0.016, 1.0)
 BLACK: Rgba = (0.012, 0.012, 0.014, 1.0)
 RUBBER: Rgba = (0.02, 0.02, 0.022, 1.0)
 CARBON: Rgba = (0.035, 0.036, 0.042, 1.0)
-METAL: Rgba = (0.42, 0.44, 0.47, 1.0)
 STEEL: Rgba = (0.16, 0.17, 0.19, 1.0)
 WHITE: Rgba = (0.86, 0.86, 0.84, 1.0)
 LENS: Rgba = (0.02, 0.03, 0.06, 1.0)
+# A helmet's foam, seen in the walls of its vents.
+FOAM: Rgba = (0.2, 0.2, 0.21, 1.0)
 
 # The measures the app's rider.ts has too: a point is metres forward of the bike's middle, and up.
 WHEEL = 0.34
@@ -67,14 +71,18 @@ CLAMP: Side = (0.47, 0.93)
 HOODS: Side = (0.58, 0.985)
 HIP: Side = (-0.23, 1.1)
 SHOULDER: Side = (0.2, 1.45)
-HEAD: Side = (0.33, 1.62)
+HEAD: Side = (0.381, 1.687)
 CRANK = 0.17
 THIGH = 0.44
 SHIN = 0.48
 PEDAL_OUT = 0.12
-HIP_OUT = 0.09
+HIP_OUT = 0.113
 HAND_OUT = 0.2
-SHOULDER_OUT = 0.17
+# The wrist from the hood's top: behind it and level with its body, and out of the hood's line by
+# `WRIST_OUT`, the palm lying against the hood's outer side.
+WRIST: Side = (-0.092, -0.004)
+WRIST_OUT = 0.026
+SHOULDER_OUT = 0.216
 # The ankle from the pedal's axle when the foot lies flat, and the elbow's hang.
 ANKLE: Side = (-0.1, 0.1)
 ELBOW = 0.09
@@ -99,6 +107,8 @@ class Part:
         self.colors: list[Rgba] = []
         # A point's bones, by the point's number: of a part that has a skeleton.
         self.skins: dict[int, Skin] = {}
+        # Edges shown as edges, two points each: all others are smoothed over.
+        self.sharp: set[frozenset[int]] = set()
 
     def follow(self, start: int, skin: Skin | None) -> None:
         """The points from `start` on follow `skin`."""
@@ -106,19 +116,26 @@ class Part:
             for i in range(start, len(self.verts)):
                 self.skins[i] = skin
 
+    def take(self, verts: list[Vector], faces: list[list[int]], colors: list[Rgba], skins: dict[int, Skin]) -> None:
+        """Points and faces made elsewhere, added to the part's own."""
+        start = len(self.verts)
+        self.verts += verts
+        self.faces += [[start + i for i in face] for face in faces]
+        self.colors += colors
+        self.skins.update({start + i: skin for i, skin in skins.items()})
+
     def moved(self, start: int, matrix: Matrix) -> None:
         """The points from `start` on, put where `matrix` has them."""
         for i in range(start, len(self.verts)):
             self.verts[i] = matrix @ self.verts[i]
 
-    def tube(self, path, radii, color, sides: int = 12, caps: str = "both", boxy: float = 1.0, first: Vector | None = None, skin: Skin | list[Skin] | None = None, fuller: list[float] | None = None) -> None:
+    def tube(self, path, radii, color, sides: int = 12, caps: str = "both", boxy: float = 1.0, first: Vector | None = None, skin: Skin | list[Skin] | None = None) -> None:
         """A skin over rings along `path`: a ring is an ellipse across the path, `radii[i]` its two
         halves (the first along `first`, which is the rider's right unless the path runs that way,
         then up). `color` is one colour, one a stretch, or a function of (stretch, side, sides).
         `caps` rounds the ends: "both", "start", "end", "none". `boxy` under 1 squares the half of
         the ring on the second half-axis's side: a sole. `skin` is the bones the tube follows: one
-        for all of it, or one a ring of the path (an end's cap follows as its ring does). `fuller` makes
-        a ring's half that is against its second half-axis (a leg's front) that share fuller: a kneecap."""
+        for all of it, or one a ring of the path (an end's cap follows as its ring does)."""
         path = [Vector(p) for p in path]
         n = len(path)
         skins = skin if isinstance(skin, list) else [skin] * n
@@ -140,8 +157,6 @@ class Part:
                 s = math.sin(a)
                 if boxy != 1.0 and s > 0:
                     s = s**boxy
-                if fuller and s < 0:
-                    s *= 1 + fuller[of]
                 self.verts.append(center + frame[0] * (ra * math.cos(a)) + frame[1] * (rb * s))
             self.follow(start, skins[of])
             return start
@@ -180,41 +195,10 @@ class Part:
         rings = [ring(path[i], frames[i], *radii[i], i) for i in range(n)]
         for i in range(n - 1):
             join(rings[i], rings[i + 1], i)
-            if fuller:
-                # A limb's skin: where the path bends more sharply than the limb is thick, a ring cuts the
-                # next one on the inside of the bend, and the skin folds there. (Not asked of two rings a few
-                # millimetres apart, which are a step in the skin: a hem, a sock's top.)
-                run = path[i + 1] - path[i]
-                folded = [j for j in range(sides) if (self.verts[rings[i + 1] + j] - self.verts[rings[i] + j]).dot(run) <= 0]
-                assert run.length < 0.01 or not folded, f"the rings {i} and {i + 1} of a limb cut one another"
         if caps in ("both", "start"):
             cap(0, -1, rings[0], 0)
         if caps in ("both", "end"):
             cap(n - 1, 1, rings[-1], n - 2)
-
-    def ball(self, center: Vector, radii: tuple[float, float, float], color, around: int = 16, rings: int = 10, shape=None, along: bool = False, skin: Skin | None = None) -> None:
-        """An ellipsoid; `shape` moves a point of it (given the point, returns one); `color` may be
-        a function of the point on the unit ball. Its poles are up and down, or with `along` fore
-        and aft: its faces then run in lanes down its length."""
-        start = len(self.verts)
-        units = []
-        for i in range(rings + 1):
-            lat = math.pi * i / rings - math.pi / 2
-            for j in range(around):
-                lon = 2 * math.pi * j / around
-                u = Vector((math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)))
-                units.append(Vector((u.x, u.z, u.y)) if along else u)
-        for u in units:
-            p = Vector(center) + Vector((u.x * radii[0], u.y * radii[1], u.z * radii[2]))
-            self.verts.append(shape(p) if shape else p)
-        self.follow(start, skin)
-        for i in range(rings):
-            for j in range(around):
-                k = (j + 1) % around
-                a, b = start + i * around, start + (i + 1) * around
-                self.faces.append([a + j, a + k, b + k, b + j])
-                middle = (units[i * around + j] + units[(i + 1) * around + k]) / 2
-                self.colors.append(color(middle) if callable(color) else color)
 
     def turned(self, profile: list[tuple[float, float]], color, center: Side = (0.0, 0.0), around: int = 40, closed: bool = True, angles: list[float] | None = None) -> None:
         """A profile turned about the axle through `center` across the bike: its points are
@@ -252,6 +236,9 @@ class Part:
         shaped = bmesh.new()
         shaped.from_mesh(mesh)
         bmesh.ops.recalc_face_normals(shaped, faces=shaped.faces)
+        for edge in shaped.edges:
+            if frozenset(v.index for v in edge.verts) in self.sharp:
+                edge.smooth = False
         shaped.to_mesh(mesh)
         shaped.free()
         for polygon in mesh.polygons:
@@ -270,116 +257,6 @@ class Part:
                     group = made.vertex_groups.get(bone) or made.vertex_groups.new(name=bone)
                     group.add([i], share / whole, "REPLACE")
         return made
-
-
-def weld(made: bpy.types.Object, onto: list[range], limbs: list[range]) -> None:
-    """Make one skin of shells that run into one another: the `limbs` and what they are joined `onto`, both
-    as ranges of the object's points. What of each was inside the other is gone, and where they met the
-    skin is smooth across: no line shows there, as it does between two shells that only cut one another."""
-    mesh = made.data
-    of_limb = {i for r in limbs for i in r}
-    of_any = of_limb | {i for r in onto for i in r}
-    for polygon in mesh.polygons:
-        polygon.hide = not all(v in of_any for v in polygon.vertices)
-        polygon.select = not polygon.hide and all(v in of_limb for v in polygon.vertices)
-    for vertex in mesh.vertices:
-        vertex.hide = vertex.index not in of_any
-        vertex.select = vertex.index in of_limb
-    for edge in mesh.edges:
-        edge.hide = not all(v in of_any for v in edge.vertices)
-        edge.select = all(v in of_limb for v in edge.vertices)
-    before = len(mesh.polygons)
-    bpy.context.view_layer.objects.active = made
-    made.select_set(True)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.intersect_boolean(operation="UNION", use_self=True, solver="EXACT")
-    bpy.ops.mesh.reveal(select=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    made.select_set(False)
-    assert len(mesh.polygons) != before, "the shells were not joined"
-    # The points made where the shells met follow no bone yet: each is given what the points round it follow,
-    # the four bones it follows most.
-    beside: dict[int, set[int]] = {}
-    for edge in mesh.edges:
-        a, b = edge.vertices
-        beside.setdefault(a, set()).add(b)
-        beside.setdefault(b, set()).add(a)
-    boneless = {v.index for v in mesh.vertices if not v.groups}
-    seam = set(boneless)
-    # The join is of the trunk with both legs, not of one leg with the other only: shells drawn apart would
-    # pass for joined otherwise, and a Blender that gave the new points their bones would leave no join to ease.
-    whose = {group.index: group.name for group in made.vertex_groups}
-    met = [{whose[g.group] for g in mesh.vertices[j].groups} for i in sorted(seam) for j in sorted(beside[i] - seam)]
-    assert any(not by & {"thigh_R", "thigh_L"} for by in met), "the trunk is not in the join"
-    for thigh in ("thigh_R", "thigh_L"):
-        assert any(thigh in by for by in met), f"the leg of {thigh} is not in the join"
-    while boneless:
-        found: dict[int, dict[int, float]] = {}
-        for i in sorted(boneless):
-            share: dict[int, float] = {}
-            for j in sorted(beside[i] - boneless):
-                for g in mesh.vertices[j].groups:
-                    share[g.group] = share.get(g.group, 0.0) + g.weight
-            if share:
-                found[i] = dict(sorted(share.items(), key=lambda item: (-item[1], item[0]))[:4])
-        assert found, "points of the joined skin are beside none that follows a bone"
-        for i, share in found.items():
-            whole = sum(share.values())
-            for group, weight in share.items():
-                made.vertex_groups[group].add([i], weight / whole, "REPLACE")
-        boneless -= set(found)
-    # Across the join the skin passes from the one shell's bones to the other's by degrees: the points within
-    # a few edges of it each take on part of what those round them follow, over and over. Left as they were,
-    # the two sides would pull apart at the join as the limb turns, and the skin between them tear into teeth.
-    near = set(seam)
-    for _ in range(3):
-        near |= {j for i in near for j in beside[i]}
-    # And the join itself is eased out: where two rounded shells met there was a groove, and the points by it
-    # are drawn toward the middle of those round them until it is a hollow with no edge.
-    # Only points in cloth of one colour are moved: an edge between two colours stays where it was drawn.
-    paint = mesh.color_attributes["Color"].data
-    worn: dict[int, set[tuple[float, ...]]] = {}
-    for polygon in mesh.polygons:
-        for corner in polygon.loop_indices:
-            worn.setdefault(mesh.loops[corner].vertex_index, set()).add(tuple(round(c, 3) for c in paint[corner].color))
-    plain = {i for i in near if len(worn[i]) == 1}
-    # A step toward the middle, then a step back from it, a little longer: the first alone would draw every
-    # rounded shape in with the groove, and the second gives the shapes back what the first took.
-    for step in range(16):
-        at_rest = {i: mesh.vertices[i].co.copy() for i in near | {j for i in near for j in beside[i]}}
-        for i in sorted(plain):
-            middle = sum((at_rest[j] for j in sorted(beside[i])), Vector((0, 0, 0))) / len(beside[i])
-            mesh.vertices[i].co = at_rest[i].lerp(middle, 0.5 if step % 2 == 0 else -0.53)
-    # Down the middle, where the two thighs met one another, the groove is filled besides: steps toward the
-    # middle only, the stronger the nearer the middle. A deep, sharp cleft there takes the shadow of the one
-    # side and shows it as a dark wedge.
-    cleft = 0.035
-    for _ in range(10):
-        at_rest = {i: mesh.vertices[i].co.copy() for i in near | {j for i in near for j in beside[i]}}
-        for i in sorted(plain):
-            if abs(at_rest[i].x) < cleft:
-                middle = sum((at_rest[j] for j in sorted(beside[i])), Vector((0, 0, 0))) / len(beside[i])
-                mesh.vertices[i].co = at_rest[i].lerp(middle, 0.6 * (1 - abs(at_rest[i].x) / cleft))
-    follows = {i: {g.group: g.weight for g in mesh.vertices[i].groups} for i in near | {j for i in near for j in beside[i]}}
-    for _ in range(14):
-        eased = {}
-        for i in sorted(near):
-            share = {group: weight / 2 for group, weight in follows[i].items()}
-            for j in sorted(beside[i]):
-                for group, weight in follows[j].items():
-                    share[group] = share.get(group, 0.0) + weight / (2 * len(beside[i]))
-            eased[i] = share
-        follows.update(eased)
-    for i in sorted(near):
-        kept = dict(sorted(follows[i].items(), key=lambda item: (-item[1], item[0]))[:4])
-        whole = sum(kept.values())
-        for group in made.vertex_groups:
-            if group.index in kept:
-                group.add([i], kept[group.index] / whole, "REPLACE")
-            else:
-                group.remove([i])
-    for polygon in mesh.polygons:
-        polygon.use_smooth = True
 
 
 def bike() -> None:
@@ -544,14 +421,13 @@ def elbow_at(shoulder: Side, hand: Side) -> Side:
 def arm(side: int) -> tuple[Vector, Vector, Vector]:
     """An arm's shoulder, elbow and hand, on the rider's right (1) or left (-1)."""
     joint: Side = (SHOULDER[0], SHOULDER[1] - 0.012)
-    hand: Side = (HOODS[0] - 0.012, HOODS[1] + 0.022)
-    return at(joint, side * SHOULDER_OUT * 0.9), at(elbow_at(joint, hand), side * (HAND_OUT + 0.02)), at(hand, side * HAND_OUT)
+    hand: Side = (HOODS[0] + WRIST[0], HOODS[1] + WRIST[1])
+    return at(joint, side * SHOULDER_OUT * 0.9), at(elbow_at(joint, hand), side * (HAND_OUT + 0.02 + WRIST_OUT)), at(hand, side * (HAND_OUT + WRIST_OUT))
 
 
 # The spine from the hips to the neck's root, and the body's girth at each of its points.
 SPINE: list[Side] = [(-0.238, 1.094), (-0.225, 1.115), (-0.17, 1.175), (-0.1, 1.245), (-0.02, 1.32), (0.07, 1.39), (0.15, 1.445), (0.2, 1.482), (0.225, 1.502), (0.245, 1.52)]
-GIRTH = [(0.06, 0.045), (0.122, 0.088), (0.148, 0.11), (0.146, 0.108), (0.15, 0.11), (0.166, 0.116), (0.186, 0.112), (0.172, 0.09), (0.095, 0.066), (0.064, 0.062)]
-NECK: list[Side] = [(0.225, 1.5), (0.275, 1.548), (0.31, 1.588)]
+NECK: list[Side] = [(0.301, 1.512), (0.336, 1.553), (0.371, 1.594)]
 # The legs are modelled, and their bones rest, as the right leg is with the cranks this far on from the top:
 # the knee is then bent midway between its most and its least, and no turn of the cranks pulls the skin far.
 REST = 1.5
@@ -572,12 +448,6 @@ def leg(crank: float, side: int) -> tuple[Vector, Vector, Vector, float]:
     return at(HIP, side * HIP_OUT), at(knee_at(HIP, ankle), side * PEDAL_OUT), at(ankle, side * PEDAL_OUT), pitch
 
 
-def hung(start: Vector, end: Vector) -> Matrix:
-    """What puts a limb drawn hanging down from the origin, a unit long, between `start` and `end`."""
-    turn = Vector((0, 0, -1)).rotation_difference((end - start).normalized()).to_matrix().to_4x4()
-    return Matrix.Translation(start) @ turn @ Matrix.Diagonal((1, 1, (end - start).length, 1))
-
-
 def bones() -> list[tuple[str, Vector, Vector, str | None]]:
     """The skeleton: a bone's name, where it starts and ends at rest, and the bone it hangs from. The names
     and the rest are the app's to know (riderParts.ts): it turns the legs' bones with the cranks, and the
@@ -586,7 +456,7 @@ def bones() -> list[tuple[str, Vector, Vector, str | None]]:
         ("pelvis", at(HIP), at(SPINE[2]), None),
         ("spine", at(SPINE[2]), at(SPINE[5]), "pelvis"),
         ("chest", at(SPINE[5]), at(SPINE[8]), "spine"),
-        ("neck", at(SPINE[8]), at(NECK[2]), "chest"),
+        ("neck", at(NECK[0]), at(NECK[2]), "chest"),
         ("head", at(NECK[2]), at((HEAD[0], HEAD[1] + 0.1)), "neck"),
     ]
     for side, s in ((1, "R"), (-1, "L")):
@@ -601,118 +471,589 @@ def bones() -> list[tuple[str, Vector, Vector, str | None]]:
     return out
 
 
+# The rider's bare body, as human.py made it (which see): a human standing, on a skeleton of its own.
+HUMAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "human.glb")
+# How far forward of upright the hips and the three parts of the back lean, each from the lean that is found
+# for the whole back: degrees. The hips least, the shoulders most: a rider's back is rounded.
+BENT = {"pelvis": -16.0, "spine_01": -8.0, "spine_02": 2.0, "spine_03": 10.0}
+# Where the kit ends, as shares of a limb from its upper joint: the shorts and their hem on the thigh, the
+# sleeve and its hem on the upper arm, the sock's top on the shin and where the leg goes into the shoe, the
+# collar's top on the neck.
+SHORTS = (0.7, 0.745)
+SLEEVE = (0.54, 0.62)
+SOCK = (0.69, 0.95)
+# Where the glove's cuff is on the forearm.
+CUFF = 0.93
+COLLAR = (0.38, 0.52)
+# How far forward of upright the neck leans and the head is held, degrees; and how far each joint of a finger,
+# and of a thumb, is closed round the bar, degrees from the knuckle out.
+NECK_LEANT = 20.0
+HEAD_HELD = 4.0
+GRIP = {"finger": (60.0, 75.0, 45.0), "thumb": (30.0, 30.0, 40.0)}
+# How a hand holds its hood: which way its fingers point (forward and up), and how far its palm, turned
+# to the bike's middle, is tipped down (a share of straight inward).
+PALM = {"reach": (1.0, -0.2), "tipped": 0.45}
+# The hand so closed, as the app's `FIST` has it: where its hollow is from the wrist, forward, up and out,
+# and the way that runs, from the first finger to the last.
+FINGERS = ("index", "middle", "ring", "pinky")
+FIST = {"hollow": (0.0928, -0.0417, -0.0109), "runs": (-0.032, -0.0525, 0.03)}
+# How far over the hips' joints the jersey's own hem is, in metres.
+WAIST = 0.1
+# The human's seat and the backs of its thighs are slight for a cyclist's. They are made fuller as it stands, so
+# that they are seated with the rest: the thigh most at `down` of the way from the hip to the knee and not at all
+# `reach` of that way from there, the seat round a point `back` of the hip's joint and `up` from it; `out` metres at most.
+THIGH_FULLER = {"down": 0.15, "reach": 0.5, "out": 0.03}
+SEAT_FULLER = {"back": 0.08, "up": -0.03, "reach": 0.17, "out": 0.018}
+# Seated by turning its bones, the human has its thighs' skin turned into its hips': a pleat at the side of
+# each hip, and a hollow under it. Seven steps take them out, in this order; each works within `reach` metres
+# of a hip's joint, and the less the nearer that edge, so that none shows where it ends.
+# As the bones turn it, the skin is evened against how it lay as the human stood, `times` over.
+HIP_SEATED = {"reach": 0.3, "times": 120, "by": 0.9}
+# It is evened again, as seated, round a point `down` of the way from the hip to the knee, and no nearer the
+# body's middle than `inner` metres: a point goes `by` of the way to the middle of those beside it and then
+# `back`, `times` over, which takes the bumps and leaves the thigh as thick as it was.
+HIP_EVENED = {"down": 0.08, "reach": 0.27, "inner": 0.05, "times": 60, "by": 0.5, "back": 0.52}
+# Between the legs the skin hangs in a knob, seen from behind as the rider stands: it is evened round a point
+# this far `forward` of the hips and `up` from them.
+FORK = {"forward": 0.0, "up": -0.1, "reach": 0.1, "times": 4, "by": 0.5}
+# An edge still folded by more than `over` degrees is opened, with the points `wider` edges round it. More
+# times than these, and the groin is scooped out and the thigh grows thin.
+HIP_OPENED = {"reach": 0.4, "over": 45.0, "wider": 2, "times": 3, "each": 3, "by": 0.5}
+# Evening draws the skin in to the joint; flesh holds it off. It lies `thick` metres round a line across the
+# body, `from` to `to` metres from its middle, this far `forward` of the joint and `up` from it.
+HIP_FLESH = {"from": 0.05, "to": 0.14, "forward": 0.0, "up": 0.0, "thick": 0.1, "soft": 0.02, "times": 6}
+# What is a furrow ahead of the joint still is filled, `times` over, and then evened `after` times: in a band
+# along the furrow, no further than `across` metres from it up the belly or down the thigh. A wider band
+# fills the thigh's own front too, and the leg looks pumped up.
+HIP_FILLED = {"reach": 0.26, "across": 0.1, "times": 70, "by": 0.5, "after": 8}
+# And what each point follows is passed on to those beside it: a thigh lifted to the top of the pedal's round
+# turns the skin over a hand's breadth and more, and does not fold it anew.
+HIP_EASED = {"reach": 0.28, "times": 120, "by": 0.6}
+# Which of the rider's bones a bone of the human's is: the rider has one for a hand where the human has
+# sixteen, one for a foot where it has two. `{}` is the side, R or L.
+BONE = {"Root": "pelvis", "pelvis": "pelvis", "spine_01": "spine", "spine_02": "spine", "spine_03": "chest", "clavicle": "chest", "neck_01": "neck", "head": "head", "upperarm": "upper_arm_{}", "lowerarm": "forearm_{}", "thigh": "thigh_{}", "calf": "shin_{}", "foot": "foot_{}", "ball": "foot_{}"}
+
+
+def seated() -> tuple[list[Vector], list[list[int]], list[Rgba], dict[int, Skin]]:
+    """The human of human.glb made the rider: as tall as the rider, its kit cut into its skin and painted,
+    seated on the bike as the rider's skeleton rests, and each point following the rider's bones. Its feet
+    are left off: the rider's are shoes, drawn by hand."""
+    there = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=HUMAN)
+    came = [o for o in bpy.data.objects if o not in there]
+    rig = next(o for o in came if o.type == "ARMATURE")
+    skin = next(o for o in came if o.type == "MESH" and o.parent == rig)
+    for other in [o for o in came if o not in (rig, skin)]:
+        bpy.data.objects.remove(other)
+    # Facing forward (the file faces back), and grown until its hips are as far apart as the rider's.
+    grown = HIP_OUT / abs(rig.data.bones["thigh_r"].head_local.x)
+    rig.matrix_world = Matrix.Rotation(math.pi, 4, "Z") @ Matrix.Diagonal((grown, grown, grown, 1))
+    bpy.context.view_layer.update()
+    for o in bpy.data.objects:
+        o.select_set(o in (rig, skin))
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    joint = {bone.name: bone.head_local.copy() for bone in rig.data.bones}
+    right = "r" if joint["thigh_r"].x > 0 else "l"
+    letters = {right: "R", "l" if right == "r" else "r": "L"}
+
+    def ours(name: str) -> str:
+        """The rider's bone for the human's."""
+        if name in BONE:
+            return BONE[name]
+        stem, letter = name.rsplit("_", 1)
+        # A finger's bone has its joint's number before the side.
+        return BONE.get(stem, "hand_{}").format(letters[letter])
+
+    # Fuller behind. The hands hang by the thighs as the human stands, and are left alone: a point goes by as
+    # much as it follows the thigh and the hips.
+    lower = {group.index for group in skin.vertex_groups if group.name.startswith(("Root", "pelvis", "thigh", "calf"))}
+    fuller = {}
+    for v in skin.data.vertices:
+        letter = right if v.co.x > 0 else "l" if right == "r" else "r"
+        top, knee = joint[f"thigh_{letter}"], joint[f"calf_{letter}"]
+        share = (v.co - top).dot(knee - top) / (knee - top).length_squared
+        off = (v.co - top.lerp(knee, share)).normalized()
+        thigh = max(0.0, 1 - ((share - THIGH_FULLER["down"]) / THIGH_FULLER["reach"]) ** 2) ** 2 * max(0.0, -off.y)
+        heart = top + Vector((0, -SEAT_FULLER["back"], SEAT_FULLER["up"]))
+        seat_by = max(0.0, 1 - ((v.co - heart).length / SEAT_FULLER["reach"]) ** 2) ** 2 * max(0.0, -v.normal.y)
+        own = sum(g.weight for g in v.groups if g.group in lower)
+        fuller[v.index] = (off * thigh * THIGH_FULLER["out"] + v.normal * seat_by * SEAT_FULLER["out"]) * own
+    for i, out in fuller.items():
+        skin.data.vertices[i].co += out
+
+    # The kit is cut into the skin as it stands, where a limb is straight and a cut across it a ring: each
+    # cut is a plane across the limb, through the faces that are mostly that limb's.
+    cut = bmesh.new()
+    cut.from_mesh(skin.data)
+    follows = cut.verts.layers.deform.verify()
+    named = [group.name for group in skin.vertex_groups]
+
+    def mostly(face: bmesh.types.BMFace) -> str:
+        """The bone of the human's that the face's corners follow most."""
+        share: dict[int, float] = {}
+        for corner in face.verts:
+            for group, weight in corner[follows].items():
+                share[group] = share.get(group, 0.0) + weight
+        return named[max(sorted(share), key=lambda group: share[group])]
+
+    def across(bones: set[str], start: Vector, end: Vector, share: float) -> None:
+        faces = [face for face in cut.faces if mostly(face) in bones]
+        geom = list({item for face in faces for item in (*face.verts, *face.edges)}) + faces
+        bmesh.ops.bisect_plane(cut, geom=geom, dist=1e-5, plane_co=start.lerp(end, share), plane_no=(end - start).normalized())
+
+    waist = joint["thigh_r"] + Vector((0, 0, WAIST))
+    across({"Root", "pelvis", "spine_01", "spine_02", "spine_03"}, waist, waist + Vector((0, 0, 1)), 0.0)
+    throat = {"neck_01", "head", "spine_03", "clavicle_l", "clavicle_r"}
+    for share in COLLAR:
+        across(throat, joint["neck_01"], joint["head"], share)
+    for letter in letters:
+        for share in SHORTS:
+            across({f"thigh_{letter}"}, joint[f"thigh_{letter}"], joint[f"calf_{letter}"], share)
+        for share in SOCK:
+            across({f"calf_{letter}", f"foot_{letter}", f"ball_{letter}"}, joint[f"calf_{letter}"], joint[f"foot_{letter}"], share)
+        for share in SLEEVE:
+            across({f"upperarm_{letter}"}, joint[f"upperarm_{letter}"], joint[f"lowerarm_{letter}"], share)
+        across({f"lowerarm_{letter}", f"hand_{letter}"}, joint[f"lowerarm_{letter}"], joint[f"hand_{letter}"], CUFF)
+
+    def along(face: bmesh.types.BMFace, start: str, end: str) -> float:
+        return (face.calc_center_median() - joint[start]).dot(joint[end] - joint[start]) / (joint[end] - joint[start]).length_squared
+
+    def wears(face: bmesh.types.BMFace) -> Rgba | None:
+        """What the face wears; nothing, if it is of a foot."""
+        bone = mostly(face)
+        stem, letter = bone.rsplit("_", 1) if bone[-2:] in ("_l", "_r") else (bone, "")
+        if bone in throat and along(face, "neck_01", "head") > COLLAR[0]:
+            return TRIM if along(face, "neck_01", "head") < COLLAR[1] else SKIN
+        if stem == "thigh":
+            share = along(face, bone, f"calf_{letter}")
+            return BIBS if share < SHORTS[0] else TRIM if share < SHORTS[1] else SKIN
+        if stem in ("calf", "foot", "ball"):
+            share = along(face, f"calf_{letter}", f"foot_{letter}")
+            return None if share > SOCK[1] else WHITE if share > SOCK[0] else SKIN
+        if stem == "upperarm":
+            share = along(face, bone, f"lowerarm_{letter}")
+            return KIT if share < SLEEVE[0] else TRIM if share < SLEEVE[1] else SKIN
+        if stem in ("lowerarm", "hand"):
+            return SKIN if along(face, f"lowerarm_{letter}", f"hand_{letter}") < CUFF else BLACK
+        # Of the head's own faces these are what is left under the collar: the throat.
+        if stem in ("clavicle", "neck_01", "head"):
+            return KIT
+        if stem in ("Root", "pelvis", "spine_01", "spine_02", "spine_03"):
+            return KIT if face.calc_center_median().z > waist.z else BIBS
+        # A glove: the hand and its fingers.
+        return BLACK
+
+    # The skull's middle from the joint the head turns about, as the human stands: the helmet is drawn round
+    # the rider's head, and the human's is put there.
+    skull = [v.co for v in cut.verts if v[follows].get(named.index("head"), 0.0) > 0.95 and v.co.z > joint["head"].z + 0.03]
+    crown = Vector((0, (min(p.y for p in skull) + max(p.y for p in skull)) / 2, (min(p.z for p in skull) + max(p.z for p in skull)) / 2)) - joint["head"]
+    palette: list[Rgba] = []
+    worn = cut.faces.layers.int.new("worn")
+    bare = []
+    for face in cut.faces:
+        color = wears(face)
+        if color is None:
+            bare.append(face)
+            continue
+        if color not in palette:
+            palette.append(color)
+        face[worn] = palette.index(color)
+    bmesh.ops.delete(cut, geom=bare, context="FACES")
+    cut.to_mesh(skin.data)
+    cut.free()
+
+    # The seat. A bone is put by where it is to start, which way it is turned from how it rests, and how
+    # long it is made: the rider's limbs are not the human's lengths exactly.
+    for bone in rig.data.bones:
+        bone.inherit_scale = "NONE"
+    pose = rig.pose.bones
+
+    def put(name: str, turn: Matrix, stretch: float = 1.0, start: Vector | None = None) -> None:
+        bone = pose[name]
+        bpy.context.view_layer.update()
+        start = start if start is not None else bone.head.copy()
+        bone.matrix = Matrix.Translation(start) @ (turn.to_3x3() @ bone.bone.matrix_local.to_3x3()).to_4x4() @ Matrix.Diagonal((1, stretch, 1, 1))
+        bpy.context.view_layer.update()
+
+    def toward(name: str, end: Vector) -> None:
+        """The bone pointed from where it starts at `end`, and made to reach it."""
+        bone = pose[name]
+        bpy.context.view_layer.update()
+        way = end - bone.head
+        rests = bone.bone.matrix_local.to_3x3() @ Vector((0, 1, 0))
+        put(name, rests.rotation_difference(way.normalized()).to_matrix(), way.length / bone.bone.length)
+
+    hip, _, _, _ = leg(REST, 1)
+    shoulder, _, _ = arm(1)
+
+    def back(lean: float, stretch: float) -> Vector:
+        """The back with this lean (degrees) and this stretch, the hips' joints where the rider's are; where
+        the middle of the shoulders comes."""
+        start = None
+        for _ in range(2):
+            for name, more in BENT.items():
+                own = name == "pelvis"
+                put(name, Matrix.Rotation(-math.radians(lean + more), 3, "X"), 1.0 if own else stretch, start if own else None)
+            middle = (pose["thigh_r"].head + pose["thigh_l"].head) / 2
+            start = pose["pelvis"].head + Vector((0, hip.y - middle.y, hip.z - middle.z))
+        return (pose["upperarm_r"].head + pose["upperarm_l"].head) / 2
+
+    # The lean and the stretch that bring the shoulders where the rider's are, found by trying.
+    lean, stretch = 50.0, 1.1
+    for _ in range(12):
+        now = back(lean, stretch)
+        off = Vector((shoulder.y - now.y, shoulder.z - now.z))
+        if off.length < 1e-6:
+            break
+        by_lean = (back(lean + 0.5, stretch) - now) / 0.5
+        by_stretch = (back(lean, stretch + 0.01) - now) / 0.01
+        det = by_lean.y * by_stretch.z - by_lean.z * by_stretch.y
+        lean += (off.x * by_stretch.z - off.y * by_stretch.y) / det
+        stretch += (by_lean.y * off.y - by_lean.z * off.x) / det
+    now = back(lean, stretch)
+    assert (Vector((shoulder.y, shoulder.z)) - Vector((now.y, now.z))).length < 0.001, "the human's shoulders are not where the rider's are"
+    assert abs(abs(pose["upperarm_r"].head.x) - abs(shoulder.x)) < 0.004, f"the human's shoulders are {abs(pose['upperarm_r'].head.x):.4f} out, the rider's {abs(shoulder.x):.4f}"
+    held = Matrix.Rotation(-math.radians(HEAD_HELD), 3, "X")
+    put("neck_01", Matrix.Rotation(-math.radians(NECK_LEANT), 3, "X"))
+    put("head", held)
+    bpy.context.view_layer.update()
+    # The rider's own measures say where the neck starts, where the head turns and where its middle is: the
+    # helmet is drawn there, and the app's bones are. They are to be the human's.
+    found = {"the neck's root": (pose["neck_01"].head, at(NECK[0])), "the head's joint": (pose["head"].head, at(NECK[2])), "the head": (pose["head"].head + held @ crown, at(HEAD))}
+    off = [f"{name} is at ({is_at.y:.3f}, {is_at.z:.3f}), and the measures have it at ({said.y:.3f}, {said.z:.3f})" for name, (is_at, said) in found.items() if (is_at - said).length > 0.002]
+    assert not off, "; ".join(off)
+    for letter, which in letters.items():
+        side = 1 if which == "R" else -1
+        _, knee, ankle, _ = leg(REST, side)
+        toward(f"thigh_{letter}", knee)
+        toward(f"calf_{letter}", ankle)
+        _, elbow, hand = arm(side)
+        toward(f"upperarm_{letter}", elbow)
+        toward(f"lowerarm_{letter}", hand)
+        # The hand, as the human stands, points down with its palm to the thigh. It is turned to hold the
+        # hood: the fingers forward, the palm to the bike's middle and a little down, the thumb on top.
+        rests = pose[f"hand_{letter}"].bone.matrix_local.to_3x3()
+        fingers = (rests @ Vector((0, 1, 0))).normalized()
+        # Which way the palm faces is read off the hand itself: square to the fingers and to the line of
+        # the knuckles, on the side the thumb is.
+        across = (pose[f"pinky_01_{letter}"].bone.head_local - pose[f"index_01_{letter}"].bone.head_local).normalized()
+        palm = fingers.cross(across).normalized()
+        if palm.dot(pose[f"thumb_03_{letter}"].bone.head_local - pose[f"index_01_{letter}"].bone.head_local) < 0:
+            palm = -palm
+        reach = Vector((0, PALM["reach"][0], PALM["reach"][1])).normalized()
+        down = Vector((-side, 0, -PALM["tipped"]))
+        down = (down - reach * down.dot(reach)).normalized()
+        was = Matrix((fingers, palm, fingers.cross(palm))).transposed()
+        now_is = Matrix((reach, down, reach.cross(down))).transposed()
+        put(f"hand_{letter}", now_is @ was.transposed())
+        # A finger closes toward the palm; the thumb toward the palm and across it. Which way a bone's own
+        # axes lie says nothing of that (they are as the file's reader left them), so the axis a finger
+        # closes about is found from the hand: square to the finger and to where it is to go.
+        for finger in ("index", "middle", "ring", "pinky", "thumb"):
+            first = pose[f"{finger}_01_{letter}"].bone
+            way = (first.tail_local - first.head_local).normalized()
+            about = way.cross((palm + across).normalized() if finger == "thumb" else palm).normalized()
+            for knuckle, closed in enumerate(GRIP["thumb" if finger == "thumb" else "finger"]):
+                bone = pose[f"{finger}_0{knuckle + 1}_{letter}"]
+                bone.rotation_mode = "QUATERNION"
+                bone.rotation_quaternion = Quaternion(bone.bone.matrix_local.to_3x3().inverted() @ about, math.radians(closed))
+    bpy.context.view_layer.update()
+    # The app puts the closed hand round the drops by where its hollow is and which way that runs: it has
+    # the fingers' bones no more, so the measures it goes by are held to the hand as it is closed here. A
+    # closed finger is a ring, its middle the middle of its joints and its tip; the hollow is the middle of
+    # the four rings, and runs from the first finger's to the last's.
+    for letter, which in letters.items():
+        side = 1 if which == "R" else -1
+        rings = [sum([pose[f"{finger}_0{k}_{letter}"].head for k in (1, 2, 3)] + [pose[f"{finger}_03_{letter}"].tail], Vector((0, 0, 0))) / 4 for finger in FINGERS]
+        hollow = sum(rings, Vector((0, 0, 0))) / len(rings) - pose[f"hand_{letter}"].head
+        for name, found_at, said in (("hollow", hollow, FIST["hollow"]), ("run", rings[-1] - rings[0], FIST["runs"])):
+            off = Vector((found_at.y, found_at.z, side * found_at.x)) - Vector(said)
+            assert off.length < 0.001, f"the {which} fist's {name} is ({found_at.y:.4f}, {found_at.z:.4f}, {side * found_at.x:.4f}) forward, up and out, and the measures have it {said}"
+    # Seated as the human's own skin follows its bones, the thigh's skin is turned into the hips' and lies
+    # over it in a pleat. Blender has a tool for that: after the bones have turned the skin, it is evened
+    # against how it lay as the human stood, round the hips' joints and less the further from them.
+    stood = skin.data
+    roots = [rig.matrix_world @ rig.data.bones[f"thigh_{letter}"].head_local for letter in letters]
+    seat = skin.vertex_groups.new(name="seat")
+    for v in stood.vertices:
+        share = min((skin.matrix_world @ v.co - root).length for root in roots) / HIP_SEATED["reach"]
+        if share < 1:
+            seat.add([v.index], min(1.0, 2 * (1 - share)), "REPLACE")
+    even = skin.modifiers.new("seat", "CORRECTIVE_SMOOTH")
+    even.vertex_group = seat.name
+    even.iterations = HIP_SEATED["times"]
+    even.factor = HIP_SEATED["by"]
+    even.smooth_type = "LENGTH_WEIGHTED"
+    even.rest_source = "ORCO"
+    for o in bpy.data.objects:
+        o.select_set(o == skin)
+    bpy.context.view_layer.objects.active = skin
+    # Both at once: applied one after the other, the evening would hold the seated skin to itself.
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    sat = bpy.data.meshes.new_from_object(skin.evaluated_get(depsgraph), preserve_all_data_layers=True, depsgraph=depsgraph)
+    skin.modifiers.clear()
+    skin.data = sat
+    skin.vertex_groups.remove(skin.vertex_groups["seat"])
+
+    mesh = skin.data
+    hips = [leg(REST, side)[0] for side in (1, -1)]
+    joined: dict[int, set[int]] = {}
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        joined.setdefault(a, set()).add(b)
+        joined.setdefault(b, set()).add(a)
+    hearts = [leg(REST, side)[0].lerp(leg(REST, side)[1], HIP_EVENED["down"]) for side in (1, -1)]
+    far = {v.index: min((v.co - heart).length for heart in hearts) / HIP_EVENED["reach"] for v in mesh.vertices if abs(v.co.x) > HIP_EVENED["inner"]}
+    folded = sorted(i for i, share in far.items() if share < 1)
+    for step in range(HIP_EVENED["times"]):
+        rests = {i: mesh.vertices[i].co.copy() for i in set(folded) | {j for i in folded for j in joined[i]}}
+        for i in folded:
+            middle = sum((rests[j] for j in sorted(joined[i])), Vector((0, 0, 0))) / len(joined[i])
+            mesh.vertices[i].co = rests[i].lerp(middle, (HIP_EVENED["by"] if step % 2 == 0 else -HIP_EVENED["back"]) * min(1.0, 2 * (1 - far[i])))
+
+    def evener(points: dict[int, float], times: int) -> None:
+        """Each point goes its share of the way to the middle of those beside it, `times` over."""
+        for _ in range(times):
+            rests = {i: mesh.vertices[i].co.copy() for i in points.keys() | {j for i in points for j in joined[i]}}
+            for i, by in points.items():
+                mesh.vertices[i].co = rests[i].lerp(sum((rests[j] for j in sorted(joined[i])), Vector((0, 0, 0))) / len(joined[i]), by)
+
+    # Between the legs the seat's skin hangs in a knob, seen from behind when the rider is off the saddle.
+    fork = sum(hips, Vector((0, 0, 0))) / 2 + Vector((0, FORK["forward"], FORK["up"]))
+    knob = {v.index: min(1.0, 2 * (1 - (v.co - fork).length / FORK["reach"])) * FORK["by"] for v in mesh.vertices if (v.co - fork).length < FORK["reach"]}
+    evener(knob, FORK["times"])
+    # What is still folded sharp round a hip is opened where it is, and nowhere else: the points of an edge
+    # whose two faces turn from one another by more than `over` degrees, and those `wider` edges round them.
+    near_by = {v.index: min((v.co - joint_at).length for joint_at in hips) / HIP_OPENED["reach"] for v in mesh.vertices}
+    for _ in range(HIP_OPENED["times"]):
+        mesh.update()
+        turned: dict[tuple[int, int], list[Vector]] = {}
+        for p in mesh.polygons:
+            for a, b in zip(p.vertices, list(p.vertices[1:]) + [p.vertices[0]]):
+                if near_by[a] < 1 and near_by[b] < 1:
+                    turned.setdefault((min(a, b), max(a, b)), []).append(p.normal.copy())
+        ring = {i for edge, normals in turned.items() if len(normals) == 2 and normals[0].angle(normals[1]) > math.radians(HIP_OPENED["over"]) for i in edge}
+        if not ring:
+            break
+        share = {i: HIP_OPENED["by"] for i in ring}
+        for step in range(HIP_OPENED["wider"]):
+            ring = {j for i in ring for j in joined[i]} - share.keys()
+            share.update({i: HIP_OPENED["by"] * (1 - (step + 1) / (HIP_OPENED["wider"] + 1)) for i in ring})
+        evener({i: share[i] for i in sorted(share)}, HIP_OPENED["each"])
+    # There is flesh round the joint, and the skin lies on it: a point nearer than `thick` to a line across
+    # the joint is put out to it, and one a little further a little less, so that it shows no edge.
+    lifted: dict[int, float] = {}
+    for v in mesh.vertices:
+        side = 1 if v.co.x > 0 else -1
+        joint_at = hips[0 if side > 0 else 1]
+        core = Vector((side * min(HIP_FLESH["to"], max(HIP_FLESH["from"], abs(v.co.x))), joint_at.y + HIP_FLESH["forward"], joint_at.z + HIP_FLESH["up"]))
+        off = v.co - core
+        over = off.length - HIP_FLESH["thick"]
+        out = (math.hypot(over, HIP_FLESH["soft"]) - over) / 2
+        # Ahead of the joint only: behind it is the seat, and under it the thigh.
+        out *= min(1.0, max(0.0, off.normalized().dot(Vector((0, 0.8, 0.6))) * 2))
+        if out > 0.001:
+            v.co = v.co + off.normalized() * out
+            lifted[v.index] = min(0.5, out * 50)
+    evener(lifted, HIP_FLESH["times"])
+    # The groin is a furrow still, and shows as a dark nick under the jersey's corner. A point that lies
+    # lower than two beside it, on either side of it, comes out toward the middle of those two.
+    def depth(i: int) -> float:
+        outward = mesh.vertices[i].normal
+        around = [mesh.vertices[j].co - mesh.vertices[i].co for j in sorted(joined[i])]
+        flat = [(a - outward * a.dot(outward)).normalized() for a in around]
+        return max(((a + b).dot(outward) / 2 for n, a in enumerate(around) for m, b in enumerate(around) if m > n and flat[n].dot(flat[m]) < -0.5), default=0.0)
+
+    groin = {}
+    # The furrow lies half way between the thigh and the back: this is the way across it.
+    thigh_runs = (leg(REST, 1)[1] - hips[0]) * Vector((0, 1, 1))
+    over_it = (thigh_runs.normalized() - ((arm(1)[0] - hips[0]) * Vector((0, 1, 1))).normalized()).normalized()
+    for v in mesh.vertices:
+        joint_at = hips[0 if v.co.x > 0 else 1]
+        off = max((v.co - joint_at).length / HIP_FILLED["reach"], abs((v.co - joint_at).dot(over_it)) / HIP_FILLED["across"])
+        ahead = (v.co - joint_at).normalized().dot(Vector((0, 0.8, 0.6)))
+        if off < 1 and ahead > 0:
+            groin[v.index] = min(1.0, 2 * (1 - off)) * min(1.0, 2 * ahead) * HIP_FILLED["by"]
+    for _ in range(HIP_FILLED["times"]):
+        mesh.update()
+        rises = {i: mesh.vertices[i].normal * depth(i) * by for i, by in groin.items()}
+        for i, rise in rises.items():
+            mesh.vertices[i].co += rise
+    evener({i: by / 2 for i, by in groin.items()}, HIP_FILLED["after"])
+
+    verts = [v.co.copy() for v in mesh.vertices]
+    faces = [list(p.vertices) for p in mesh.polygons]
+    colors = [palette[item.value] for item in mesh.attributes["worn"].data]
+    skins: dict[int, Skin] = {}
+    for v in mesh.vertices:
+        share: Skin = {}
+        for g in v.groups:
+            share[ours(named[g.group])] = share.get(ours(named[g.group]), 0.0) + g.weight
+        # Four bones a point at most: the file has room for no more.
+        skins[v.index] = dict(sorted(share.items(), key=lambda item: (-item[1], item[0]))[:4])
+    beside: dict[int, set[int]] = {}
+    for face in faces:
+        for a, b in zip(face, face[1:] + face[:1]):
+            beside.setdefault(a, set()).add(b)
+            beside.setdefault(b, set()).add(a)
+    near = sorted(i for i, v in enumerate(verts) if min((v - joint_at).length for joint_at in hips) < HIP_EASED["reach"])
+    for _ in range(HIP_EASED["times"]):
+        eased = {}
+        for i in near:
+            # The nearer the reach's edge, the less: no step shows where the easing ends.
+            by = HIP_EASED["by"] * min(1.0, 2 * (1 - min((verts[i] - joint_at).length for joint_at in hips) / HIP_EASED["reach"]))
+            share = {bone: weight * (1 - by) for bone, weight in skins[i].items()}
+            for j in sorted(beside[i]):
+                whole = sum(skins[j].values())
+                for bone, weight in skins[j].items():
+                    share[bone] = share.get(bone, 0.0) + by * weight / whole / len(beside[i])
+            eased[i] = dict(sorted(share.items(), key=lambda item: (-item[1], item[0]))[:4])
+        skins.update(eased)
+    for o in (skin, rig):
+        bpy.data.objects.remove(o)
+    return verts, faces, colors, skins
+
+
+# The helmet: an ellipsoid round `up` and `back` of the head's middle, half as wide, long and high as `size`,
+# cut level `brow` under that middle. Its vents run fore and aft, `deep` metres into it: each lane is how far
+# round from the top its middle is, how far it is from there to its edge (radians), and where its vents start and
+# end (shares of the half length, from behind).
+HELMET = {"back": 0.012, "up": -0.008, "size": (0.108, 0.148, 0.098), "brow": 0.032, "deep": 0.018}
+VENTS = ((0.3, 0.13, ((-0.84, -0.08), (0.06, 0.7))), (0.84, 0.13, ((-0.74, -0.08), (0.06, 0.58))))
+# The glasses: one lens from temple to temple, bowed round a point `ahead` of the head's middle, `wide` to each
+# side and `deep` forward; it reaches `over` and `under` the eyes' line, which is `down` from the head's middle,
+# and is cut out over the nose by `nose`. All of it is `tilted` about the nose's bridge, degrees: the lens in to
+# the cheeks, the arms up to the tops of the ears.
+GLASSES = {"down": 0.07, "ahead": 0.045, "wide": 0.077, "deep": 0.072, "over": 0.026, "under": 0.03, "nose": 0.02, "thick": 0.002, "tilted": 8.5}
+# Where an arm goes from there, forward and up from the head's middle and out: nearly straight, over the root of
+# the ear, between it and the head, and bent a little down behind it, close to the head. The human's ears are so:
+# another human has others.
+BEHIND_EAR = ((-0.009, -0.0385, 0.079), (-0.023, -0.0405, 0.0785), (-0.036, -0.0445, 0.076), (-0.048, -0.0495, 0.0725))
+
+
+def helmet(part: Part, skin: Skin) -> None:
+    """The shell, with its vents cut into it: a net of lines down its length and rings across, the lines
+    drawn aside round each vent, whose faces are sunk."""
+    start = len(part.verts)
+    size = HELMET["size"]
+    middle = at((HEAD[0] - HELMET["back"], HEAD[1] + HELMET["up"]))
+    along = [-0.985, -0.95, -0.9, -0.84, -0.74, -0.6, -0.45, -0.3, -0.18, -0.08, 0.06, 0.16, 0.3, 0.45, 0.58, 0.7, 0.8, 0.88, 0.94, 0.98]
+
+    def opened(y: float, vents) -> float:
+        """How wide a lane's vent is here, as a share of its widest: rounded to its ends."""
+        for first, last in vents:
+            if first <= y <= last:
+                return 0.4 + 0.6 * math.sqrt(math.sin(math.pi * (y - first) / (last - first)) + 1e-9)
+        return 0.4
+
+    def lines(y: float) -> list[float]:
+        """Where the lines down the shell are at `y`, radians from the top to the right, and all round."""
+        half = []
+        for at_, wide, vents in VENTS:
+            half += [at_ - wide * opened(y, vents), at_, at_ + wide * opened(y, vents)]
+        half = half[:3] + [(VENTS[0][0] + VENTS[1][0]) / 2] + half[3:] + [1.14, 1.32, 1.5, 1.7, 1.9, 2.2, 2.6]
+        return [0.0, *half, math.pi, *(-a for a in reversed(half))]
+
+    def put(y: float, a: float, sunk: float = 0.0) -> Vector:
+        r = math.sqrt(1 - y * y)
+        u = Vector((r * math.sin(a), y, r * math.cos(a)))
+        out = Vector((u.x / size[0], u.y / size[1], u.z / size[2])).normalized()
+        p = middle + Vector((u.x * size[0], u.y * size[1], u.z * size[2])) - out * sunk
+        # Cut level over the brow, a little lower behind.
+        return Vector((p.x, p.y, max(p.z, HEAD[1] - HELMET["brow"] - max(0.0, middle.y - p.y) * 0.22)))
+
+    around = len(lines(0.0))
+    part.verts += [put(y, a) for y in along for a in lines(y)]
+    # The vents' faces: by ring and line, as the net's own are.
+    vented = {}
+    for lane, (_, _, vents) in enumerate(VENTS):
+        # The line its left edge is, on the right side and on the left.
+        for edge in (1 + lane * 4, around - 3 - lane * 4):
+            for first, last in vents:
+                for i in range(along.index(first), along.index(last)):
+                    for j in (edge, edge + 1):
+                        vented[i, j] = (edge, along.index(first), along.index(last))
+    for i in range(len(along) - 1):
+        for j in range(around):
+            if (i, j) not in vented:
+                k = (j + 1) % around
+                part.faces.append([start + i * around + j, start + i * around + k, start + (i + 1) * around + k, start + (i + 1) * around + j])
+                part.colors.append(WHITE)
+    for edge, first, last in sorted(set(vented.values())):
+        floor = len(part.verts)
+        part.verts += [put(along[i], lines(along[i])[j], HELMET["deep"]) for i in range(first, last + 1) for j in range(edge, edge + 3)]
+        for i in range(last - first):
+            for j in range(2):
+                part.faces.append([floor + i * 3 + j, floor + i * 3 + j + 1, floor + i * 3 + j + 4, floor + i * 3 + j + 3])
+                part.colors.append(BLACK)
+        # The rim, once round, and the wall down from it.
+        rim = [(0, 0), (0, 1)] + [(i, 2) for i in range(last - first)] + [(last - first, 2), (last - first, 1)] + [(i, 0) for i in range(last - first, 0, -1)]
+        for (i, j), (m, n) in zip(rim, rim[1:] + rim[:1]):
+            over = [start + (first + i) * around + edge + j, start + (first + m) * around + edge + n]
+            under = [floor + i * 3 + j, floor + m * 3 + n]
+            part.faces.append([over[0], over[1], under[1], under[0]])
+            part.colors.append(FOAM)
+            part.sharp |= {frozenset(over), frozenset(under)}
+    # The two ends.
+    for ring, y in ((0, -1.0), (len(along) - 1, 1.0)):
+        pole = len(part.verts)
+        part.verts.append(put(y, 0.0))
+        for j in range(around):
+            part.faces.append([start + ring * around + j, start + ring * around + (j + 1) % around, pole])
+            part.colors.append(WHITE)
+    part.follow(start, skin)
+
+
+def glasses(part: Part, skin: Skin) -> None:
+    """One bowed lens before both eyes, a thin bar over it, and an arm to each ear and a little way behind it."""
+    start = len(part.verts)
+    eye = HEAD[1] - GLASSES["down"]
+    steps = 24
+
+    def put(step: float, up: float, out: float = 0.0) -> Vector:
+        """A point of the lens: `step` from its left end, `up` from its lower edge to its upper (0 to 1)."""
+        share = 2 * step / steps - 1
+        a = share * math.radians(80)
+        top = eye + GLASSES["over"] - 0.009 * share * share
+        low = eye - GLASSES["under"] * (1 - 0.85 * abs(share) ** 4) + GLASSES["nose"] * math.exp(-((share / 0.17) ** 2))
+        return at((HEAD[0] + GLASSES["ahead"] + (GLASSES["deep"] + out) * math.cos(a), low + (top - low) * up), (GLASSES["wide"] + out) * math.sin(a))
+
+    # Its outside and its inside, four points up each, sewn round the edge.
+    for out in (GLASSES["thick"], 0.0):
+        part.verts += [put(step, up / 3, out) for step in range(steps + 1) for up in range(4)]
+    inner = (steps + 1) * 4
+    for step in range(steps):
+        for up in range(3):
+            a = start + step * 4 + up
+            part.faces += [[a, a + 4, a + 5, a + 1], [a + inner, a + inner + 1, a + inner + 5, a + inner + 4]]
+            part.colors += [LENS, LENS]
+    rim = [step * 4 for step in range(steps)] + [steps * 4 + up for up in range(3)] + [step * 4 + 3 for step in range(steps, 0, -1)] + [3, 2, 1]
+    for a, b in zip(rim, rim[1:] + rim[:1]):
+        part.faces.append([start + a, start + b, start + b + inner, start + a + inner])
+        part.colors.append(LENS)
+        part.sharp |= {frozenset((start + a, start + b)), frozenset((start + a + inner, start + b + inner))}
+    part.follow(start, skin)
+    up = Vector((0, 0, 1))
+    part.tube([put(step, 1.0, 0.001) for step in range(0, steps + 1, 2)], (0.0022, 0.002), BLACK, sides=6, first=up, skin=skin)
+    bridge = at((HEAD[0] + GLASSES["ahead"] + GLASSES["deep"], eye))
+    tilt = Matrix.Translation(bridge) @ Matrix.Rotation(-math.radians(GLASSES["tilted"]), 4, "X") @ Matrix.Translation(-bridge)
+    part.moved(start, tilt)
+    for side in (-1, 1):
+        arm = [tilt @ put(steps if side > 0 else 0, 0.8), *(at((HEAD[0] + ahead, HEAD[1] + over), side * out) for ahead, over, out in BEHIND_EAR)]
+        part.tube(arm, [(0.0045, 0.0015), *[(0.003, 0.0015)] * len(BEHIND_EAR)], BLACK, sides=6, first=up, skin=skin)
+
+
 def body() -> None:
     """The rider: one body on a skeleton (#562). Its points follow the bones, a joint's points the two
     bones that meet in it, so a knee bends with no seam."""
     part = Part()
-    # The hips in bib shorts and the back in a jersey, bent over the bike: rings along the spine.
-
-    def jersey(stretch: int, j: int, sides: int) -> Rgba:
-        if stretch < 2:
-            return BIBS
-        # The collar is darker.
-        return TRIM if stretch > 7 else KIT
-
-    back: list[Skin] = [{"pelvis": 1}, {"pelvis": 1}, {"pelvis": 1, "spine": 1}, {"spine": 1}, {"spine": 1}, {"spine": 1, "chest": 1}, {"chest": 1}, {"chest": 1}, {"chest": 1, "neck": 1}, {"neck": 1}]
-    trunk = len(part.verts)
-    part.tube([at(p) for p in SPINE], GIRTH, jersey, sides=20, skin=back)
-    joined = [range(trunk, len(part.verts))]
-    limbs: list[range] = []
-    # The neck, and the head: a skull with a jaw under its front.
-    part.tube([at(p) for p in NECK], [(0.05, 0.052), (0.045, 0.047), (0.045, 0.05)], SKIN, sides=10, caps="none", skin=[{"neck": 1}, {"neck": 1, "head": 1}, {"head": 1}])
     head: Skin = {"head": 1}
-
-    def jaw(p: Vector) -> Vector:
-        # Under the eyes the head draws in to a chin, ahead of its middle.
-        under = max(0.0, HEAD[1] - 0.01 - p.z)
-        return Vector((p.x * (1 - under * 3.2), p.y + under * 0.42, p.z))
-
-    part.ball(at(HEAD), (0.075, 0.092, 0.108), SKIN, around=16, rings=12, shape=jaw, skin=head)
-    part.ball(at((HEAD[0] + 0.1, HEAD[1] - 0.03)), (0.01, 0.014, 0.02), SKIN, around=8, rings=6, skin=head)
-    # The helmet: a shell longer than wide, cut level under, with vents down its length.
-    crown = at((HEAD[0] - 0.02, HEAD[1] + 0.05))
-    floor = HEAD[1] + 0.022
-
-    def cut(p: Vector) -> Vector:
-        # Level over the brow, a little lower behind.
-        level = floor - max(0.0, crown.y - p.y) * 0.22
-        return Vector((p.x, p.y, max(p.z, level)))
-
-    def vents(u: Vector) -> Rgba:
-        # Slots down the shell's length, two a side, the outer ones shorter.
-        lane = abs(math.atan2(u.x, u.z))
-        if 0.16 < lane < 0.42 and -0.62 < u.y < 0.7:
-            return BLACK
-        return BLACK if 0.68 < lane < 0.94 and -0.45 < u.y < 0.5 else WHITE
-
-    part.ball(crown, (0.098, 0.138, 0.088), vents, around=36, rings=14, shape=cut, along=True, skin=head)
-    # Glasses: a band round the face from ear to ear.
-    eye = HEAD[1] + 0.004
-    band = [at((HEAD[0] - 0.01, eye + 0.004), -0.078), at((HEAD[0] + 0.05, eye), -0.07), at((HEAD[0] + 0.088, eye), -0.04), at((HEAD[0] + 0.1, eye), 0), at((HEAD[0] + 0.088, eye), 0.04), at((HEAD[0] + 0.05, eye), 0.07), at((HEAD[0] - 0.01, eye + 0.004), 0.078)]
-    part.tube(band, [(0.006, 0.005), (0.018, 0.006), (0.022, 0.006), (0.016, 0.006), (0.022, 0.006), (0.018, 0.006), (0.006, 0.005)], [BLACK, LENS, LENS, LENS, LENS, BLACK], sides=8, first=Vector((0, 0, 1)), skin=head)
-    hand_down: Side = (HOODS[0] - 0.012, HOODS[1] + 0.022)
+    helmet(part, head)
+    glasses(part, head)
     for side, which in ((-1, "L"), (1, "R")):
-        upper, fore, fist = f"upper_arm_{which}", f"forearm_{which}", f"hand_{which}"
-        # The arm: a sleeve to past the upper arm's middle, the forearm, a glove on the hood.
-        s, e, h = arm(side)
-        hem = s.lerp(e, 0.62)
-        part.tube([s, s.lerp(e, 0.3), s.lerp(e, 0.54), hem], [(0.06, 0.064), (0.053, 0.056), (0.049, 0.051), (0.048, 0.05)], [KIT, KIT, TRIM], sides=12, skin=[{"chest": 1, upper: 1}, {upper: 1}, {upper: 1}, {upper: 1}])
-        # The elbow, as the knee: the arm's line curves through it, and the rings go over from the one bone
-        # to the other by degrees, so an arm bent further has no corner.
-        above, below = e + (s - e).normalized() * 0.06, e + (h - e).normalized() * 0.06
-        shares = (0.08, 0.29, 0.5, 0.71, 0.92)
-        elbow = [(1 - u) ** 2 * above + 2 * u * (1 - u) * e + u * u * below for u in shares]
-        part.tube(
-            [hem, *elbow, e.lerp(h, 0.42), e.lerp(h, 0.75), h],
-            [0.044, 0.0415, 0.041, 0.0405, 0.0415, 0.0425, 0.042, 0.034, 0.029],
-            SKIN,
-            sides=12,
-            skin=[{upper: 1}, *({upper: 1 - u, fore: u} for u in shares), {fore: 1}, {fore: 1}, {fore: 1, fist: 1}],
-        )
-        # The glove: the hand closed round the hood.
-        part.ball(at((hand_down[0] + 0.018, hand_down[1] - 0.012), side * HAND_OUT), (0.034, 0.048, 0.036), BLACK, around=12, rings=8, skin={fist: 1})
-        part.tube([at((hand_down[0] + 0.02, hand_down[1] - 0.02), side * (HAND_OUT - 0.02)), at((hand_down[0] + 0.05, hand_down[1] - 0.045), side * (HAND_OUT - 0.012))], 0.013, BLACK, sides=6, skin={fist: 1})
-
-        # The leg, one skin from the hip to the ankle, as it rests. Each half is drawn hanging down from its
-        # joint, as long as one, and put between its joints.
-        thigh, shin, foot = f"thigh_{which}", f"shin_{which}", f"foot_{which}"
-        hip, knee, ankle, pitch = leg(REST, side)
-        # The thigh: fullest a quarter down, the muscle to the front; shorts to three quarters. A ring is how far
-        # down the thigh it is (a share of it), how far to the front, and its girth.
-        upper = [(0.0, -0.012, (0.08, 0.09)), (0.05, -0.013, (0.09, 0.103)), (0.13, -0.01, (0.094, 0.109)), (0.3, 0.002, (0.085, 0.098)), (0.5, 0.005, (0.075, 0.084)), (0.7, 0.004, (0.067, 0.073)), (0.745, 0.004, (0.066, 0.071))]
-        # The hip's ball moves with the hips as much as with the thigh.
-        upper_skin: list[Skin] = [{"pelvis": 2, thigh: 1}, {"pelvis": 1, thigh: 1}, {"pelvis": 1, thigh: 2}, {"pelvis": 1, thigh: 6}] + [{thigh: 1}] * 3
-        # The knee: the leg's line does not turn a corner in it but curves from a hand above it to a hand under,
-        # so its rings fan round the bend. It curves gently: bent more sharply than the leg is thick behind
-        # it, the rings would cut one another there and the skin fold. The kneecap is the rings' own front,
-        # drawn fuller. Ring by ring the skin passes from the thigh's bone to the shin's.
-        reach = 0.1
-        # The curve is drawn only part of the way in from the bones' own corner: all the way in, a leg put
-        # straight has a bump above the knee and a hollow under it, where the curve was.
-        tuck = 0.55
-        above = knee + (hip - knee).normalized() * reach
-        under = knee + (ankle - knee).normalized() * reach
-        bend, bend_girth, bend_skin, cap = [], [], [], []
-        for step, shin_share in enumerate((0.04, 0.16, 0.32, 0.5, 0.68, 0.84, 0.96)):
-            u = step / 6
-            curved = above * (1 - u) ** 2 + knee * (2 * u * (1 - u)) + under * u**2
-            straight = above.lerp(knee, 2 * u) if u < 0.5 else knee.lerp(under, 2 * u - 1)
-            bend.append(straight.lerp(curved, tuck))
-            bend_girth.append((0.0645 + (0.051 - 0.0645) * u, 0.069 + (0.057 - 0.069) * u))
-            bend_skin.append({thigh: 1 - shin_share, shin: shin_share})
-            cap.append(0.1 * math.sin(math.pi * u) ** 2)
-        # The shin: the calf behind it, fullest a third down and drawn in sharply to the heel's cord; the sock
-        # over the ankle. A ring is how far down the shin, how far to the front (the calf is behind), its girth.
-        lower = [(0.275, -0.007, (0.052, 0.059)), (0.34, -0.015, (0.054, 0.063)), (0.4, -0.018, (0.052, 0.062)), (0.48, -0.013, (0.047, 0.054)), (0.57, -0.01, (0.041, 0.047)), (0.69, -0.004, (0.036, 0.04)), (0.7, -0.004, (0.038, 0.042)), (0.85, 0.0, (0.034, 0.038)), (1.0, 0.0, (0.033, 0.037))]
-        lower_skin: list[Skin] = [{shin: 1}] * 8 + [{shin: 1, foot: 1}]
-        path = [hung(hip, knee) @ Vector((-side * max(0.0, 0.024 - 0.08 * share), fore_, -share)) for share, fore_, _ in upper] + bend + [hung(knee, ankle) @ Vector((0, fore_, -share)) for share, fore_, _ in lower]
-        girth = [g for _, _, g in upper] + bend_girth + [g for _, _, g in lower]
-        # Bib shorts to three quarters down the thigh, their hem darker; skin to the sock.
-        wears = [BIBS] * 5 + [TRIM] + [SKIN] * (len(path) - 10) + [WHITE] * 3
-        limb = len(part.verts)
-        part.tube(path, girth, wears, sides=16, skin=upper_skin + bend_skin + lower_skin, fuller=[0.0] * len(upper) + cap + [0.0] * len(lower))
-        limbs.append(range(limb, len(part.verts)))
-
+        foot = f"foot_{which}"
+        _, _, ankle, pitch = leg(REST, side)
         # The foot in its shoe, drawn lying flat with the ankle at the origin and the pedal's axle under the
         # ball of the foot: how far forward, how wide, the sole and the top.
         first = len(part.verts)
@@ -730,8 +1071,9 @@ def body() -> None:
         # The sock's top in the shoe's mouth.
         part.tube([Vector((0, -0.004, 0.03)), Vector((0, 0, -0.01))], [(0.033, 0.037), (0.03, 0.034)], WHITE, sides=12, caps="none", skin={foot: 1})
         part.moved(first, Matrix.Translation(ankle) @ Matrix.Rotation(-pitch, 4, "X"))
+    # The body itself: a human's, seated and dressed.
+    part.take(*seated())
     made = part.add("body")
-    weld(made, joined, limbs)
 
     # The skeleton, and the body hung on it.
     data = bpy.data.armatures.new("skeleton")

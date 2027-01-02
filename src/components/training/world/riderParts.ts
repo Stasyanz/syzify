@@ -34,7 +34,7 @@ export const MEASURES = {
   SHIN,
   /** The pedals and the hips, metres to each side. */
   PEDAL_OUT: 0.12,
-  HIP_OUT: 0.09,
+  HIP_OUT: 0.113,
   /** The ankle from the pedal's axle when the foot lies flat: the ball of
    * the foot is over the axle, the ankle behind it and above. */
   ANKLE: [-0.1, 0.1],
@@ -191,14 +191,20 @@ export const PULL = 0.08;
 export const HIP_LOW: Side = [-0.1, 1.115];
 /** The hips are tipped this much forward then, radians, and the back this much lower over the bars. */
 export const HIPS_LOW = -0.1;
-export const BACK_LOW = -0.24;
+export const BACK_LOW = -0.32;
 /** The bike is thrown this far to a side under a sprinting rider, radians, and the shoulders turn this far. */
 export const ROCK_LOW = 0.085;
 export const PULL_LOW = 0.06;
 /** The head is this much lower then, radians: the eyes stay on the road ahead, from under the brow. */
 export const HEAD_LOW = -0.08;
-/** The hands are in the drops then: this far from where they rest on the hoods, forward, up and out. */
-export const DROPS = { forward: -0.063, up: -0.182, out: 0.01 };
+/** The closed hand, as the model has it on the hoods: where its hollow is from the wrist, forward, up and
+ * out, and the way that runs, from the first finger to the last. */
+export const FIST = { hollow: [0.0928, -0.0417, -0.0109], runs: [-0.032, -0.0525, 0.03] } as const;
+/** The hands are in the drops then: the hollow of each at `at`, `out` to its side, and running `along`.
+ * `at` is a finger's thickness past the bar's own middle, the way the hand reaches: the hollow is measured
+ * by the fingers' bones, and the bar lies against the palm. `along` is a little steeper than the bar runs
+ * there toward its end: the bar lies aslant in a hand whose wrist is straight. */
+export const DROPS = { at: [0.523, 0.787], out: 0.21, along: [-0.848, -0.53] } as const;
 
 const RIGHT = new Vector3(1, 0, 0);
 const UPRIGHT = new Vector3(0, 1, 0);
@@ -325,6 +331,14 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
   const neck = named("neck");
   const arms = (["R", "L"] as const).map((letter) => {
     const [upper, fore, hand] = ARM_BONES.map((name) => named(`${name}_${letter}`));
+    const side = letter === "R" ? 1 : -1;
+    // In the drops the hand is turned the least that lays its hollow along the bar, and is put where the
+    // hollow is then round the bar: the fingers were closed in the model, and are not closed anew.
+    const dropsTurn = new Quaternion().setFromUnitVectors(
+      new Vector3(side * FIST.runs[2], FIST.runs[1], -FIST.runs[0]).normalize(),
+      new Vector3(0, DROPS.along[1], -DROPS.along[0]).normalize(),
+    );
+    const hollow = new Vector3(side * FIST.hollow[2], FIST.hollow[1], -FIST.hollow[0]).applyQuaternion(dropsTurn);
     return {
       upper,
       fore,
@@ -334,10 +348,10 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
       /** The elbow bends to the side it rests on: off the line from the shoulder to the hand. */
       toward: bendOff(upper.home, fore.home, hand.home),
       /** Where the hand is in the drops. */
-      drops: new Vector3(letter === "R" ? DROPS.out : -DROPS.out, DROPS.up, -DROPS.forward).add(hand.home),
+      drops: new Vector3(side * DROPS.out, DROPS.at[1], -DROPS.at[0]).sub(hollow),
       grip: new Vector3(),
       /** How the hand is turned in the drops, from how it rests on the hoods. */
-      dropsTurn: new Quaternion(),
+      dropsTurn,
       shoulder: new Vector3(),
       elbow: new Vector3(),
       upperAt: new Matrix4(),
@@ -436,9 +450,6 @@ export function modelledRider(shapes: RiderShapes, { kit = KIT, frame = PAINT, g
       turned(leg.foot, leg.shinAt, from, leg.by.setFromAxisAngle(RIGHT, restPitch - pitch), leg.footAt);
     }
   };
-  // The hand comes round into the drops as the forearm does, in a sprint with neither pedal pushed.
-  pose(0, 0, 0, 1);
-  for (const arm of arms) arm.dropsTurn.setFromRotationMatrix(arm.foreAt).multiply(held.copy(arm.fore.rest).invert());
   pose(0, 0);
 
   return {

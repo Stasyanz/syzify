@@ -1615,14 +1615,14 @@ it("has the rider sprint as the power jumps over the FTP: the hands in the drops
   await step(100);
   const going = hoods - handHigh();
   await wait(2);
-  expect(hoods - handHigh()).toBeGreaterThan(0.15);
+  expect(hoods - handHigh()).toBeGreaterThan(0.08);
   expect(going).toBeGreaterThan((hoods - handHigh()) * 0.35);
   expect(going).toBeLessThan((hoods - handHigh()) * 0.7);
   expect(handHigh(glass())).toBeCloseTo(handHigh(), 9);
   // A little less and still sprinting; well under, and the hands are back on the hoods.
   view.rerender(riding(1.4));
   await wait(2);
-  expect(hoods - handHigh()).toBeGreaterThan(0.15);
+  expect(hoods - handHigh()).toBeGreaterThan(0.08);
   view.rerender(riding(1.1));
   await wait(3);
   expect(Math.abs(hoods - handHigh())).toBeLessThan(0.005);

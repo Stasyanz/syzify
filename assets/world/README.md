@@ -14,7 +14,9 @@ npm run build:assets
 It needs Blender 4.2 or later (it was written against 5.2 and tried on no other): on `PATH`, at the
 usual place on macOS, or named by `BLENDER=/path/to/blender`. The same script
 gives the same files byte for byte; a diff in a `.glb` after a rebuild means
-the script or Blender's exporter changed. A file is a style's: `build.py` is
+the script or Blender's exporter changed. (The rider is built on one thread,
+`-t 1`: on more, its points come out a few thousandths of a millimetre apart,
+by how many the computer has.) A file is a style's: `build.py` is
 run once a style, and builds the models of the style its file is named for.
 
 ## What a model must be
@@ -116,7 +118,8 @@ broadleaf.
 ## Licences
 
 `src/assets/world/LICENSES.md` has a row for every file: where it comes from
-and under what licence. Everything so far is made by `build.py` from nothing.
+and under what licence. Everything so far is made by `build.py` and `rider.py`
+from nothing, but the rider's body (see below).
 A model taken from a pack goes in only with its row there.
 
 ## The rider
@@ -148,16 +151,36 @@ the app's to know:
   turns a bone from how it rests, so the body must be drawn as its bones rest;
 - a corner follows four bones at most.
 
-The trunk and the legs are one skin (`weld` in the script): drawn as shells
-that run into one another, they are joined where they meet, the groove there
-eased out, and the bones' shares passed by degrees across the join. Two shells
-that only cut one another show a line there, and as the thigh turns under the
-hips it moves. A joint is drawn as a curve through it, over several rings
-(the knee, the elbow), not as a corner: a corner folds when it is bent
-further. And no two rings are drawn a few millimetres apart: turned
-differently, they make an edge one sees as a shadow.
+The body is a human's, not drawn here (#562): `human.py` makes it with MPFB,
+the MakeHuman add-on for Blender, into `assets/world/human.glb`, a bare human
+standing on a skeleton of its own. The add-on's base mesh, shapes and rigs are
+CC0; the add-on itself is GPL, a tool only, and neither it nor its archive is
+kept here. `human.glb` is kept, so building the rider needs no add-on. To make
+the human anew, install MPFB into Blender, enable it, and run
 
-The budget: the rider and the bike together stay under 16 000 triangles, and
+    blender -b --python-exit-code 1 -P assets/world/human.py -- assets/world/human.glb
+
+(without `--factory-startup`: the add-on is to be loaded). The human is made
+with the add-on's marks of the joints (`detailed_helpers`): the skeleton is
+fitted to this body by them, and without them every bone is put where an
+average human has it, a hand's breadth outside this one's fingers. `human.py`
+fails if a finger's bone is not in its finger.
+
+`rider.py` reads the human, grows it to the rider's measures, makes its seat and
+the backs of its thighs fuller (the `…_FULLER` numbers), cuts the kit into its
+skin and paints it, seats it by turning its bones, closes its hands round the
+hoods, and gives its skin to the rider's few bones: the fingers are closed
+once, there, and the app has no bones for them. Where the skin goes
+over from the hips to a thigh it is evened, held off the joint, filled where it
+is a furrow still, and the bones' shares eased, so the fold of a seated hip does
+not show as the thigh turns (the `HIP_…` numbers, each told of in the script).
+
+The closed hand's measures (`FIST`: where its hollow is from the wrist, and
+which way that runs) are in both the script and the app, as the bike's are:
+the app puts the hands round the drops by them, and the script fails if the
+hand it closed is not as they say.
+
+The budget: the rider and the bike together stay under 40 000 triangles, and
 the file uncompressed (see above).
 
 A colour's fourth part says whose the colour is: 1 the model's own, 0.5 the
@@ -166,7 +189,7 @@ a darker trim), and the app paints them.
 
 To look at it without the app:
 
-    blender -b --factory-startup -P assets/world/rider.py -- /tmp/rider.glb --preview /tmp/rider.png 0.9
+    blender -b -t 1 --factory-startup -P assets/world/rider.py -- /tmp/rider.glb --preview /tmp/rider.png 0.9
 
 renders the rider put together, the cranks 0.9 radians on, from four sides:
 `/tmp/rider-side.png`, `-behind`, `-ahead` and `-head`.
